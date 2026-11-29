@@ -1,155 +1,87 @@
-# Heliactyl Next (Toledo) - Server
+# Toledo (Heliactyl Next) - Backend
 
-The all-in-one game hosting control panel backend built for Pterodactyl's daemon (Wings).
+The all-in-one game hosting dashboard and billing backend powered by **Skyport Panel v1** and the **skyportd** daemon.
 
 ## Structure
 
-The workspace directory structure must look like this:
+The workspace directory structure should look like this:
+
 ```text
-├── frontend/
-└── server/
+├── Toledo/        # Backend server (this repository)
+└── Toledo-Mono/   # React + Vite frontend
 ```
 
-## Required: Wings Configuration
+## Required: Skyport Panel v1 API Keys
 
-Before deploying Heliactyl Next, you must configure the Wings daemon on each node:
+Before running Toledo, generate two API keys in your Skyport Panel:
 
-1. Edit the Wings configuration file (usually `/etc/pterodactyl/config.yml`).
-2. Locate the `allowed-origins` section.
-3. Update it to allow your dashboard domain:
-   ```yaml
-   allowed-origins: ['https://your-dashboard-domain.com']
-   ```
-   Or allow all origins:
-   ```yaml
-   allowed-origins: ['*']
-   ```
+1. **Application API Key (`skp_a_...`)**:
+   - Required permissions: `admin.*`, plus `root.manage_passwords` (for user password/email sync) and `root.manage_admins` (if promoting/demoting Skyport administrators).
+2. **Client API Key (`skp_c_...`)**:
+   - Generated on an administrator Skyport account with full server access (`client.*`) so Toledo can proxy file management, backups, databases, firewall rules, power actions, and `skyportd` WebSocket tokens.
 
-If this configuration is missing, the dashboard will not be able to communicate with the nodes.
+Configure them in `config.toml` under `[skyport]`:
+
+```toml
+[skyport]
+domain = "https://panel.yourdomain.com"
+application_key = "skp_a_..."
+client_key = "skp_c_..."
+timeout_ms = 15000
+max_retries = 2
+```
+
+> [!NOTE]
+> File uploads and backup downloads are streamed directly through Toledo to Skyport Panel, so no node-side CORS allowlist is required for file transfers. Ensure each `skyportd` node is enrolled and reachable over WSS for browser console streaming.
 
 ## Prerequisites
 
-- Node.js v18+ or Bun v1.1+
-- Redis server
-- Nginx
-- SSL Certificate
+- Node.js v20+
+- `pnpm`
+- Redis server (optional in development, recommended in production)
+- Nginx with SSL certificate (for production reverse proxy)
 
 ## Installation
 
-### 1. Install Redis
-
-```bash
-# Ubuntu/Debian
-sudo apt update
-sudo apt install redis-server
-sudo systemctl start redis
-sudo systemctl enable redis
-```
-
-### 2. Configure and Run
-
-1. Create the installation directory and clone the repositories:
-   ```bash
-   mkdir -p /var/www/heliactyl
-   cd /var/www/heliactyl
-
-   # Clone the server
-   git clone https://github.com/re-heliactyl/Toledo server
-
-   # Clone the frontend
-   git clone https://github.com/re-heliactyl/Toledo-Mono frontend
-
-   # Go to the server directory
-   cd server
-   ```
-
-2. Install dependencies:
+1. Install dependencies:
    ```bash
    pnpm install
    ```
 
-3. Create the configuration file:
+2. Create the configuration file:
    ```bash
    cp example_config.toml config.toml
    ```
-   Edit `config.toml` to configure your database, website, and Pterodactyl details.
+   Edit `config.toml` to configure your website, authentication, billing, and `[skyport]` credentials.
 
-4. Create a `.env` file in the server directory for Prisma:
+3. Create a `.env` file for Prisma:
    ```env
    DB_PROVIDER="sqlite"
    DATABASE_URL="file:./prisma/heliactyl.db"
    ```
 
-5. Push the database schema:
+4. Validate and push the Prisma schema:
    ```bash
+   pnpm run prisma:generate:sqlite
    pnpm run prisma:push:sqlite
    ```
 
-6. Deploy the frontend:
-   Build the frontend client to generate static assets:
+5. Build the frontend:
    ```bash
-   # Build the frontend from the server directory
    pnpm run mono:build
    ```
 
-   > [!TIP]
-   > For production deployments, it is recommended to build the frontend locally on your machine, then upload only the generated `dist/` directory to the server's `frontend/` folder. This keeps the production environment clean and avoids resource-heavy builds on the server.
-
-7. Start the application:
+6. Start Toledo:
    ```bash
    pnpm start
    ```
 
-## Nginx Configuration
+## Validation & Tooling
 
-Use the following configuration to proxy requests to the dashboard backend (running on port 3000 by default):
-
-```nginx
-server {
-    listen 80;
-    listen [::]:80;
-    server_name dashboard.yourdomain.com;
-    return 301 https://$server_name$request_uri;
-}
-
-server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
-    server_name dashboard.yourdomain.com;
-
-    client_max_body_size 100M;
-
-    ssl_certificate /path/to/cert.pem;
-    ssl_certificate_key /path/to/key.pem;
-    ssl_protocols TLSv1.2 TLSv1.3;
-    ssl_prefer_server_ciphers off;
-
-    location / {
-        proxy_pass http://localhost:3000;
-        proxy_http_version 1.1;
-        proxy_request_buffering off;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_cache_bypass $http_upgrade;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location /ws {
-        proxy_pass http://localhost:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "Upgrade";
-        proxy_set_header Host $host;
-        proxy_cache_bypass $http_upgrade;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 86400;
-        proxy_send_timeout 86400;
-        proxy_buffering off;
-    }
-}
+```bash
+pnpm run typecheck            # Strict TypeScript check (zero errors)
+pnpm run prisma:validate:sqlite
+pnpm run prisma:validate:mysql
+pnpm run openapi:generate     # Regenerate OpenAPI 3.1 specification
+pnpm test                     # Run backend unit & Skyport migration tests
 ```

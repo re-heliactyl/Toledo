@@ -1,34 +1,23 @@
-const axios = require("axios");
-const loadConfig = require("../handlers/config");
-const settings = loadConfig("./config.toml");
+"use strict";
 
-const pteroApi = axios.create({
-  baseURL: settings.pterodactyl.domain,
-  headers: {
-    "Content-Type": "application/json",
-    "Accept": "application/json",
-    "Authorization": `Bearer ${settings.pterodactyl.key}`
-  }
-});
+const { skyport, adaptApplicationServer } = require("./skyportRuntime");
+const { getSuspendedServerIdSet } = require("./suspensions");
 
-module.exports = async () => {
-  const allServers = [];
+/**
+ * Retrieves all servers from Skyport Panel using O(1) cursor pagination.
+ */
+module.exports = async (db = null) => {
+  const rawServers = await skyport.application.servers.listAll({
+    include: "user,node,cargo,allocation",
+  });
 
-  async function getServersOnPage(page) {
-    const response = await pteroApi.get(`/api/application/servers/?page=${page}`);
-    return response.data;
-  }
+  const suspendedSet = db
+    ? await getSuspendedServerIdSet(db, rawServers.map((s) => String(s.attributes.id)))
+    : new Set();
 
-  let currentPage = 1;
-  while (true) {
-    const page = await getServersOnPage(currentPage);
-    allServers.push(...page.data);
-    if (page.meta.pagination.total_pages > currentPage) {
-      currentPage++;
-    } else {
-      break;
-    }
-  }
-
-  return allServers;
+  return rawServers.map((srv) =>
+    adaptApplicationServer(srv, {
+      suspended: suspendedSet.has(String(srv.attributes.id)),
+    }),
+  );
 };

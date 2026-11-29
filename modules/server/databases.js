@@ -1,0 +1,164 @@
+"use strict";
+
+/* --------------------------------------------- */
+/* databases (Skyport Native)                    */
+/* --------------------------------------------- */
+
+const express = require("express");
+const { validate, schemas } = require("../../handlers/validate");
+const { isAuthenticated, requireServerPermission } = require("./core.js");
+const { recordServerActivity } = require("../../handlers/activityLog");
+const { skyport, extractSkyportError } = require("../../handlers/skyportRuntime");
+
+const HeliactylModule = {
+  name: "Server -> Databases",
+  version: "1.0.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Server database management via Skyport Client API",
+  author: {
+    name: "Toledo Team",
+    email: "dev@overnode.fr",
+    url: "https://overnode.fr",
+  },
+  dependencies: [{ name: "server/core", optional: false }],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
+};
+
+module.exports.HeliactylModule = HeliactylModule;
+module.exports.load = async function (app, db) {
+  const router = express.Router();
+
+  // GET /api/server/:id/databases - List server databases
+  router.get(
+    "/server/:id/databases",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    requireServerPermission("database.read"),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const response = await skyport.client.databases.list(serverId, { per_page: 100 });
+        res.json(response);
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error listing server databases:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Failed to fetch databases" });
+      }
+    },
+  );
+
+  // GET /api/server/:id/databases/hosts - List eligible database hosts
+  router.get(
+    "/server/:id/databases/hosts",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    requireServerPermission("database.create"),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const response = await skyport.client.databases.hosts(serverId);
+        res.json(response);
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error listing database hosts:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Failed to fetch database hosts" });
+      }
+    },
+  );
+
+  // POST /api/server/:id/databases - Create a new database
+  router.post(
+    "/server/:id/databases",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    requireServerPermission("database.create"),
+    validate(schemas.databaseCreate),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const { database, remote, database_host_id } = req.body;
+
+        const created = await skyport.client.databases.create(serverId, {
+          database,
+          remote: remote || "%",
+          database_host_id: Number(database_host_id),
+        });
+
+        await recordServerActivity(db, req, serverId, "database.create", {
+          database,
+          database_host_id,
+        });
+
+        res.status(201).json(created);
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error creating server database:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Failed to create database" });
+      }
+    },
+  );
+
+  // POST /api/server/:id/databases/:databaseId/rotate-password - Rotate database password
+  router.post(
+    "/server/:id/databases/:databaseId/rotate-password",
+    validate(schemas.databaseIdParam, "params"),
+    isAuthenticated,
+    requireServerPermission("database.update"),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const { databaseId } = req.params;
+
+        const rotated = await skyport.client.databases.rotatePassword(serverId, databaseId);
+
+        await recordServerActivity(db, req, serverId, "database.rotate_password", {
+          databaseId,
+        });
+
+        res.json(rotated);
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error rotating database password:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res
+          .status(status)
+          .json({ error: extracted.message || "Failed to rotate database password" });
+      }
+    },
+  );
+
+  // DELETE /api/server/:id/databases/:databaseId - Delete a database
+  router.delete(
+    "/server/:id/databases/:databaseId",
+    validate(schemas.databaseIdParam, "params"),
+    isAuthenticated,
+    requireServerPermission("database.delete"),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const { databaseId } = req.params;
+
+        await skyport.client.databases.delete(serverId, databaseId);
+
+        await recordServerActivity(db, req, serverId, "database.delete", { databaseId });
+        res.status(204).send();
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error deleting server database:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Failed to delete database" });
+      }
+    },
+  );
+
+  app.use("/api", router);
+};

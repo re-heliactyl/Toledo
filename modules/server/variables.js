@@ -1,119 +1,189 @@
+"use strict";
+
 /* --------------------------------------------- */
-/* variables                              */
+/* variables                                     */
 /* --------------------------------------------- */
 
 const express = require("express");
-const axios = require("axios");
-const { isAuthenticated, ownsServer, PANEL_URL, API_KEY } = require("./core.js");
-const { validate, schemas } = require('../../handlers/validate');
-const { recordServerActivity } = require('../../handlers/activityLog');
+const { isAuthenticated, requireServerPermission } = require("./core.js");
+const { validate, schemas } = require("../../handlers/validate");
+const { recordServerActivity } = require("../../handlers/activityLog");
+const {
+  skyport,
+  adaptCargoVariables,
+  extractSkyportError,
+} = require("../../handlers/skyportRuntime");
 
 function respondWithUpstreamError(res, error, fallbackMessage) {
-  const status = error.response?.status;
-  const retryAfter = error.response?.headers?.['retry-after'];
-
-  if (retryAfter) {
-    res.set('Retry-After', retryAfter);
+  const extracted = extractSkyportError(error);
+  if (extracted.retryAfter) {
+    res.set("Retry-After", String(extracted.retryAfter));
   }
 
-  if (status && status >= 400 && status < 500) {
-    return res.status(status).json(
-      error.response?.data ?? { error: fallbackMessage }
-    );
+  if (extracted.status >= 400 && extracted.status < 500) {
+    return res.status(extracted.status).json({
+      error: extracted.message || fallbackMessage,
+      code: extracted.code,
+      field: extracted.field,
+    });
   }
 
-  return res.status(500).json({ error: 'Internal server error' });
+  return res.status(500).json({ error: "Internal server error" });
 }
 
 /* --------------------------------------------- */
-/* Heliactyl Next Module                                  */
+/* Heliactyl Next Module                         */
 /* --------------------------------------------- */
 const HeliactylModule = {
-  "name": "Server -> Variables",
-  "version": "1.0.1",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
-  "author": {
-    "name": "Matt James",
-    "email": "me@ether.pizza",
-    "url": "https://ether.pizza"
+  name: "Server -> Variables",
+  version: "1.1.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Cargo environment variable inspection and updates via Skyport",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
   },
-  "contributors": [
+  contributors: [
     {
-      "name": "aachul123",
-      "email": "ludo@overnode.fr",
-      "url": "https://achul123.pages.dev/"
-    }
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
   ],
-  "dependencies": [{ "name": "server/core", "optional": false }],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  dependencies: [{ name: "server/core", optional: false }],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 
 module.exports.HeliactylModule = HeliactylModule;
 module.exports.load = async function (app, db) {
   const router = express.Router();
 
-  // GET /api/server/:id/variables - Get server variables
-  router.get('/server/:id/variables', isAuthenticated, ownsServer, validate(schemas.serverIdParam, 'params'), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      const response = await axios.get(
-        `${PANEL_URL}/api/client/servers/${serverId}/startup`,
-        {
-          headers: {
-            Authorization: `Bearer ${API_KEY}`,
-            Accept: 'application/json',
-          },
-        }
-      );
-      res.json(response.data);
-    } catch (error) {
-      console.error('Error fetching server variables:', error);
-      return respondWithUpstreamError(
-        res,
-        error,
-        'Unable to fetch server variables from the panel'
-      );
-    }
-  });
+  // GET /api/server/:id/variables - Get server Cargo variables & startup metadata
+  router.get(
+    "/server/:id/variables",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    requireServerPermission(["settings.read", "startup.read"]),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const [serverEnvelope, settingsEnvelope] = await Promise.all([
+          skyport.application.servers.get(serverId),
+          skyport.client.settings.get(serverId).catch(() => null),
+        ]);
 
-  // PUT /api/server/:id/variables - Update server variable
-  router.put('/server/:id/variables', isAuthenticated, ownsServer, validate(schemas.serverVariable), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      const { key, value } = req.body;
+        const serverAttrs = serverEnvelope.attributes;
+        const cargoEnvelope = await skyport.application.cargo.get(serverAttrs.cargo_id);
+        const cargo = cargoEnvelope.attributes;
+        const settingsAttrs = settingsEnvelope?.attributes || null;
 
-      const response = await axios.put(
-        `${PANEL_URL}/api/client/servers/${serverId}/startup/variable`,
-        { key, value },
-        {
-          headers: {
-            Authorization: `Bearer ${API_KEY}`,
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
+        const adaptedVariables = adaptCargoVariables(
+          cargo.variables || [],
+          serverAttrs.variables || {},
+        );
+
+        res.json({
+          object: "list",
+          data: adaptedVariables,
+          meta: {
+            startup_command:
+              settingsAttrs?.startup_command ||
+              serverAttrs.startup_command_override ||
+              cargo.startup_command ||
+              "",
+            raw_startup_command: cargo.startup_command || "",
+            docker_images: cargo.docker_images || {},
+            docker_image:
+              settingsAttrs?.effective_docker_image ||
+              serverAttrs.docker_image_override ||
+              serverAttrs.docker_image ||
+              "",
           },
+        });
+      } catch (error) {
+        console.error("Error fetching server variables:", error);
+        return respondWithUpstreamError(
+          res,
+          error,
+          "Unable to fetch server variables from Skyport",
+        );
+      }
+    },
+  );
+
+  // PUT /api/server/:id/variables - Update an editable Cargo variable
+  router.put(
+    "/server/:id/variables",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    requireServerPermission(["settings.startup", "startup.update"]),
+    validate(schemas.serverVariable),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const { key, value } = req.body;
+
+        const serverEnvelope = await skyport.application.servers.get(serverId);
+        const serverAttrs = serverEnvelope.attributes;
+        const cargoEnvelope = await skyport.application.cargo.get(serverAttrs.cargo_id);
+        const cargoVariables = cargoEnvelope.attributes.variables || [];
+
+        const variableDef = cargoVariables.find((v) => v.env_variable === key);
+        if (!variableDef) {
+          return res.status(404).json({ error: `Variable "${key}" is not defined on this Cargo` });
         }
-      );
-      await recordServerActivity(db, req, serverId, 'settings.variable', {
-        key,
-        value,
-      });
-      res.json(response.data);
-    } catch (error) {
-      console.error('Error updating server variable:', error);
-      return respondWithUpstreamError(
-        res,
-        error,
-        'Unable to update server variable in the panel'
-      );
-    }
-  });
+
+        if (variableDef.user_editable === false) {
+          return res.status(403).json({ error: `Variable "${key}" cannot be edited` });
+        }
+
+        const mergedVariables = {
+          ...(serverAttrs.variables || {}),
+          [key]: String(value),
+        };
+
+        const updatedEnvelope = await skyport.application.servers.updateStartup(serverId, {
+          variables: mergedVariables,
+        });
+
+        await recordServerActivity(db, req, serverId, "settings.variable", { key, value });
+
+        const adaptedList = adaptCargoVariables(
+          [variableDef],
+          updatedEnvelope.attributes?.variables || mergedVariables,
+        );
+
+        res.json(
+          adaptedList[0] || {
+            object: "egg_variable",
+            attributes: {
+              name: variableDef.name || key,
+              description: variableDef.description || "",
+              env_variable: key,
+              default_value: variableDef.default_value ?? "",
+              server_value: String(value),
+              is_editable: true,
+              rules: variableDef.rules || "",
+            },
+          },
+        );
+      } catch (error) {
+        console.error("Error updating server variable:", error);
+        return respondWithUpstreamError(
+          res,
+          error,
+          "Unable to update server variable in Skyport",
+        );
+      }
+    },
+  );
 
   app.use("/api", router);
 };

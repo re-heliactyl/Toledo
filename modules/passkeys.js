@@ -1,46 +1,36 @@
-const crypto = require('crypto');
-const axios = require('axios');
 const loadConfig = require("../handlers/config.js");
 const settings = loadConfig("./config.toml");
-const { validate, schemas } = require('../handlers/validate');
-const createAuthz = require('../handlers/authz');
-const { getClientIp } = require('../handlers/antiVpnAllowlist');
+const { validate, schemas } = require("../handlers/validate");
+const createAuthz = require("../handlers/authz");
+const { getClientIp } = require("../handlers/antiVpnAllowlist");
+const { skyport, adaptUser, adaptApplicationServer } = require("../handlers/skyportRuntime");
 
 const HeliactylModule = {
-  "name": "Passkeys",
-  "version": "1.1.0",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
-  "author": {
-    "name": "Matt James",
-    "email": "me@ether.pizza",
-    "url": "https://ether.pizza"
+  name: "Passkeys",
+  version: "1.2.0",
+  api_level: 4,
+  target_platform: "10.0.0",
+  description: "Core module",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
   },
-  "contributors": [
+  contributors: [
     {
-      "name": "aachul123",
-      "email": "ludo@overnode.fr",
-      "url": "https://achul123.pages.dev/"
-    }
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
   ],
-  "dependencies": [],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  dependencies: [],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
-
-// Pterodactyl API helper
-const pteroApi = axios.create({
-  baseURL: settings.pterodactyl.domain,
-  headers: {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${settings.pterodactyl.key}`
-  }
-});
 
 // Import SimpleWebAuthn
 const {
@@ -343,15 +333,20 @@ module.exports.load = async function (app, db) {
         return authz.denyBannedRequest(req, res, banRecord, { forceJson: true });
       }
 
-      // Fetch Pterodactyl data
-      const pteroId = user.pterodactylId;
-      if (pteroId) {
+      // Fetch Skyport panel data
+      const skyportId = user.skyportId;
+      if (skyportId) {
         try {
-          const pteroResponse = await pteroApi.get(`/api/application/users/${pteroId}?include=servers`);
-          req.session.pterodactyl = pteroResponse.data.attributes;
+          const [skyportUser, rawServers] = await Promise.all([
+            skyport.application.users.get(skyportId),
+            skyport.application.servers.listByUser(skyportId, "node,cargo,allocation"),
+          ]);
+          const adaptedServers = rawServers.map((s) => adaptApplicationServer(s));
+          const panelUser = adaptUser(skyportUser, adaptedServers);
+          req.session.skyport = panelUser.attributes;
+          req.session.pterodactyl = panelUser.attributes;
         } catch (error) {
-          console.error('Error fetching Pterodactyl data:', error);
-          // Continue with login even if we can't get Pterodactyl data
+          console.error("Error fetching Skyport panel data:", error);
         }
       }
 

@@ -84,7 +84,7 @@ module.exports.load = async function (app, db) {
     }
   }));
 
-  app.get('/*', async (req, res, next) => {
+  app.get('/{*splat}', async (req, res, next) => {
     if (req.path.startsWith('/api/') || req.path.endsWith('/.websocket')) return next();
 
     try {

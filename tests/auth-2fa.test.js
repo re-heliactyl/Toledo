@@ -4,7 +4,7 @@ const authModule = require("../modules/auth.js");
 
 // 1. Manifest validation
 assert.strictEqual(authModule.HeliactylModule.name, "Authentication");
-assert.strictEqual(authModule.HeliactylModule.version, "1.1.1");
+assert.strictEqual(authModule.HeliactylModule.version, "1.2.0");
 console.log("PASS: Manifest validation passed");
 
 (async () => {
@@ -38,7 +38,7 @@ console.log("PASS: Manifest validation passed");
             password: passwordHash,
             twoFactorEnabled: true,
             discordId: null,
-            pterodactylId: 101,
+            skyportId: 101,
             isBanned: false
           });
         }
@@ -50,7 +50,7 @@ console.log("PASS: Manifest validation passed");
             password: passwordHash,
             twoFactorEnabled: false,
             discordId: null,
-            pterodactylId: 102,
+            skyportId: 102,
             isBanned: false
           });
         }
@@ -61,7 +61,7 @@ console.log("PASS: Manifest validation passed");
             email: "2fa-user@example.com",
             twoFactorEnabled: true,
             discordId: null,
-            pterodactylId: 101,
+            skyportId: 101,
             isBanned: false
           });
         }
@@ -120,7 +120,8 @@ console.log("PASS: Manifest validation passed");
   assert.strictEqual(req1.session.twoFactorPending, true, "twoFactorPending must be true");
   assert.strictEqual(req1.session.twoFactorUserId, "user-2fa-1", "twoFactorUserId must match user.id");
   assert.strictEqual(req1.session.userinfo, undefined, "userinfo must NOT be set when 2FA is pending");
-  assert.strictEqual(req1.session.pterodactyl, undefined, "pterodactyl session must NOT be set when 2FA is pending");
+  assert.strictEqual(req1.session.skyport, undefined, "skyport session must NOT be set when 2FA is pending");
+  assert.strictEqual(req1.session.pterodactyl, undefined, "legacy panel session must NOT be set when 2FA is pending");
   assert.deepStrictEqual(jsonRes1, { requires2FA: true, twoFactorPending: true }, "Must return requires2FA response");
   console.log("PASS: POST /auth/login halts and sets twoFactorPending when user has 2FA enabled");
 

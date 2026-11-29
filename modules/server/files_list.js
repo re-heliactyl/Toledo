@@ -1,61 +1,25 @@
-const { validate, schemas } = require('../../handlers/validate');
+"use strict";
+
 /* --------------------------------------------- */
-/* files_list                             */
+/* files_list                                    */
 /* --------------------------------------------- */
 
 const express = require("express");
-const axios = require("axios");
-const { isAuthenticated, ownsServer, requireServerPermission, PANEL_URL, API_KEY } = require("./core.js");
+const { validate, schemas } = require("../../handlers/validate");
+const { isAuthenticated, requireServerPermission } = require("./core.js");
 const cache = require("../../handlers/cache");
+const {
+  skyport,
+  adaptFileEntry,
+  normalizeSkyportPath,
+  joinSkyportPath,
+  extractSkyportError,
+} = require("../../handlers/skyportRuntime");
 
 const FOLDER_SIZE_CACHE_TTL = 120;
-const PANEL_LIST_PAGE_SIZE = 100;
-
-function normalizeDirectoryPath(directory = "/") {
-  const normalized = `/${String(directory || "/")}`.replace(/\/+/, "/").replace(/\/+/g, "/");
-  return normalized.endsWith("/") ? normalized : `${normalized}/`;
-}
-
-function joinDirectoryPath(root, name) {
-  return normalizeDirectoryPath(`${normalizeDirectoryPath(root)}${name}`);
-}
-
-async function listDirectoryEntries(serverId, directory) {
-  const entries = [];
-  let page = 1;
-  let totalPages = 1;
-
-  do {
-    const response = await axios.get(
-      `${PANEL_URL}/api/client/servers/${serverId}/files/list`,
-      {
-        params: {
-          directory,
-          page,
-          per_page: PANEL_LIST_PAGE_SIZE,
-        },
-        headers: {
-          Authorization: `Bearer ${API_KEY}`,
-          Accept: "application/json",
-          "Content-Type": "application/json",
-        },
-      }
-    );
-
-    const pageEntries = Array.isArray(response.data?.data)
-      ? response.data.data.map((item) => item.attributes)
-      : [];
-
-    entries.push(...pageEntries);
-    totalPages = response.data?.meta?.pagination?.total_pages || 1;
-    page += 1;
-  } while (page <= totalPages);
-
-  return entries;
-}
 
 async function computeFolderSize(serverId, directory, visited = new Set(), options = {}) {
-  const normalizedDirectory = normalizeDirectoryPath(directory);
+  const normalizedDirectory = normalizeSkyportPath(directory);
   const { bypassCache = false } = options;
 
   if (visited.has(normalizedDirectory)) {
@@ -64,7 +28,7 @@ async function computeFolderSize(serverId, directory, visited = new Set(), optio
 
   visited.add(normalizedDirectory);
 
-  const cacheKey = `folder_size:${serverId}:${normalizedDirectory}`;
+  const cacheKey = `folder_size:${serverId}:${normalizedDirectory || "/"}`;
   if (!bypassCache) {
     const cachedSize = await cache.get(cacheKey);
     if (typeof cachedSize === "number") {
@@ -72,16 +36,17 @@ async function computeFolderSize(serverId, directory, visited = new Set(), optio
     }
   }
 
-  const entries = await listDirectoryEntries(serverId, normalizedDirectory);
+  const listing = await skyport.client.files.list(serverId, normalizedDirectory);
+  const entries = Array.isArray(listing?.attributes?.entries) ? listing.attributes.entries : [];
   let totalSize = 0;
 
   for (const entry of entries) {
-    if (entry?.is_file) {
-      totalSize += entry.size || 0;
+    if (entry.kind === "file") {
+      totalSize += typeof entry.size_bytes === "number" ? entry.size_bytes : 0;
       continue;
     }
 
-    const childDirectory = joinDirectoryPath(normalizedDirectory, entry?.name || "");
+    const childDirectory = entry.path || joinSkyportPath(normalizedDirectory, entry.name || "");
     totalSize += await computeFolderSize(serverId, childDirectory, visited, options);
   }
 
@@ -90,100 +55,125 @@ async function computeFolderSize(serverId, directory, visited = new Set(), optio
 }
 
 /* --------------------------------------------- */
-/* Heliactyl Next Module                                  */
+/* Heliactyl Next Module                         */
 /* --------------------------------------------- */
 const HeliactylModule = {
-  "name": "Server -> Files List",
-  "version": "1.0.1",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
-  "author": {
-    "name": "Matt James",
-    "email": "me@ether.pizza",
-    "url": "https://ether.pizza"
+  name: "Server -> Files List",
+  version: "1.1.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Server directory listing and recursive folder size via Skyport",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
   },
-  "dependencies": [{ "name": "server/core", "optional": false }],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  dependencies: [{ name: "server/core", optional: false }],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 
 module.exports.HeliactylModule = HeliactylModule;
-module.exports.load = async function (app, db) {
+module.exports.load = async function (app) {
   const router = express.Router();
 
   // GET /api/server/:id/files/list
-  router.get("/server/:id/files/list", validate(schemas.serverIdParam, 'params'), isAuthenticated, requireServerPermission("file.read"), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      const directory = req.query.directory || "/";
-      const page = parseInt(req.query.page) || 1;
-      const perPage = parseInt(req.query.per_page) || 10;
+  router.get(
+    "/server/:id/files/list",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    requireServerPermission("file.read"),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const rawDir = req.query.directory ?? req.query.path ?? "/";
+        const normalizedDir = normalizeSkyportPath(String(rawDir));
 
-      const response = await axios.get(
-        `${PANEL_URL}/api/client/servers/${serverId}/files/list`,
-        {
-          params: {
-            directory,
-            page: page,
-            per_page: perPage
-          },
-          headers: {
-            Authorization: `Bearer ${API_KEY}`,
-            Accept: "application/json",
-            "Content-Type": "application/json",
-          },
+        const listing = await skyport.client.files.list(serverId, normalizedDir);
+        const entries = Array.isArray(listing?.attributes?.entries)
+          ? listing.attributes.entries
+          : [];
+        const adapted = entries.map((entry) => adaptFileEntry(entry));
+        const totalItems = adapted.length;
+
+        const hasExplicitPagination =
+          req.query.page !== undefined || req.query.per_page !== undefined;
+
+        let pagedData = adapted;
+        let currentPage = 1;
+        let perPage = totalItems || 50;
+        let totalPages = 1;
+
+        if (hasExplicitPagination) {
+          currentPage = Math.max(1, Number.parseInt(String(req.query.page || "1"), 10) || 1);
+          perPage = Math.max(
+            1,
+            Math.min(500, Number.parseInt(String(req.query.per_page || "50"), 10) || 50),
+          );
+          totalPages = totalItems === 0 ? 1 : Math.ceil(totalItems / perPage);
+          const start = (currentPage - 1) * perPage;
+          pagedData = adapted.slice(start, start + perPage);
         }
-      );
 
-      // Add pagination metadata to the response
-      const totalItems = response.data.meta?.pagination?.total || 0;
-      const totalPages = Math.ceil(totalItems / perPage);
+        res.json({
+          object: "list",
+          data: pagedData,
+          meta: {
+            path: listing?.attributes?.path ?? normalizedDir,
+            parent_path: listing?.attributes?.parent_path ?? null,
+            pagination: {
+              total: totalItems,
+              count: pagedData.length,
+              per_page: perPage,
+              current_page: currentPage,
+              total_pages: totalPages,
+            },
+          },
+        });
+      } catch (error) {
+        console.error("Error listing files:", error);
+        const extracted = extractSkyportError(error);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
+      }
+    },
+  );
 
-      const paginatedResponse = {
-        ...response.data,
-        meta: {
-          ...response.data.meta,
-          pagination: {
-            ...response.data.meta?.pagination,
-            current_page: page,
-            per_page: perPage,
-            total_pages: totalPages
-          }
-        }
-      };
+  // GET /api/server/:id/files/folder-size
+  router.get(
+    "/server/:id/files/folder-size",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    requireServerPermission("file.read"),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const rawDir = req.query.directory ?? req.query.path ?? "/";
+        const normalizedDir = normalizeSkyportPath(String(rawDir));
+        const bypassCache = req.query.refresh === "1";
+        const size = await computeFolderSize(serverId, normalizedDir, new Set(), { bypassCache });
 
-      res.json(paginatedResponse);
-    } catch (error) {
-      console.error("Error listing files:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  router.get("/server/:id/files/folder-size", validate(schemas.serverIdParam, 'params'), isAuthenticated, requireServerPermission("file.read"), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      const directory = normalizeDirectoryPath(req.query.directory || "/");
-      const bypassCache = req.query.refresh === "1";
-      const size = await computeFolderSize(serverId, directory, new Set(), { bypassCache });
-
-      res.json({
-        object: "folder_size",
-        attributes: {
-          directory,
-          size,
-          cached_ttl: FOLDER_SIZE_CACHE_TTL,
-        },
-      });
-    } catch (error) {
-      console.error("Error getting folder size:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
+        res.json({
+          object: "folder_size",
+          attributes: {
+            directory: normalizedDir ? `/${normalizedDir}/` : "/",
+            path: normalizedDir,
+            size,
+            cached_ttl: FOLDER_SIZE_CACHE_TTL,
+          },
+        });
+      } catch (error) {
+        console.error("Error getting folder size:", error);
+        const extracted = extractSkyportError(error);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
+      }
+    },
+  );
 
   app.use("/api", router);
 };

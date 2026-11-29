@@ -1,120 +1,136 @@
+"use strict";
+
 /* --------------------------------------------- */
-/* power                                   */
+/* power                                         */
 /* --------------------------------------------- */
 
 const express = require("express");
-const axios = require("axios");
-const loadConfig = require("../../handlers/config");
-const settings = loadConfig("./config.toml");
-const { isAuthenticated, ownsServer, requireServerPermission, PANEL_URL, API_KEY, sendCommandAndGetResponse } = require("./core.js");
-const { validate, schemas } = require('../../handlers/validate');
-const { recordServerActivity } = require('../../handlers/activityLog');
+const {
+  isAuthenticated,
+  ownsServer,
+  requireServerPermission,
+  sendCommandAndGetResponse,
+} = require("./core.js");
+const { validate, schemas } = require("../../handlers/validate");
+const { recordServerActivity } = require("../../handlers/activityLog");
+const { skyport, extractSkyportError } = require("../../handlers/skyportRuntime");
+const { isServerSuspended } = require("../../handlers/suspensions");
 
 /* --------------------------------------------- */
-/* Heliactyl Next Module                                  */
+/* Heliactyl Next Module                         */
 /* --------------------------------------------- */
 const HeliactylModule = {
-  "name": "Server -> Power",
-  "version": "1.0.1",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
-  "author": {
-    "name": "Matt James",
-    "email": "me@ether.pizza",
-    "url": "https://ether.pizza"
+  name: "Server -> Power",
+  version: "1.1.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Server power control and console command dispatch via Skyport",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
   },
-  "contributors": [{
-    "name": "aachul123",
-    "email": "ludo@overnode.fr",
-    "url": "https://achul123.pages.dev/"
-  }],
-  "dependencies": [],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  contributors: [
+    {
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
+  ],
+  dependencies: [{ name: "server/core", optional: false }],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 
 module.exports.HeliactylModule = HeliactylModule;
 module.exports.load = async function (app, db) {
-  if (HeliactylModule.target_platform !== settings.version) {
-    process.exit();
-  }
-
   const router = express.Router();
 
   /**
    * Set server power state
    * POST /api/server/:id/power
    */
-  router.post("/server/:id/power", isAuthenticated, ownsServer, validate(schemas.serverPower), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      const { signal } = req.body;
+  router.post(
+    "/server/:id/power",
+    isAuthenticated,
+    ownsServer,
+    validate(schemas.serverPower),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const { signal } = req.body;
 
-      const signalPerms = {
-        start: 'control.start',
-        stop: 'control.stop',
-        restart: 'control.restart',
-        kill: 'control.stop'
-      };
-      const requiredPerm = signalPerms[signal];
-      if (!req.isOwner && requiredPerm && !req.serverPermissions?.includes('*') && !req.serverPermissions?.includes('admin') && !req.serverPermissions?.includes(requiredPerm)) {
-        return res.status(403).json({ error: 'You do not have permission to perform this power action', required: requiredPerm });
-      }
+        const signalPerms = {
+          start: ["control.start"],
+          stop: ["control.stop"],
+          restart: ["control.restart"],
+          kill: ["control.kill", "control.stop"],
+        };
+        const requiredPerms = signalPerms[signal] || [];
 
-      const response = await axios.post(
-        `${PANEL_URL}/api/client/servers/${serverId}/power`,
-        {
-          signal: signal,
-        },
-        {
-          headers: {
-            Accept: "application/json",
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${API_KEY}`,
-          },
+        if (
+          !req.isOwner &&
+          requiredPerms.length > 0 &&
+          !req.serverPermissions?.includes("*") &&
+          !req.serverPermissions?.includes("admin") &&
+          !requiredPerms.some((perm) => req.serverPermissions?.includes(perm))
+        ) {
+          return res.status(403).json({
+            error: "You do not have permission to perform this power action",
+            required: requiredPerms[0],
+          });
         }
-      );
 
-      if (response.status === 204) {
-        await recordServerActivity(db, req, serverId, `server.${signal}`, {
-          signal,
-        });
+        if ((signal === "start" || signal === "restart") && (await isServerSuspended(db, serverId))) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
+
+        await skyport.client.servers.power(serverId, signal);
+        await recordServerActivity(db, req, serverId, `server.${signal}`, { signal });
         res.status(204).send();
-      } else {
-        throw new Error('Unexpected response from panel');
+      } catch (error) {
+        console.error("Error changing power state:", error);
+        const extracted = extractSkyportError(error);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
       }
-    } catch (error) {
-      console.error("Error changing power state:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
+    },
+  );
 
   /**
-   * Send command to server
+   * Send command to server console
    * POST /api/server/:id/command
    */
-  router.post("/server/:id/command", isAuthenticated, requireServerPermission("control.console"), validate(schemas.serverCommand), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      const { command } = req.body;
+  router.post(
+    "/server/:id/command",
+    isAuthenticated,
+    requireServerPermission("control.console"),
+    validate(schemas.serverCommand),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const { command } = req.body;
 
-      await sendCommandAndGetResponse(serverId, command);
-      await recordServerActivity(db, req, serverId, 'server.command', {
-        command,
-      });
+        if (await isServerSuspended(db, serverId)) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
 
-      res.json({ success: true, message: "Command sent successfully" });
-    } catch (error) {
-      console.error("Error sending command:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
+        await sendCommandAndGetResponse(serverId, command);
+        await recordServerActivity(db, req, serverId, "server.command", { command });
 
-  // Use the router with the '/api' prefix
+        res.json({ success: true, message: "Command sent successfully" });
+      } catch (error) {
+        console.error("Error sending command:", error);
+        const extracted = extractSkyportError(error);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
+      }
+    },
+  );
+
   app.use("/api", router);
 };

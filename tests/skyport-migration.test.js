@@ -1,0 +1,747 @@
+"use strict";
+
+const assert = require("assert");
+const http = require("http");
+const express = require("express");
+const WebSocket = require("ws");
+const axios = require("axios");
+const FormData = require("form-data");
+const path = require("path");
+const { pathToFileURL } = require("url");
+const { setSkyportConfigOverride } = require("../handlers/skyportRuntime");
+
+async function readBody(req) {
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks);
+  const ct = String(req.headers["content-type"] || "");
+  if (ct.includes("application/json")) {
+    return JSON.parse(raw.toString("utf8") || "{}");
+  }
+  return raw;
+}
+
+async function runTests() {
+  console.log("=== Running Skyport End-to-End Integration Tests ===");
+
+  // 1. Start mock skyportd WebSocket server
+  const wsServer = new WebSocket.Server({ host: "127.0.0.1", port: 0 });
+  await new Promise((resolve) => wsServer.once("listening", resolve));
+  const wsPort = wsServer.address().port;
+  const wsCommandsReceived = [];
+
+  wsServer.on("connection", (socket) => {
+    socket.on("message", (raw) => {
+      const msg = JSON.parse(raw.toString("utf8"));
+      if (msg.event === "auth") {
+        socket.send(JSON.stringify({ event: "auth success", args: [] }));
+        socket.send(JSON.stringify({ event: "status", args: ["running"] }));
+      } else if (msg.event === "send command") {
+        wsCommandsReceived.push(msg.args[0]);
+        socket.send(JSON.stringify({ event: "console output", args: [`Executed: ${msg.args[0]}`] }));
+      }
+    });
+  });
+
+  // 2. Start stateful mock Skyport Panel v1 HTTP server
+  const state = {
+    servers: new Map([
+      [
+        42,
+        {
+          id: 42,
+          name: "Alpha SMP",
+          status: "running",
+          user_id: 7,
+          node_id: 1,
+          cargo_id: 5,
+          allocation_id: 100,
+          memory_mib: 2048,
+          cpu_limit: 100,
+          disk_mib: 10240,
+          backup_limit: 3,
+          allocation_limit: 3,
+          database_limit: 2,
+          docker_image: "ghcr.io/skyport/java:21",
+          docker_image_override: null,
+          startup_command_override: null,
+          variables: { SERVER_JARFILE: "paper.jar", EULA: "TRUE" },
+          last_error: null,
+          created_at: "2026-01-01T00:00:00Z",
+          updated_at: "2026-01-01T00:00:00Z",
+        },
+      ],
+    ]),
+    files: new Map([
+      ["server.properties", "motd=Welcome to Skyport\nmax-players=20\n"],
+    ]),
+    backups: new Map([
+      [
+        10,
+        {
+          id: 10,
+          server_id: 42,
+          name: "Initial Backup",
+          uuid: "bkp-10-uuid",
+          size_bytes: 1024,
+          checksum: "sha256:deadbeef",
+          status: "completed",
+          error: null,
+          completed_at: "2026-01-01T01:00:00Z",
+          created_at: "2026-01-01T00:59:00Z",
+          updated_at: "2026-01-01T01:00:00Z",
+        },
+      ],
+    ]),
+    allocations: [
+      { id: 100, node_id: 1, server_id: 42, bind_ip: "198.51.100.10", port: 25565, ip_alias: "play.skyport.test", is_assigned: true, is_primary: true, created_at: null, updated_at: null },
+      { id: 101, node_id: 1, server_id: 42, bind_ip: "198.51.100.10", port: 25566, ip_alias: null, is_assigned: true, is_primary: false, created_at: null, updated_at: null },
+    ],
+    subusers: [
+      { id: 50, email: "helper@example.com", permissions: ["control.console", "file.read"], created_at: null, updated_at: null },
+    ],
+    databases: [],
+    firewallRules: [],
+    powerCalls: [],
+    reinstalled: false,
+    uploadedPayloads: [],
+    nextBackupId: 11,
+    nextDbId: 1,
+    nextRuleId: 1,
+    nextSubuserId: 51,
+  };
+
+  const skyportServer = http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://127.0.0.1");
+    const body = req.method === "GET" || req.method === "HEAD" ? null : await readBody(req);
+    const json = (status, data) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+
+    const p = url.pathname;
+    if (p === "/api/v1/health") {
+      return json(200, { status: "ok", api_version: "v1", protocol_version: 2 });
+    }
+    if (p === "/api/v1/application/overview") {
+      return json(200, {
+        object: "overview",
+        attributes: {
+          version: "1.0.0",
+          protocol_version: 2,
+          commit: "deadbeef",
+          counts: { users: 2, admins: 1, nodes: 1, nodes_online: 1, locations: 1, cargos: 1, servers: state.servers.size, api_keys: 2 },
+          allocated_resources: { memory_mib: 2048, disk_mib: 10240 },
+          nodes: [{ id: 1, name: "EU-Node-1", fqdn: "eu1.skyport.test", status: "active", online: true, last_seen_at: "2026-01-01T00:00:00Z" }],
+        },
+      });
+    }
+    if (p === "/api/v1/application/users" && req.method === "GET") {
+      const search = (url.searchParams.get("search") || "").toLowerCase();
+      const users = [
+        { object: "user", attributes: { id: 7, name: "Owner", email: "owner@example.com", is_admin: true, is_suspended: false, suspended_at: null, email_verified_at: null, two_factor_enabled: false, created_at: null, updated_at: null } },
+        { object: "user", attributes: { id: 8, name: "Teammate", email: "teammate@example.com", is_admin: false, is_suspended: false, suspended_at: null, email_verified_at: null, two_factor_enabled: false, created_at: null, updated_at: null } },
+      ].filter((u) => !search || u.attributes.email.toLowerCase().includes(search));
+      return json(200, { object: "list", data: users, meta: { pagination: { mode: "cursor", count: users.length, per_page: 100, next_cursor: null, previous_cursor: null, has_more_pages: false, links: { next: null, previous: null } } } });
+    }
+    if (p === "/api/v1/application/users/7" && req.method === "GET") {
+      return json(200, { object: "user", attributes: { id: 7, name: "Owner", email: "owner@example.com", is_admin: true, is_suspended: false, suspended_at: null, email_verified_at: null, two_factor_enabled: false, created_at: null, updated_at: null } });
+    }
+    if (p === "/api/v1/application/locations" && req.method === "GET") {
+      return json(200, {
+        object: "list",
+        data: [{ object: "location", attributes: { id: 1, name: "Frankfurt", country: "DE", created_at: null, updated_at: null, nodes_count: 1 } }],
+        meta: { pagination: { mode: "cursor", count: 1, per_page: 100, next_cursor: null, previous_cursor: null, has_more_pages: false, links: { next: null, previous: null } } },
+      });
+    }
+    if (p === "/api/v1/application/nodes" && req.method === "GET") {
+      return json(200, {
+        object: "list",
+        data: [{ object: "node", attributes: { id: 1, location_id: 1, name: "EU-Node-1", fqdn: "eu1.skyport.test", daemon_port: 8080, sftp_port: 2022, use_ssl: true, status: "active", connection_status: "online", online: true, daemon_uuid: null, daemon_version: "1.0.0", enrolled_at: null, last_seen_at: null, created_at: null, updated_at: null } }],
+        meta: { pagination: { mode: "cursor", count: 1, per_page: 100, next_cursor: null, previous_cursor: null, has_more_pages: false, links: { next: null, previous: null } } },
+      });
+    }
+    if (p === "/api/v1/application/cargo" && req.method === "GET") {
+      return json(200, {
+        object: "list",
+        data: [
+          {
+            object: "cargo",
+            attributes: {
+              id: 5, name: "Paper Minecraft", slug: "paper", author: "Skyport", description: "High-performance PaperMC server",
+              source_type: "native", docker_images: { "Java 21": "ghcr.io/skyport/java:21", "Java 17": "ghcr.io/skyport/java:17" },
+              docker_images_count: 2,
+              variables: [
+                { name: "Server Jar", env_variable: "SERVER_JARFILE", default_value: "paper.jar", user_viewable: true, user_editable: true },
+                { name: "Locked Flag", env_variable: "LOCKED_FLAG", default_value: "1", user_viewable: true, user_editable: false },
+              ],
+              variables_count: 2, startup_command: "java -Xmx{{SERVER_MEMORY}}M -jar {{SERVER_JARFILE}}", requires_privileged: false, created_at: null, updated_at: null,
+            },
+          },
+        ],
+        meta: { pagination: { mode: "cursor", count: 1, per_page: 100, next_cursor: null, previous_cursor: null, has_more_pages: false, links: { next: null, previous: null } } },
+      });
+    }
+    if (p === "/api/v1/application/cargo/5" && req.method === "GET") {
+      return json(200, {
+        object: "cargo",
+        attributes: {
+          id: 5, name: "Paper Minecraft", slug: "paper", author: "Skyport", description: "PaperMC",
+          source_type: "native", docker_images: { "Java 21": "ghcr.io/skyport/java:21", "Java 17": "ghcr.io/skyport/java:17" },
+          docker_images_count: 2,
+          variables: [
+            { name: "Server Jar", env_variable: "SERVER_JARFILE", default_value: "paper.jar", user_viewable: true, user_editable: true },
+            { name: "Locked Flag", env_variable: "LOCKED_FLAG", default_value: "1", user_viewable: true, user_editable: false },
+          ],
+          variables_count: 2, startup_command: "java -Xmx{{SERVER_MEMORY}}M -jar {{SERVER_JARFILE}}", requires_privileged: false, created_at: null, updated_at: null,
+        },
+      });
+    }
+    if (p === "/api/v1/application/depot" && req.method === "GET") {
+      return json(200, { object: "depot_catalog", attributes: { source_url: "https://depot.skyport.test", categories: [], items: [{ key: "paper", category: "minecraft", icon: "cube", name: "Paper", author: "Skyport", description: "Paper", slug: "paper", docker_image_count: 2, variable_count: 2 }], installed: { paper: 5 } } });
+    }
+    if (p === "/api/v1/application/servers" && req.method === "GET") {
+      const uid = url.searchParams.get("user_id");
+      const list = Array.from(state.servers.values())
+        .filter((s) => !uid || String(s.user_id) === String(uid))
+        .map((s) => ({ object: "server", attributes: { ...s, allocation: state.allocations[0] } }));
+      return json(200, { object: "list", data: list, meta: { pagination: { mode: "cursor", count: list.length, per_page: 100, next_cursor: null, previous_cursor: null, has_more_pages: false, links: { next: null, previous: null } } } });
+    }
+    if (p === "/api/v1/application/servers/42" && req.method === "GET") {
+      return json(200, { object: "server", attributes: state.servers.get(42) });
+    }
+    if (p === "/api/v1/application/servers/42/startup" && req.method === "PATCH") {
+      const srv = state.servers.get(42);
+      srv.variables = body.variables || srv.variables;
+      return json(200, { object: "server", attributes: srv });
+    }
+    if (p === "/api/v1/application/servers/42/reinstall" && req.method === "POST") {
+      state.reinstalled = true;
+      return json(200, { object: "server", attributes: state.servers.get(42) });
+    }
+
+    // Client endpoints
+    if (p === "/api/v1/client/servers/42" && req.method === "GET") {
+      const srv = state.servers.get(42);
+      return json(200, {
+        object: "server",
+        attributes: {
+          id: srv.id, name: srv.name, status: srv.status, is_owner: true,
+          limits: { memory_mib: srv.memory_mib, cpu_limit: srv.cpu_limit, disk_mib: srv.disk_mib },
+          feature_limits: { backup_limit: srv.backup_limit, allocation_limit: srv.allocation_limit, database_limit: srv.database_limit },
+          allowed_power_actions: { start: false, stop: true, restart: true, kill: true, reinstall: true },
+          docker_image: srv.docker_image, last_error: null, created_at: srv.created_at, updated_at: srv.updated_at,
+          node: { id: 1, name: "EU-Node-1", fqdn: "eu1.skyport.test", sftp_port: 2022, online: true },
+          cargo: { id: 5, name: "Paper Minecraft", slug: "paper", effective_docker_image: srv.docker_image },
+          allocation: state.allocations[0],
+          allocations: state.allocations,
+        },
+      });
+    }
+    if (p === "/api/v1/client/servers/42/settings" && req.method === "GET") {
+      const srv = state.servers.get(42);
+      return json(200, {
+        object: "server_settings",
+        attributes: {
+          id: 42, name: srv.name, status: srv.status, docker_image: srv.docker_image,
+          effective_docker_image: srv.docker_image, effective_docker_image_label: "Java 21",
+          startup_command: "java -Xmx2048M -jar paper.jar", startup_command_override: null, docker_image_override: null,
+          cargo: { id: 5, name: "Paper Minecraft", docker_images: [{ image: "ghcr.io/skyport/java:21", label: "Java 21" }] },
+          sftp: { host: "eu1.skyport.test", port: 2022 },
+        },
+      });
+    }
+    if (p === "/api/v1/client/servers/42/settings/general" && req.method === "PATCH") {
+      state.servers.get(42).name = body.name;
+      return json(200, { object: "server_settings", attributes: { id: 42, name: body.name } });
+    }
+    if (p === "/api/v1/client/servers/42/settings/startup" && req.method === "PATCH") {
+      state.servers.get(42).docker_image = body.docker_image;
+      return json(200, { object: "server_startup", attributes: { id: 42, docker_image: body.docker_image, effective_docker_image: body.docker_image } });
+    }
+    if (p === "/api/v1/client/servers/42/websocket" && req.method === "GET") {
+      return json(200, {
+        object: "websocket_credentials",
+        attributes: {
+          socket: `ws://127.0.0.1:${wsPort}`,
+          token: "skyport_ws_token_42",
+          expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+        },
+      });
+    }
+    if (p === "/api/v1/client/servers/42/power" && req.method === "POST") {
+      state.powerCalls.push(body.signal);
+      return json(200, { object: "power_action", attributes: { ok: true, server: { id: 42, status: body.signal === "stop" ? "offline" : "running", allowed_actions: { start: true, stop: true, restart: true, kill: true, reinstall: true } } } });
+    }
+    if (p === "/api/v1/client/servers/42/files/list" && req.method === "GET") {
+      const entries = Array.from(state.files.entries()).map(([name, content]) => ({
+        kind: "file", name, path: name, permissions: "644", size_bytes: Buffer.byteLength(content), last_modified_at: 1700000000,
+      }));
+      return json(200, { object: "directory_listing", attributes: { path: "", parent_path: null, entries } });
+    }
+    if (p === "/api/v1/client/servers/42/files/contents" && req.method === "GET") {
+      const fp = url.searchParams.get("path");
+      if (!state.files.has(fp)) return json(404, { message: "File not found" });
+      const contents = state.files.get(fp);
+      return json(200, { object: "file_contents", attributes: { path: fp, contents, size_bytes: Buffer.byteLength(contents), permissions: "644", last_modified_at: 1700000000 } });
+    }
+    if (p === "/api/v1/client/servers/42/files/contents" && req.method === "PUT") {
+      state.files.set(body.path, body.contents);
+      return json(200, { object: "file_action", attributes: { ok: true, message: "Saved" } });
+    }
+    if (p === "/api/v1/client/servers/42/files/upload" && req.method === "POST") {
+      state.uploadedPayloads.push(body);
+      return json(200, { object: "file_action", attributes: { ok: true, message: "Uploaded" } });
+    }
+    if (p === "/api/v1/client/servers/42/backups" && req.method === "GET") {
+      const data = Array.from(state.backups.values()).map((b) => ({ object: "backup", attributes: b }));
+      return json(200, { object: "list", data, meta: { backup_limit: 3, pagination: { mode: "cursor", count: data.length, per_page: 100, next_cursor: null, previous_cursor: null, has_more_pages: false, links: { next: null, previous: null } } } });
+    }
+    if (p === "/api/v1/client/servers/42/backups" && req.method === "POST") {
+      const id = state.nextBackupId++;
+      const bkp = { id, server_id: 42, name: body.name, uuid: `bkp-${id}-uuid`, size_bytes: 2048, checksum: null, status: "completed", error: null, completed_at: new Date().toISOString(), created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+      state.backups.set(id, bkp);
+      return json(201, { object: "backup", attributes: bkp });
+    }
+    if (p === "/api/v1/client/servers/42/backups/10/download" && req.method === "GET") {
+      res.writeHead(200, {
+        "Content-Type": "application/gzip",
+        "Content-Disposition": 'attachment; filename="backup-10.tar.gz"',
+      });
+      res.end(Buffer.from("FAKE_GZIP_ARCHIVE_BYTES"));
+      return;
+    }
+    if (p === "/api/v1/client/servers/42/backups/10/restore" && req.method === "POST") {
+      const bkp = { ...state.backups.get(10), status: "restoring" };
+      return json(202, { object: "backup", attributes: bkp });
+    }
+    if (p === "/api/v1/client/servers/42/networking/allocations" && req.method === "GET") {
+      return json(200, { object: "list", data: state.allocations.map((a) => ({ object: "allocation", attributes: a })), meta: { allocations_enabled: true, allocation_limit: 3 } });
+    }
+    if (p === "/api/v1/client/servers/42/networking/allocations/primary" && req.method === "PATCH") {
+      state.allocations.forEach((a) => { a.is_primary = a.id === body.allocation_id; });
+      const primary = state.allocations.find((a) => a.is_primary);
+      return json(200, { object: "allocation", attributes: primary });
+    }
+    if (p === "/api/v1/client/servers/42/users" && req.method === "GET") {
+      return json(200, { object: "list", data: state.subusers.map((u) => ({ object: "server_subuser", attributes: u })), meta: { pagination: { mode: "cursor", count: state.subusers.length, per_page: 100, next_cursor: null, previous_cursor: null, has_more_pages: false, links: { next: null, previous: null } } } });
+    }
+    if (p === "/api/v1/client/servers/42/users" && req.method === "POST") {
+      const created = { id: state.nextSubuserId++, email: body.email, permissions: body.permissions, created_at: null, updated_at: null };
+      state.subusers.push(created);
+      return json(201, { object: "server_subuser", attributes: created });
+    }
+    if (p === "/api/v1/client/servers/42/users/51" && req.method === "PATCH") {
+      const sub = state.subusers.find((u) => u.id === 51);
+      if (sub) sub.permissions = body.permissions;
+      return json(200, { object: "server_subuser", attributes: sub });
+    }
+    if (p === "/api/v1/client/servers/42/users/51" && req.method === "DELETE") {
+      state.subusers = state.subusers.filter((u) => u.id !== 51);
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (p === "/api/v1/client/servers/42/databases" && req.method === "GET") {
+      return json(200, { object: "list", data: state.databases.map((d) => ({ object: "database", attributes: d })), meta: { database_limit: 2 } });
+    }
+    if (p === "/api/v1/client/servers/42/databases" && req.method === "POST") {
+      const dbRow = { id: state.nextDbId++, server_id: 42, database_host_id: body.database_host_id, name: body.database, database: `s42_${body.database}`, username: "u42_abc", remote: body.remote || "%", password: "db_secret_password_1!", host: { id: 1, name: "MySQL 1", host: "db.skyport.test", port: 3306 }, created_at: null, updated_at: null };
+      state.databases.push(dbRow);
+      return json(201, { object: "database", attributes: dbRow });
+    }
+    if (p === "/api/v1/client/servers/42/databases/1/rotate-password" && req.method === "POST") {
+      state.databases[0].password = "rotated_secret_password_2!";
+      return json(200, { object: "database", attributes: state.databases[0] });
+    }
+    if (p === "/api/v1/client/servers/42/databases/1" && req.method === "DELETE") {
+      state.databases = [];
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (p === "/api/v1/client/servers/42/networking/firewall" && req.method === "GET") {
+      return json(200, { object: "list", data: state.firewallRules.map((r) => ({ object: "firewall_rule", attributes: r })), meta: {} });
+    }
+    if (p === "/api/v1/client/servers/42/networking/firewall" && req.method === "POST") {
+      const rule = { id: state.nextRuleId++, server_id: 42, ...body, created_at: null, updated_at: null };
+      state.firewallRules.push(rule);
+      return json(201, { object: "firewall_rule", attributes: rule });
+    }
+    if (p === "/api/v1/client/servers/42/networking/firewall/1" && req.method === "DELETE") {
+      state.firewallRules = [];
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    return json(404, { message: `Unhandled mock route: ${req.method} ${p}` });
+  });
+
+  await new Promise((resolve) => skyportServer.listen(0, "127.0.0.1", resolve));
+  const skyportPort = skyportServer.address().port;
+
+  setSkyportConfigOverride({
+    domain: `http://127.0.0.1:${skyportPort}`,
+    applicationKey: "skp_a_integration_test",
+    clientKey: "skp_c_integration_test",
+    timeoutMs: 5000,
+    maxRetries: 1,
+  });
+
+  // 3. In-memory Prisma mock DB
+  const suspensions = new Map();
+  const eggConfigs = new Map();
+  const locationConfigs = new Map();
+  const nodeConfigs = new Map();
+
+  const mockDb = {
+    user: {
+      findUnique: async ({ where }) => {
+        if (where.id === "user-owner" || where.skyportId === 7) {
+          return { id: "user-owner", username: "owner", email: "owner@example.com", skyportId: 7, panelUsername: "owner", packageName: "default", extraRam: 0, extraDisk: 0, extraCpu: 0, extraServers: 0, roles: [] };
+        }
+        return null;
+      },
+      findFirst: async () => null,
+      findMany: async () => [],
+    },
+    heliactyl: {
+      findUnique: async () => null,
+      upsert: async () => ({}),
+    },
+    activityLog: {
+      create: async () => ({}),
+    },
+    subuserServer: {
+      findFirst: async () => null,
+      findMany: async () => [],
+      upsert: async () => ({}),
+      deleteMany: async () => ({ count: 0 }),
+    },
+    serverSuspension: {
+      findUnique: async ({ where }) => suspensions.get(String(where.serverId)) || null,
+      findMany: async () => Array.from(suspensions.values()),
+      upsert: async ({ where, create, update }) => {
+        const record = { id: 1, ...create, ...update, serverId: String(where.serverId) };
+        suspensions.set(String(where.serverId), record);
+        return record;
+      },
+      deleteMany: async ({ where }) => {
+        suspensions.delete(String(where.serverId));
+        return { count: 1 };
+      },
+    },
+    eggCategory: {
+      findMany: async () => [{ id: "minecraft", name: "Minecraft", icon: "cube", orderIndex: 0 }, { id: "other", name: "Other", icon: "box", orderIndex: 99 }],
+      upsert: async () => ({}),
+    },
+    eggConfig: {
+      findMany: async () => Array.from(eggConfigs.values()),
+      deleteMany: async () => ({ count: 0 }),
+      upsert: async ({ where, create, update }) => {
+        const row = { ...(eggConfigs.get(where.id) || {}), ...create, ...update, id: where.id };
+        eggConfigs.set(where.id, row);
+        return row;
+      },
+    },
+    locationConfig: {
+      findMany: async () => Array.from(locationConfigs.values()),
+      deleteMany: async () => ({ count: 0 }),
+      upsert: async ({ where, create, update }) => {
+        const row = { ...(locationConfigs.get(where.id) || {}), ...create, ...update, id: where.id };
+        locationConfigs.set(where.id, row);
+        return row;
+      },
+    },
+    nodeConfig: {
+      findMany: async () => Array.from(nodeConfigs.values()),
+      deleteMany: async () => ({ count: 0 }),
+      upsert: async ({ where, create, update }) => {
+        const row = { ...(nodeConfigs.get(where.id) || {}), ...create, ...update, id: where.id };
+        nodeConfigs.set(where.id, row);
+        return row;
+      },
+    },
+    $transaction: async (ops) => {
+      if (typeof ops === "function") return ops(mockDb);
+      return Promise.all(ops);
+    },
+  };
+
+  // 4. Mount Toledo Express app with authenticated owner+admin session
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.session = {
+      userinfo: { id: "user-owner", username: "owner", email: "owner@example.com" },
+      skyport: { id: 7, name: "Owner", username: "owner", email: "owner@example.com", is_admin: true, root_admin: true },
+      pterodactyl: { id: 7, name: "Owner", username: "owner", email: "owner@example.com", is_admin: true, root_admin: true },
+      adminStatusCache: { isAdmin: true, timestamp: Date.now() },
+    };
+    next();
+  });
+
+  const serverCore = require("../modules/server/core.js");
+  await serverCore.load(app, mockDb);
+  for (const modPath of [
+    "../modules/api.js",
+    "../modules/eggs.js",
+    "../modules/locations-nodes.js",
+    "../modules/server/servers.js",
+    "../modules/server/power.js",
+    "../modules/server/websocket.js",
+    "../modules/server/files_list.js",
+    "../modules/server/files_read.js",
+    "../modules/server/files_write.js",
+    "../modules/server/files_delete.js",
+    "../modules/server/files_transfer.js",
+    "../modules/server/backups.js",
+    "../modules/server/allocations.js",
+    "../modules/server/settings.js",
+    "../modules/server/startup.js",
+    "../modules/server/variables.js",
+    "../modules/server/users.js",
+    "../modules/server/databases.js",
+    "../modules/server/firewall.js",
+  ]) {
+    const mod = require(modPath);
+    if (typeof mod.load === "function") {
+      await mod.load(app, mockDb);
+    }
+  }
+
+  const toledoServer = http.createServer(app);
+  await new Promise((resolve) => toledoServer.listen(0, "127.0.0.1", resolve));
+  const toledoBase = `http://127.0.0.1:${toledoServer.address().port}`;
+  const client = axios.create({ baseURL: toledoBase, validateStatus: () => true });
+
+  try {
+    // Health & Settings
+    const healthRes = await client.get("/api/v5/skyport/health");
+    assert.strictEqual(healthRes.status, 200);
+    assert.strictEqual(healthRes.data.ok, true);
+    assert.strictEqual(healthRes.data.skyport.api_version, "v1");
+
+    const settingsRes = await client.get("/api/v5/settings");
+    assert.strictEqual(settingsRes.status, 200);
+    assert.ok(settingsRes.data.skyport, "settings must expose skyport panel URL");
+    assert.strictEqual(settingsRes.data.skyport, settingsRes.data.pterodactyl);
+    console.log("PASS 1: Skyport health & settings aliases verified");
+
+    // Server details & SFTP details
+    const srvRes = await client.get("/api/v5/server/42");
+    assert.strictEqual(srvRes.status, 200);
+    assert.strictEqual(srvRes.data.attributes.identifier, "42");
+    assert.strictEqual(srvRes.data.attributes.sftp_details.ip, "eu1.skyport.test");
+    assert.strictEqual(srvRes.data.attributes.sftp_details.port, 2022);
+    console.log("PASS 2: GET /api/v5/server/42 returns adapted Skyport Client server + SFTP");
+
+    // Power & live skyportd WebSocket command dispatch
+    const powerRes = await client.post("/api/server/42/power", { signal: "restart" });
+    assert.strictEqual(powerRes.status, 204);
+    assert.deepStrictEqual(state.powerCalls, ["restart"]);
+
+    const cmdRes = await client.post("/api/server/42/command", { command: "say Hello Skyport" });
+    assert.strictEqual(cmdRes.status, 200);
+    assert.ok(wsCommandsReceived.includes("say Hello Skyport"));
+
+    const wsRes = await client.get("/api/server/42/websocket");
+    assert.strictEqual(wsRes.status, 200);
+    assert.strictEqual(wsRes.data.data.token, "skyport_ws_token_42");
+    console.log("PASS 3: Power actions, skyportd WebSocket command, and WS credentials verified");
+
+    // Per-server suspension enforcement
+    const { markServerSuspended, clearServerSuspension } = require("../handlers/suspensions");
+    await markServerSuspended(mockDb, 42, { reason: "Test lock" });
+    const blockedStart = await client.post("/api/server/42/power", { signal: "start" });
+    assert.strictEqual(blockedStart.status, 403);
+    const blockedWs = await client.get("/api/server/42/websocket");
+    assert.strictEqual(blockedWs.status, 403);
+    await clearServerSuspension(mockDb, 42);
+    console.log("PASS 4: Per-server suspension locks start & WebSocket cleanly");
+
+    // Files: list, read, download raw, write, direct multipart upload
+    const listRes = await client.get("/api/server/42/files/list");
+    assert.strictEqual(listRes.status, 200);
+    assert.strictEqual(listRes.data.data[0].attributes.name, "server.properties");
+
+    const readRes = await client.get("/api/server/42/files/contents?file=server.properties");
+    assert.strictEqual(readRes.status, 200);
+    assert.ok(String(readRes.data).includes("motd=Welcome to Skyport"));
+
+    const dlLinkRes = await client.get("/api/server/42/files/download?file=server.properties");
+    assert.strictEqual(dlLinkRes.status, 200);
+    assert.strictEqual(dlLinkRes.data.object, "signed_url");
+    const dlRawRes = await client.get(dlLinkRes.data.attributes.url);
+    assert.strictEqual(dlRawRes.status, 200);
+    assert.ok(String(dlRawRes.data).includes("max-players=20"));
+
+    const writeRes = await client.post("/api/server/42/files/write?file=eula.txt", "eula=true", {
+      headers: { "Content-Type": "text/plain" },
+    });
+    assert.strictEqual(writeRes.status, 204);
+    assert.strictEqual(state.files.get("eula.txt"), "eula=true");
+
+    const form = new FormData();
+    form.append("files", Buffer.from("plugin-binary-data"), { filename: "TestPlugin.jar", contentType: "application/java-archive" });
+    const uploadRes = await client.post("/api/server/42/files/upload?directory=plugins", form, {
+      headers: form.getHeaders(),
+    });
+    assert.strictEqual(uploadRes.status, 200);
+    assert.deepStrictEqual(uploadRes.data.uploaded, ["TestPlugin.jar"]);
+    assert.strictEqual(state.uploadedPayloads.length, 1);
+    console.log("PASS 5: Files list, read, raw download proxy, write, and multipart upload verified");
+
+    // Backups: list, create, stream download, restore
+    const bkpList = await client.get("/api/server/42/backups");
+    assert.strictEqual(bkpList.status, 200);
+    assert.strictEqual(bkpList.data.meta.backup_limit, 3);
+
+    const bkpCreate = await client.post("/api/server/42/backups", { name: "Pre-Migration" });
+    assert.strictEqual(bkpCreate.status, 201);
+    assert.strictEqual(bkpCreate.data.attributes.name, "Pre-Migration");
+
+    const bkpDlDesc = await client.get("/api/server/42/backups/10/download");
+    assert.strictEqual(bkpDlDesc.status, 200);
+    const bkpStream = await client.get(bkpDlDesc.data.attributes.url, { responseType: "text" });
+    assert.strictEqual(bkpStream.status, 200);
+    assert.strictEqual(bkpStream.data, "FAKE_GZIP_ARCHIVE_BYTES");
+
+    const bkpRestore = await client.post("/api/server/42/backups/10/restore");
+    assert.strictEqual(bkpRestore.status, 202);
+    assert.strictEqual(bkpRestore.data.attributes.status, "restoring");
+    console.log("PASS 6: Backups list, create, gzip download proxy, and native restore verified");
+
+    // Allocations: list, set-primary, alias 501
+    const allocsRes = await client.get("/api/server/42/allocations");
+    assert.strictEqual(allocsRes.status, 200);
+    assert.strictEqual(allocsRes.data.length, 2);
+
+    const setPrimRes = await client.post("/api/server/42/allocations/101/set-primary");
+    assert.strictEqual(setPrimRes.status, 200);
+    assert.strictEqual(state.allocations[1].is_primary, true);
+
+    const aliasRes = await client.post("/api/server/42/allocations/101/alias", { alias: "x" });
+    assert.strictEqual(aliasRes.status, 501);
+    console.log("PASS 7: Allocations list, set-primary, and alias 501 verified");
+
+    // Settings, Docker Image & Variables
+    const renameRes = await client.post("/api/server/42/rename", { name: "Beta SMP" });
+    assert.strictEqual(renameRes.status, 204);
+    assert.strictEqual(state.servers.get(42).name, "Beta SMP");
+
+    const dockerRes = await client.patch("/api/server/42/docker-image", { docker_image: "ghcr.io/skyport/java:17" });
+    assert.strictEqual(dockerRes.status, 200);
+    assert.strictEqual(dockerRes.data.attributes.docker_image, "ghcr.io/skyport/java:17");
+
+    const reinstallRes = await client.post("/api/server/42/reinstall");
+    assert.strictEqual(reinstallRes.status, 204);
+    assert.strictEqual(state.reinstalled, true);
+
+    const varsGet = await client.get("/api/server/42/variables");
+    assert.strictEqual(varsGet.status, 200);
+    assert.strictEqual(varsGet.data.data.length, 2);
+
+    const varsPutOk = await client.put("/api/server/42/variables", { key: "SERVER_JARFILE", value: "purpur.jar" });
+    assert.strictEqual(varsPutOk.status, 200);
+    assert.strictEqual(varsPutOk.data.attributes.server_value, "purpur.jar");
+
+    const varsPutLocked = await client.put("/api/server/42/variables", { key: "LOCKED_FLAG", value: "2" });
+    assert.strictEqual(varsPutLocked.status, 403);
+    console.log("PASS 8: Rename, Docker image PATCH, reinstall, and editable/locked variables verified");
+
+    // Subusers
+    const subAdd = await client.post("/api/server/42/users", { email: "teammate@example.com" });
+    assert.strictEqual(subAdd.status, 201);
+    assert.strictEqual(subAdd.data.attributes.email, "teammate@example.com");
+    assert.strictEqual(subAdd.data.attributes.permissions.length, 31);
+
+    const subPatch = await client.patch(`/api/server/42/users/${subAdd.data.attributes.id}`, { permissions: ["control.console", "control.start"] });
+    assert.strictEqual(subPatch.status, 200);
+
+    const subDel = await client.delete(`/api/server/42/users/${subAdd.data.attributes.id}`);
+    assert.strictEqual(subDel.status, 204);
+    console.log("PASS 9: Subuser create, update, delete with Skyport email check & 31 canonical permissions verified");
+
+    // Skyport Native Databases & Firewall
+    const dbCreate = await client.post("/api/server/42/databases", { database: "survival", remote: "%", database_host_id: 1 });
+    assert.strictEqual(dbCreate.status, 201);
+    const dbRotate = await client.post("/api/server/42/databases/1/rotate-password");
+    assert.strictEqual(dbRotate.status, 200);
+    assert.strictEqual(dbRotate.data.attributes.password, "rotated_secret_password_2!");
+    const dbDel = await client.delete("/api/server/42/databases/1");
+    assert.strictEqual(dbDel.status, 204);
+
+    const fwCreate = await client.post("/api/server/42/firewall", { direction: "inbound", action: "allow", protocol: "tcp", source: "0.0.0.0/0", port_start: 25565, port_end: 25565, notes: "Minecraft" });
+    assert.strictEqual(fwCreate.status, 201);
+    const fwDel = await client.delete("/api/server/42/firewall/1");
+    assert.strictEqual(fwDel.status, 204);
+    console.log("PASS 10: Skyport native Databases & Firewall endpoints verified");
+
+    // Admin Cargo sync, Depot, and Locations/Nodes sync
+    const cargoSync = await client.post("/api/admin/eggs/sync", {});
+    assert.strictEqual(cargoSync.status, 200);
+    assert.strictEqual(cargoSync.data.syncedCount, 1);
+
+    const depotRes = await client.get("/api/admin/depot");
+    assert.strictEqual(depotRes.status, 200);
+    assert.strictEqual(depotRes.data.attributes.items[0].key, "paper");
+
+    const locNodeSync = await client.post("/api/admin/locations-nodes/sync", {});
+    assert.strictEqual(locNodeSync.status, 200);
+    assert.strictEqual(locNodeSync.data.locationCount, 1);
+    assert.strictEqual(locNodeSync.data.nodeCount, 1);
+    const syncedNode = nodeConfigs.get("1");
+    assert.deepStrictEqual(JSON.parse(syncedNode.allocatedResources), { memory: 2048, disk: 10240 });
+    console.log("PASS 11: Admin Cargo sync, Depot catalog, and Locations/Nodes allocation sync verified");
+
+    // Frontend skyportStats.js parser verification (ESM dynamic import)
+    const statsModuleUrl = pathToFileURL(
+      path.resolve(__dirname, "../../Toledo-Mono/src/lib/skyportStats.js"),
+    ).href;
+    const { parseSkyportStats } = await import(statsModuleUrl);
+
+    const skyportParsed = parseSkyportStats({
+      disk_bytes: 52428800,
+      server: 42,
+      running: true,
+      state: "running",
+      stats: {
+        CPUPerc: "37.50%",
+        MemUsage: "512MiB / 2GiB",
+        NetIO: "1.5MB / 2.5MB",
+      },
+    });
+    assert.strictEqual(skyportParsed.cpuPercent, 37.5);
+    assert.strictEqual(skyportParsed.memoryBytes, 512 * 1024 * 1024);
+    assert.strictEqual(skyportParsed.diskBytes, 52428800);
+    assert.strictEqual(skyportParsed.rxBytes, 1.5 * 1000 * 1000);
+    assert.strictEqual(skyportParsed.txBytes, 2.5 * 1000 * 1000);
+    assert.strictEqual(skyportParsed.state, "running");
+
+    const legacyParsed = parseSkyportStats(
+      JSON.stringify({ cpu_absolute: 14.2, memory_bytes: 1048576, disk_bytes: 2048, network: { rx_bytes: 100, tx_bytes: 200 }, state: "running" }),
+    );
+    assert.strictEqual(legacyParsed.cpuPercent, 14.2);
+    assert.strictEqual(legacyParsed.memoryBytes, 1048576);
+    console.log("PASS 12: Frontend skyportStats.js parser (skyportd object + legacy string) verified");
+
+    console.log("=== ALL SKYPORT INTEGRATION TESTS PASSED ===");
+  } finally {
+    setSkyportConfigOverride(null);
+    require("../handlers/skyportRuntime").destroySkyportAgents();
+    toledoServer.close();
+    skyportServer.close();
+    wsServer.close();
+  }
+}
+
+runTests()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error("Skyport integration tests failed:", err);
+    process.exit(1);
+  });

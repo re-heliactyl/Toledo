@@ -58,7 +58,7 @@ async function runSecurityTests() {
 
   // 2. Validate schema accepts valid server identifiers
   {
-    console.log("Test 2: serverIdParam accepts valid Pterodactyl server IDs (short hex, numeric, UUID)");
+    console.log("Test 2: serverIdParam accepts valid Skyport and legacy server IDs (numeric, short hex, UUID)");
     const validIds = [
       "abcd1234",
       "1a2b3c4d",

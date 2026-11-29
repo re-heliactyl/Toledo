@@ -79,9 +79,12 @@ function satisfies(version, range) {
     return false;
   }
 
-  // Exact version
+  // Bare version string treated as minimum compatible platform version (>=x.y.z)
   const r = parseVersion(range);
-  return v[0] === r[0] && v[1] === r[1] && v[2] === r[2];
+  if (v[0] < r[0]) return false;
+  if (v[0] === r[0] && v[1] < r[1]) return false;
+  if (v[0] === r[0] && v[1] === r[1] && v[2] < r[2]) return false;
+  return true;
 }
 const logger = createLogger();
 

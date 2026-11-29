@@ -1,36 +1,35 @@
-const { validate, schemas } = require('../handlers/validate');
-const express = require('express');
+const { validate, schemas } = require("../handlers/validate");
+const express = require("express");
 const loadConfig = require("../handlers/config.js");
 const settings = loadConfig("./config.toml");
 const log = require("../handlers/log.js");
-const createAuthz = require('../handlers/authz');
-const axios = require('axios');
-const Stripe = require('stripe');
+const createAuthz = require("../handlers/authz");
+const Stripe = require("stripe");
+const { skyport, extractSkyportError } = require("../handlers/skyportRuntime");
 
 const HeliactylModule = {
-  "name": "Bundles",
-  "version": "1.1.2",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Bundle subscriptions (Auto Renew, Upgraded Pack, God Pack)",
-  "author": {
-    "name": "aachul123",
-    "email": "ludo@overnode.fr",
-    "url": "https://achul123.pages.dev/"
+  name: "Bundles",
+  version: "1.2.0",
+  api_level: 4,
+  target_platform: "10.0.0",
+  description: "Bundle subscriptions (Auto Renew, Upgraded Pack, God Pack)",
+  author: {
+    name: "aachul123",
+    email: "ludo@overnode.fr",
+    url: "https://achul123.pages.dev/",
   },
-  "dependencies": [], "permissions": [], "routes": [], "config": {}, "hooks": [],
-  "tags": ['core'], "license": "MIT"
+  dependencies: [],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 module.exports.HeliactylModule = HeliactylModule;
 
 const SUBSCRIPTION_DAYS = settings?.api?.client?.bundles?.subscription_days || 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-// Pterodactyl API
-const pteroApi = axios.create({
-  baseURL: settings.pterodactyl.domain,
-  headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'Authorization': `Bearer ${settings.pterodactyl.key}` }
-});
 
 let stripeKey = settings?.api?.client?.stripe?.secret_key;
 let stripeInstance = new Stripe(stripeKey || 'sk_test_mock_key');
@@ -423,74 +422,69 @@ class BundleManager {
     try {
       const user = await this.db.user.findUnique({
         where: { id: userId },
-        select: { pterodactylId: true, packageName: true }
+        select: { skyportId: true, packageName: true },
       });
-      if (!user?.pterodactylId) return;
+      if (!user?.skyportId) return;
 
-      const response = await pteroApi.get(`/api/application/users/${user.pterodactylId}?include=servers`);
-      const servers = response.data?.attributes?.relationships?.servers?.data || [];
+      const servers = await skyport.application.servers.listByUser(user.skyportId);
 
       for (const server of servers) {
         const attr = server.attributes;
-        const limits = attr.limits;
-        if (!limits) continue;
 
-        // Get the standard egg maximum from the DB
         const eggConfig = await this.db.eggConfig.findFirst({
-          where: { pterodactylEggId: attr.egg }
+          where: { skyportCargoId: attr.cargo_id },
         });
 
-        let maxRam, maxDisk;
+        let maxRam;
+        let maxDisk;
 
         if (eggConfig?.maximum) {
           try {
-            const max = typeof eggConfig.maximum === 'string' ? JSON.parse(eggConfig.maximum) : eggConfig.maximum;
+            const max =
+              typeof eggConfig.maximum === "string"
+                ? JSON.parse(eggConfig.maximum)
+                : eggConfig.maximum;
             maxRam = max.ram;
             maxDisk = max.disk;
           } catch {}
         }
 
-        // Fallback: use package limits as the cap
         if (!maxRam && !maxDisk) {
-          const pkg = settings?.api?.client?.packages?.list?.[user.packageName || settings?.api?.client?.packages?.default];
+          const pkg =
+            settings?.api?.client?.packages?.list?.[
+              user.packageName || settings?.api?.client?.packages?.default
+            ];
           if (pkg) {
             maxRam = pkg.ram || 0;
             maxDisk = pkg.disk || 0;
           }
         }
 
-        // If no reference limit found, skip this server
         if (!maxRam && !maxDisk) continue;
 
-        // Only reduce if current exceeds the standard limit
-        const newRam = maxRam && limits.memory > maxRam ? maxRam : limits.memory;
-        const newDisk = maxDisk && limits.disk > maxDisk ? maxDisk : limits.disk;
-        const newCpu = limits.cpu; // CPU never changes
+        const newRam = maxRam && attr.memory_mib > maxRam ? maxRam : attr.memory_mib;
+        const newDisk = maxDisk && attr.disk_mib > maxDisk ? maxDisk : attr.disk_mib;
 
-        if (newRam === limits.memory && newDisk === limits.disk) continue;
+        if (newRam === attr.memory_mib && newDisk === attr.disk_mib) continue;
 
         try {
-          await pteroApi.patch(`/api/application/servers/${attr.id}/build`, {
-            allocation: attr.allocation,
-            memory: newRam,
-            swap: limits.swap || 0,
-            disk: newDisk,
-            io: limits.io || 500,
-            cpu: newCpu,
-            threads: limits.threads || null,
-            feature_limits: {
-              databases: attr.feature_limits?.databases || 0,
-              allocations: attr.feature_limits?.allocations || 0,
-              backups: attr.feature_limits?.backups || 0
-            }
+          await skyport.application.servers.updateResources(attr.id, {
+            memory_mib: newRam,
+            disk_mib: newDisk,
+            cpu_limit: attr.cpu_limit,
           });
-          console.log(`[BUNDLES] Capped server ${attr.identifier}: RAM ${limits.memory}->${newRam}, Disk ${limits.disk}->${newDisk}`);
+          console.log(
+            `[BUNDLES] Capped server #${attr.id}: RAM ${attr.memory_mib}->${newRam}, Disk ${attr.disk_mib}->${newDisk}`,
+          );
         } catch (err) {
-          console.error(`[BUNDLES] Failed to cap server ${attr.identifier}:`, err.message);
+          console.error(
+            `[BUNDLES] Failed to cap server #${attr.id}:`,
+            extractSkyportError(err).message,
+          );
         }
       }
     } catch (e) {
-      console.error('[BUNDLES] Downgrade resources error:', e);
+      console.error("[BUNDLES] Downgrade resources error:", e);
     }
   }
 

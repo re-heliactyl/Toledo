@@ -1,48 +1,41 @@
-const axios = require('axios');
-const fs = require("fs");
 const loadConfig = require("../handlers/config.js");
 const settings = loadConfig("./config.toml");
-const { validate, schemas } = require('../handlers/validate');
-const createAuthz = require('../handlers/authz');
+const { validate, schemas } = require("../handlers/validate");
+const createAuthz = require("../handlers/authz");
+const {
+  skyport,
+  adaptApplicationServer,
+  extractSkyportError,
+} = require("../handlers/skyportRuntime");
 
 const HeliactylModule = {
-  "name": "Boosts",
-  "version": "1.0.1",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
-  "author": {
-    "name": "Matt James",
-    "email": "me@ether.pizza",
-    "url": "https://ether.pizza"
+  name: "Boosts",
+  version: "1.1.0",
+  api_level: 4,
+  target_platform: "10.0.0",
+  description: "Server resource boosts integrated with Skyport Panel v1",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
   },
-  "contributors": [
+  contributors: [
     {
-      "name": "aachul123",
-      "email": "ludo@overnode.fr",
-      "url": "https://achul123.pages.dev/"
-    }
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
   ],
-  "dependencies": [],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  dependencies: [],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 
 module.exports.HeliactylModule = HeliactylModule;
-
-// Pterodactyl API helper
-const pteroApi = axios.create({
-  baseURL: settings.pterodactyl.domain,
-  headers: {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-    'Authorization': `Bearer ${settings.pterodactyl.key}`
-  }
-});
 
 class BoostError extends Error {
   constructor(message, code) {
@@ -309,7 +302,7 @@ class BoostManager {
       const durationInHours = parseInt(duration.replace('h', ''));
       const durationMs = durationInHours * 60 * 60 * 1000;
 
-      // Apply boost to server via Pterodactyl API
+      // Apply boost to server via Skyport Application API
       const newLimits = {
         memory: initialLimits.memory + appliedChange.memory,
         cpu: initialLimits.cpu + appliedChange.cpu,
@@ -747,31 +740,18 @@ class BoostManager {
     }
   }
 
-  // Helper function to update server resources via Pterodactyl API
+  // Helper function to update server resources via Skyport Application API
   async updateServerResources(serverId, newLimits) {
     try {
-      // Fetch current server details to get required fields that we shouldn't change or need to preserve
-      const serverResponse = await pteroApi.get(`/api/application/servers/${serverId}`);
-      const server = serverResponse.data.attributes;
-
-      await pteroApi.patch(`/api/application/servers/${serverId}/build`, {
-        allocation: server.allocation,
-        memory: newLimits.memory,
-        swap: server.limits.swap || 0,
-        disk: newLimits.disk,
-        io: server.limits.io || 500,
-        cpu: newLimits.cpu,
-        threads: server.limits.threads || null,
-        feature_limits: {
-          databases: server.feature_limits.databases,
-          allocations: server.feature_limits.allocations,
-          backups: server.feature_limits.backups
-        }
+      await skyport.application.servers.updateResources(serverId, {
+        memory_mib: newLimits.memory,
+        disk_mib: newLimits.disk,
+        cpu_limit: newLimits.cpu,
       });
-
       return true;
     } catch (err) {
-      console.error('[BOOST] Error updating server resources:', JSON.stringify(err.response?.data || err.message));
+      const parsed = extractSkyportError(err);
+      console.error("[BOOST] Error updating server resources:", parsed.message);
       return false;
     }
   }
@@ -897,35 +877,34 @@ module.exports.load = function (app, db) {
 
       // Fetch server info to get current resources
       try {
-        const serverInfoResponse = await pteroApi.get(`/api/application/servers/${serverId}`);
-        const serverInfo = serverInfoResponse.data;
+        const rawServer = await skyport.application.servers.get(serverId);
+        const serverInfo = adaptApplicationServer(rawServer);
 
-        // Verify server ownership
         const user = await db.user.findUnique({
           where: { id: userId },
-          select: { pterodactylId: true }
+          select: { skyportId: true },
         });
 
-        if (serverInfo.attributes.user !== user?.pterodactylId) {
-          return res.status(403).json({ error: 'You do not own this server', code: 'NOT_OWNER' });
+        if (serverInfo.attributes.user_id !== user?.skyportId) {
+          return res.status(403).json({ error: "You do not own this server", code: "NOT_OWNER" });
         }
 
         const result = await boostManager.applyBoost(
           userId,
-          serverId,
+          String(serverInfo.attributes.id),
           serverInfo.attributes,
           boostType,
-          duration
+          duration,
         );
 
         res.json({
           success: true,
           boost: result.boost,
-          newBalance: result.newBalance
+          newBalance: result.newBalance,
         });
       } catch (error) {
-        if (error.response?.status === 404) {
-          return res.status(404).json({ error: 'Server not found', code: 'SERVER_NOT_FOUND' });
+        if (extractSkyportError(error).status === 404) {
+          return res.status(404).json({ error: "Server not found", code: "SERVER_NOT_FOUND" });
         }
         throw error;
       }
@@ -1001,36 +980,35 @@ module.exports.load = function (app, db) {
 
       // Fetch server info to get current resources
       try {
-        const serverInfoResponse = await pteroApi.get(`/api/application/servers/${serverId}`);
-        const serverInfo = serverInfoResponse.data;
+        const rawServer = await skyport.application.servers.get(serverId);
+        const serverInfo = adaptApplicationServer(rawServer);
 
-        // Verify server ownership
         const user = await db.user.findUnique({
           where: { id: userId },
-          select: { pterodactylId: true }
+          select: { skyportId: true },
         });
 
-        if (serverInfo.attributes.user !== user?.pterodactylId) {
-          return res.status(403).json({ error: 'You do not own this server', code: 'NOT_OWNER' });
+        if (serverInfo.attributes.user_id !== user?.skyportId) {
+          return res.status(403).json({ error: "You do not own this server", code: "NOT_OWNER" });
         }
 
         const result = await boostManager.scheduleBoost(
           userId,
-          serverId,
+          String(serverInfo.attributes.id),
           serverInfo.attributes,
           boostType,
           duration,
-          startTime
+          startTime,
         );
 
         res.json({
           success: true,
           scheduledBoost: result.scheduledBoost,
-          newBalance: result.newBalance
+          newBalance: result.newBalance,
         });
       } catch (error) {
-        if (error.response?.status === 404) {
-          return res.status(404).json({ error: 'Server not found', code: 'SERVER_NOT_FOUND' });
+        if (extractSkyportError(error).status === 404) {
+          return res.status(404).json({ error: "Server not found", code: "SERVER_NOT_FOUND" });
         }
         throw error;
       }
@@ -1082,8 +1060,8 @@ module.exports.load = function (app, db) {
         for (const boost of dueBoosts) {
           try {
             // Fetch server info
-            const serverInfoResponse = await pteroApi.get(`/api/application/servers/${boost.serverId}`);
-            const serverInfo = serverInfoResponse.data;
+            const rawServer = await skyport.application.servers.get(boost.serverId);
+            const serverInfo = adaptApplicationServer(rawServer);
 
             // Apply the boost
             await boostManager.applyBoost(
@@ -1091,7 +1069,7 @@ module.exports.load = function (app, db) {
               boost.serverId,
               serverInfo.attributes,
               boost.boostType,
-              boost.duration
+              boost.duration,
             );
 
             //update original scheduled boost record to avoid double-processing (applyBoost creates a NEW active boost record)

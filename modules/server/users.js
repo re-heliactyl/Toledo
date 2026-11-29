@@ -1,116 +1,127 @@
+"use strict";
+
 /* --------------------------------------------- */
-/* users                                  */
+/* users                                         */
 /* --------------------------------------------- */
 
 const express = require("express");
-const axios = require("axios");
-const { isAuthenticated, ownsServer, invalidateServerAccessCache, PANEL_URL, API_KEY, ADMIN_KEY } = require("./core.js");
-const loadConfig = require("../../handlers/config.js");
-const settings = loadConfig("./config.toml");
+const {
+  isAuthenticated,
+  ownsServer,
+  requireServerPermission,
+  invalidateServerAccessCache,
+} = require("./core.js");
+const { validate, schemas } = require("../../handlers/validate");
+const createAuthz = require("../../handlers/authz");
+const { recordServerActivity } = require("../../handlers/activityLog");
+const {
+  skyport,
+  adaptSubuser,
+  SKYPORT_SUBUSER_PERMISSIONS,
+  extractSkyportError,
+} = require("../../handlers/skyportRuntime");
+
 let db;
-const { validate, schemas } = require('../../handlers/validate');
-const createAuthz = require('../../handlers/authz');
-const { recordServerActivity } = require('../../handlers/activityLog');
 
 /* --------------------------------------------- */
-/* Heliactyl Next Module                                  */
+/* Heliactyl Next Module                         */
 /* --------------------------------------------- */
 const HeliactylModule = {
-  "name": "Server -> Users",
-  "version": "1.1.0",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
-  "author": {
-    "name": "Matt James",
-    "email": "me@ether.pizza",
-    "url": "https://ether.pizza"
+  name: "Server -> Users",
+  version: "1.2.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Server subuser management via Skyport Client & Application APIs",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
   },
-  "contributors": [
+  contributors: [
     {
-      "name": "aachul123",
-      "email": "ludo@overnode.fr",
-      "url": "https://achul123.pages.dev/"
-    }
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
   ],
-  "dependencies": [{ "name": "server/core", "optional": false }],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  dependencies: [{ name: "server/core", optional: false }],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 
 module.exports.HeliactylModule = HeliactylModule;
 
 async function getServerName(serverId) {
   try {
-    const response = await axios.get(
-      `${PANEL_URL}/api/client/servers/${serverId}`,
-      {
-        headers: {
-          'Authorization': `Bearer ${API_KEY}`,
-          'Accept': 'application/json',
-        },
-      }
-    );
-    return response.data.attributes.name;
-  } catch (error) {
-    return 'Unknown Server';
+    const response = await skyport.client.servers.get(serverId, "");
+    return response?.attributes?.name || "Unknown Server";
+  } catch {
+    return "Unknown Server";
   }
 }
 
-// Modified update subuser info
 async function updateSubuserInfo(serverId, serverOwnerId) {
   try {
-    const response = await axios.get(
-      `${PANEL_URL}/api/client/servers/${serverId}/users`,
-      {
-        headers: {
-          'Authorization': `Bearer ${API_KEY}`,
-          'Accept': 'application/json',
-        },
-      }
-    );
-
-    const subusers = response.data.data.map(user => ({
-      id: user.attributes.username,
-      username: user.attributes.username,
-      email: user.attributes.email,
-    }));
-
+    const rawSubusers = await skyport.client.subusers.listAll(serverId);
+    const subusers = rawSubusers.map((entry) => adaptSubuser(entry));
     const serverName = await getServerName(serverId);
 
     for (const subuser of subusers) {
+      const attrs = subuser.attributes;
       let user = null;
-      if (subuser.email && subuser.email.startsWith('discord_')) {
-        const potentialCuid = subuser.email.split('@')[0].substring(8).split('+')[0];
+
+      if (attrs.email && attrs.email.startsWith("discord_")) {
+        const potentialCuid = attrs.email.split("@")[0].substring(8).split("+")[0];
         if (potentialCuid) {
-          user = await db.user.findUnique({
-            where: { id: potentialCuid }
-          });
+          user = await db.user.findUnique({ where: { id: potentialCuid } });
         }
       }
 
       if (!user) {
-        user = await db.user.findFirst({
-          where: { OR: [{ email: subuser.email }, { pteroUsername: subuser.username }, { username: subuser.username }] }
-        });
+        const orFilters = [];
+        if (attrs.email) {
+          orFilters.push({ email: attrs.email });
+        }
+        if (attrs.username) {
+          orFilters.push({ panelUsername: attrs.username });
+          orFilters.push({ username: attrs.username });
+        }
+        if (orFilters.length > 0) {
+          user = await db.user.findFirst({ where: { OR: orFilters } });
+        }
       }
 
       if (user) {
         await db.subuserServer.upsert({
-          where: { userId_serverId_source: { userId: user.id, serverId, source: 'subuser' } },
-          create: { userId: user.id, serverId, serverName, ownerId: serverOwnerId, source: 'subuser' },
-          update: { serverName, ownerId: serverOwnerId }
+          where: {
+            userId_serverId_source: {
+              userId: user.id,
+              serverId: String(serverId),
+              source: "subuser",
+            },
+          },
+          create: {
+            userId: user.id,
+            serverId: String(serverId),
+            serverName,
+            ownerId: serverOwnerId,
+            source: "subuser",
+          },
+          update: {
+            serverName,
+            ownerId: serverOwnerId,
+          },
         });
       }
     }
 
     invalidateServerAccessCache(serverId);
   } catch (error) {
-    console.error(`Error updating subuser info:`, error);
+    console.error("Error updating subuser info:", error);
   }
 }
 
@@ -120,125 +131,138 @@ module.exports.load = async function (app, _db) {
   const router = express.Router();
   const authz = createAuthz(_db);
 
-  // GET /api/server/:id/users - List users
-  router.get('/server/:id/users', isAuthenticated, ownsServer, validate(schemas.serverIdParam, 'params'), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      const response = await axios.get(
-        `${PANEL_URL}/api/client/servers/${serverId}/users`,
-        {
-          headers: {
-            'Authorization': `Bearer ${API_KEY}`,
-            'Accept': 'application/json',
-            'Content-Type': 'application/json',
-          },
-        }
-      );
+  // GET /api/server/:id/users - List subusers
+  router.get(
+    "/server/:id/users",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    requireServerPermission("user.read"),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const rawSubusers = await skyport.client.subusers.listAll(serverId);
+        const adapted = rawSubusers.map((entry) => adaptSubuser(entry));
 
-      await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
+        await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
 
-      res.json(response.data);
-    } catch (error) {
-      console.error('Error fetching users:', error);
-      res.status(500).json({ error: 'Internal server error' });
-    }
-  });
-
-  // POST /api/server/:id/users - Create user
-  router.post('/server/:id/users', isAuthenticated, ownsServer, validate(schemas.subuserCreate), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      const { email } = req.body;
-
-      const panelUserResponse = await axios.get(
-        `${PANEL_URL}/api/application/users?filter[email]=${encodeURIComponent(email)}`,
-        {
-          headers: {
-            'Authorization': `Bearer ${ADMIN_KEY}`,
-            'Accept': 'application/json',
-          },
-        }
-      );
-
-      if (!Array.isArray(panelUserResponse.data?.data) || panelUserResponse.data.data.length === 0) {
-        return res.status(400).json({
-          error: 'No panel account exists with this email. The user must register first.'
+        res.json({
+          object: "list",
+          data: adapted,
         });
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error fetching users:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
       }
+    },
+  );
 
-      const response = await axios.post(
-        `${PANEL_URL}/api/client/servers/${serverId}/users`,
-        {
+  // POST /api/server/:id/users - Add subuser
+  router.post(
+    "/server/:id/users",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    ownsServer,
+    validate(schemas.subuserCreate),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const { email, permissions } = req.body;
+
+        const panelUser = await skyport.application.users.findByEmail(email);
+        if (!panelUser) {
+          return res.status(400).json({
+            error: "No Skyport account exists with this email. The user must register first.",
+          });
+        }
+
+        const created = await skyport.client.subusers.create(
+          serverId,
           email,
-          permissions: [
-            "control.console", "control.start", "control.stop", "control.restart",
-            "user.create", "user.read", "user.update", "user.delete",
-            "file.create", "file.read", "file.update", "file.delete",
-            "file.archive", "file.sftp", "backup.create", "backup.read",
-            "backup.delete", "backup.update", "backup.download",
-            "allocation.update", "startup.update", "startup.read",
-            "database.create", "database.read", "database.update",
-            "database.delete", "database.view_password", "schedule.create",
-            "schedule.read", "schedule.update", "settings.rename",
-            "schedule.delete", "settings.reinstall", "websocket.connect"
-          ]
-        },
-        {
-          headers: {
-            'Authorization': `Bearer ${API_KEY}`,
-            'Accept': 'application/json',
-            'Content-Type': 'application/json',
-          },
-        }
-      );
+          Array.isArray(permissions) && permissions.length > 0
+            ? permissions
+            : SKYPORT_SUBUSER_PERMISSIONS,
+        );
+        const adapted = adaptSubuser(created);
 
-      await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
-      await recordServerActivity(db, req, serverId, 'user.create', {
-        email,
-        username: response.data.attributes.username,
-      });
+        await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
+        await recordServerActivity(db, req, serverId, "user.create", {
+          email,
+          username: adapted.attributes.username,
+        });
 
-      res.status(201).json(response.data);
-    } catch (error) {
-      console.error('Error creating user:', error);
-      const status = error.response?.status || 500;
-      const detail = error.response?.data?.errors?.[0]?.detail;
-      const message = error.response?.data?.error || detail || error.message || 'Internal server error';
-      res.status(status).json({ error: message });
-    }
-  });
+        res.status(201).json(adapted);
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error creating subuser:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
+      }
+    },
+  );
 
-  // DELETE /api/server/:id/users/:userId - Delete user
-  router.delete('/server/:id/users/:userId', isAuthenticated, ownsServer, validate(schemas.serverIdParam, 'params'), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      const { userId } = req.params;
-      await axios.delete(
-        `${PANEL_URL}/api/client/servers/${serverId}/users/${userId}`,
-        {
-          headers: {
-            'Authorization': `Bearer ${API_KEY}`,
-            'Accept': 'application/json',
-          },
-        }
-      );
+  // PATCH /api/server/:id/users/:userId - Update subuser permissions
+  router.patch(
+    "/server/:id/users/:userId",
+    validate(schemas.subuserIdParam, "params"),
+    isAuthenticated,
+    ownsServer,
+    validate(schemas.subuserUpdate),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const { userId } = req.params;
+        const { permissions } = req.body;
 
-      // Remove the subuserServer record then re-sync from panel
-      await db.subuserServer.deleteMany({
-        where: { serverId, source: 'subuser' }
-      });
-      await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
+        const updated = await skyport.client.subusers.update(serverId, userId, permissions);
+        const adapted = adaptSubuser(updated);
 
-      invalidateServerAccessCache(serverId);
-      await recordServerActivity(db, req, serverId, 'user.delete', {
-        userId,
-      });
-      res.status(204).send();
-    } catch (error) {
-      console.error('Error deleting user:', error);
-      res.status(500).json({ error: 'Internal server error' });
-    }
-  });
+        invalidateServerAccessCache(serverId);
+        await recordServerActivity(db, req, serverId, "user.update", {
+          userId,
+          permissions: adapted.attributes.permissions,
+        });
+
+        res.json(adapted);
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error updating subuser:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
+      }
+    },
+  );
+
+  // DELETE /api/server/:id/users/:userId - Remove subuser
+  router.delete(
+    "/server/:id/users/:userId",
+    validate(schemas.subuserIdParam, "params"),
+    isAuthenticated,
+    ownsServer,
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const { userId } = req.params;
+
+        await skyport.client.subusers.delete(serverId, userId);
+
+        await db.subuserServer.deleteMany({
+          where: { serverId: String(serverId), source: "subuser" },
+        });
+        await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
+
+        invalidateServerAccessCache(serverId);
+        await recordServerActivity(db, req, serverId, "user.delete", { userId });
+        res.status(204).send();
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error deleting subuser:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
+      }
+    },
+  );
 
   app.use("/api", router);
 };

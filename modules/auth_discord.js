@@ -1,225 +1,213 @@
-const { validate, schemas } = require('../handlers/validate');
+"use strict";
+
+const { validate, schemas } = require("../handlers/validate");
 const vpnCheck = require("../handlers/vpnCheck.js");
-const crypto = require('crypto');
-const bcrypt = require('bcrypt');
-const axios = require('axios');
-const { Client, GatewayIntentBits, Partials, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const crypto = require("crypto");
+const bcrypt = require("bcrypt");
+const axios = require("axios");
+const {
+  Client,
+  GatewayIntentBits,
+  Partials,
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+} = require("discord.js");
 const loadConfig = require("../handlers/config.js");
 const settings = loadConfig("./config.toml");
 const log = require("../handlers/log.js");
-const createAuthz = require('../handlers/authz');
-const createIpCheck = require('../handlers/ipCheck');
-const { getClientIp, isUserAllowlisted } = require('../handlers/antiVpnAllowlist');
+const createAuthz = require("../handlers/authz");
+const createIpCheck = require("../handlers/ipCheck");
+const { getClientIp, isUserAllowlisted } = require("../handlers/antiVpnAllowlist");
+const {
+  skyport,
+  adaptUser,
+  adaptApplicationServer,
+  generateStrongPassword,
+  extractSkyportError,
+} = require("../handlers/skyportRuntime");
 
 const HeliactylModule = {
-  "name": "Discord OAuth2",
-  "version": "1.1.0",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
-  "author": {
-    "name": "Matt James",
-    "email": "me@ether.pizza",
-    "url": "https://ether.pizza"
+  name: "Discord OAuth2",
+  version: "1.2.0",
+  api_level: 4,
+  target_platform: "10.0.0",
+  description: "Discord OAuth2 authentication integrated with Skyport Panel v1",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
   },
-  "contributors": [
+  contributors: [
     {
-      "name": "aachul123",
-      "email": "ludo@overnode.fr",
-      "url": "https://achul123.pages.dev/"
-    }
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
   ],
-  "dependencies": [],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  dependencies: [],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 
-// Constants
-const DISCORD_CLIENT_ID = settings.api.client.discord.client_id;
-const DISCORD_CLIENT_SECRET = settings.api.client.discord.client_secret;
-const DISCORD_BOT_TOKEN = settings.api.client.discord.bot_token;
-const DISCORD_SERVER_ID = settings.api.client.discord.server_id;
+const DISCORD_CLIENT_ID = settings.api?.client?.discord?.client_id || "";
+const DISCORD_CLIENT_SECRET = settings.api?.client?.discord?.client_secret || "";
+const DISCORD_BOT_TOKEN = settings.api?.client?.discord?.bot_token || "";
+const DISCORD_SERVER_ID = settings.api?.client?.discord?.server_id || "";
 const DISCORD_REDIRECT_URI = `${settings.website.domain}/auth/discord/callback`;
 const DISCORD_SIGNUP_BONUS = 100;
 
-// Pterodactyl API helper
-const pteroApi = axios.create({
-  baseURL: settings.pterodactyl.domain,
-  headers: {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-    'Authorization': `Bearer ${settings.pterodactyl.key}`
-  }
-});
-
-// Initialize Discord client
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
-    GatewayIntentBits.GuildPresences
+    GatewayIntentBits.GuildPresences,
   ],
-  partials: [
-    Partials.User,
-    Partials.GuildMember
-  ]
+  partials: [Partials.User, Partials.GuildMember],
 });
 
-// Utility functions
-function generatePassword(length = 16) {
-  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*';
-  const array = new Uint8Array(length);
-  crypto.getRandomValues(array);
-  return Array.from(array).map(x => chars[x % chars.length]).join('');
-}
+let discordReady = false;
 
-async function createPterodactylAccount(accountId, username, email, retryCount = 0) {
+async function createSkyportAccount(accountId, username, email, retryCount = 0) {
   if (retryCount > 3) {
-    throw new Error('Maximum retry attempts reached for creating Pterodactyl account');
+    throw new Error("Maximum retry attempts reached for creating Skyport account");
   }
 
-  // Sanitize username to match Pterodactyl requirements:
-  // - Must start and end with alphanumeric
-  // - Can only contain letters, numbers, dashes, underscores, and periods
-  const sanitizeUsername = (name) => {
-    // Remove any characters that aren't allowed
-    let cleaned = name.replace(/[^a-zA-Z0-9._-]/g, '');
-
-    // If starts with non-alphanumeric, prepend 'u'
-    if (!cleaned.match(/^[a-zA-Z0-9]/)) {
-      cleaned = 'u' + cleaned;
-    }
-
-    // If ends with non-alphanumeric, append random number
-    if (!cleaned.match(/[a-zA-Z0-9]$/)) {
-      cleaned = cleaned + crypto.randomInt(1, 10);
-    }
-
-    // Ensure we have at least one character
-    if (cleaned.length === 0) {
-      cleaned = 'user' + crypto.randomInt(100, 1000);
-    }
-
-    return cleaned;
-  };
-
-  const password = generatePassword(16);
-
-  // Create a username with internal accountId as fallback to ensure uniqueness
-  const baseUsername = sanitizeUsername(username);
-  // Include internal accountId in the username for guaranteed uniqueness
-  const finalUsername = retryCount ? `${baseUsername}_${accountId.slice(0, 6)}${retryCount}` : `${baseUsername}_${accountId.slice(0, 6)}`;
+  const password = generateStrongPassword(24);
+  const emailDomain = (email && email.includes("@") ? email.split("@")[1] : "users.local").toLowerCase();
+  const panelEmail = retryCount
+    ? `discord_${accountId}+${retryCount}@${emailDomain}`
+    : `discord_${accountId}@${emailDomain}`;
+  const displayName = String(username || "Discord User").trim().slice(0, 255) || "Discord User";
 
   try {
-    const response = await pteroApi.post('/api/application/users', {
-      email: retryCount ? `discord_${accountId}+${retryCount}@${email.split('@')[1]}` : `discord_${accountId}@${email.split('@')[1]}`,
-      username: finalUsername,
-      first_name: username,
-      last_name: 'User',
-      password: password,
-      root_admin: false,
-      language: 'en'
+    const response = await skyport.application.users.create({
+      email: panelEmail,
+      name: displayName,
+      password,
+      is_admin: false,
     });
 
     return {
-      id: response.data.attributes.id,
-      username: response.data.attributes.username,
-      email: response.data.attributes.email,
-      password: password
+      id: response.attributes.id,
+      name: response.attributes.name,
+      email: response.attributes.email,
+      password,
     };
   } catch (error) {
-    if (error.response?.status === 422 && retryCount < 3) {
-      return createPterodactylAccount(accountId, username, email, retryCount + 1);
+    const err = extractSkyportError(error);
+    if (err.status === 422) {
+      const existing = await skyport.application.users.findByEmail(panelEmail).catch(() => null);
+      if (existing) {
+        return {
+          id: existing.attributes.id,
+          name: existing.attributes.name,
+          email: existing.attributes.email,
+          password: null,
+        };
+      }
+      if (retryCount < 3) {
+        return createSkyportAccount(accountId, username, email, retryCount + 1);
+      }
     }
 
-    console.error('Pterodactyl API error:', {
-      message: error.message,
-      username: finalUsername,
-      originalUsername: username,
-      accountId: accountId,
-      email: email.replace(/@.*/, '@[redacted]'),
+    console.error("[Skyport] Failed to provision Discord user:", {
+      message: err.message,
+      accountId,
       retryCount,
-      errors: error.response?.data?.errors
     });
     throw error;
   }
 }
 
-async function verifyPterodactylAccount(pteroId) {
+async function verifySkyportAccount(skyportId) {
   try {
-    await pteroApi.get(`/api/application/users/${pteroId}`);
+    await skyport.application.users.get(skyportId);
     return true;
   } catch {
     return false;
   }
 }
 
-async function fetchPterodactylData(pteroId) {
-  const response = await pteroApi.get(`/api/application/users/${pteroId}?include=servers`);
-  return response.data;
+async function fetchSkyportPanelData(skyportId) {
+  const [skyportUser, rawServers] = await Promise.all([
+    skyport.application.users.get(skyportId),
+    skyport.application.servers.listByUser(skyportId, "node,cargo,allocation"),
+  ]);
+  const adaptedServers = rawServers.map((s) => adaptApplicationServer(s));
+  return adaptUser(skyportUser, adaptedServers);
 }
 
 async function addDiscordServerMember(userId, accessToken, username) {
+  if (!discordReady || !DISCORD_SERVER_ID) {
+    return false;
+  }
   try {
     const guild = await client.guilds.fetch(DISCORD_SERVER_ID);
     if (!guild) {
-      throw new Error('Could not find Discord server');
+      return false;
     }
 
     const member = await guild.members.fetch(userId).catch(() => null);
     if (!member) {
       await guild.members.add(userId, {
-        accessToken: accessToken,
-        nick: username
+        accessToken,
+        nick: username,
       });
     }
     return true;
-  } catch (error) {
+  } catch {
     return false;
   }
 }
-// Discord bot setup
-client.once('ready', () => {
+
+client.once("ready", () => {
+  discordReady = true;
 });
 
-client.on('error', (error) => {
+client.on("error", () => {
+  discordReady = false;
 });
 
-client.login(DISCORD_BOT_TOKEN).catch((error) => {
-  console.error("Discord connection error details:", error);
-  console.log("Discord OAuth is not setup! which is required for the application to function. Closing webserver...");
-  process.exit(1);
-});
+if (DISCORD_BOT_TOKEN && DISCORD_BOT_TOKEN !== ".GP589Y." && DISCORD_BOT_TOKEN.length > 20) {
+  client.login(DISCORD_BOT_TOKEN).catch((error) => {
+    console.warn("[Discord] Bot login failed (Discord DM/role sync disabled):", error.message);
+  });
+} else {
+  console.warn("[Discord] Bot token not configured; Discord bot features disabled.");
+}
 
-/**
- * Send a Discord DM to a ticket owner when an admin replies to their ticket
- * @param {string} discordUserId - The Discord user ID to message
- * @param {string} ticketDisplayId - Short display ID (e.g., "ABC12345")
- * @param {string} ticketSubject - The ticket subject
- * @param {string} websiteDomain - The website domain for the ticket link
- */
 async function sendTicketReplyDM(discordUserId, ticketDisplayId, ticketSubject, websiteDomain) {
+  if (!discordReady) {
+    return;
+  }
   try {
     const user = await client.users.fetch(discordUserId);
+    const siteName = settings.website?.name || "Toledo";
 
     const embed = new EmbedBuilder()
-      .setColor(0x5865F2)
-      .setTitle('📬 Ticket Reply Received')
-      .setDescription('An administrator has responded to your support ticket.')
+      .setColor(0x5865f2)
+      .setTitle("Ticket Reply Received")
+      .setDescription("An administrator has responded to your support ticket.")
       .addFields(
-        { name: 'Ticket', value: `#${ticketDisplayId}`, inline: true },
-        { name: 'Subject', value: ticketSubject.length > 50 ? ticketSubject.slice(0, 50) + '...' : ticketSubject, inline: true },
-        { name: 'Status', value: 'Open', inline: true }
+        { name: "Ticket", value: `#${ticketDisplayId}`, inline: true },
+        {
+          name: "Subject",
+          value: ticketSubject.length > 50 ? ticketSubject.slice(0, 50) + "..." : ticketSubject,
+          inline: true,
+        },
+        { name: "Status", value: "Open", inline: true },
       )
       .setTimestamp()
-      .setFooter({ text: 'Overnode Support' });
+      .setFooter({ text: `${siteName} Support` });
 
     const button = new ButtonBuilder()
-      .setLabel('View Ticket')
+      .setLabel("View Ticket")
       .setStyle(ButtonStyle.Link)
       .setURL(`${websiteDomain}/support`);
 
@@ -230,302 +218,312 @@ async function sendTicketReplyDM(discordUserId, ticketDisplayId, ticketSubject, 
     if (error.code === 50007) {
       return;
     }
-    console.error('Failed to send ticket reply DM:', error.message);
+    console.error("Failed to send ticket reply DM:", error.message);
   }
 }
 
-// Module export
 module.exports.HeliactylModule = HeliactylModule;
 module.exports.sendTicketReplyDM = sendTicketReplyDM;
 module.exports.load = async function (app, db) {
   const authz = createAuthz(db);
   const ipCheck = createIpCheck(db);
 
-  // OAuth login endpoint
-  app.get('/auth/discord/login', validate(schemas.emptyPayload, 'query'), (req, res) => {
+  app.get("/auth/discord/login", validate(schemas.emptyPayload, "query"), (req, res) => {
     const state = crypto.randomUUID();
     req.session.oauthState = state;
 
     const params = new URLSearchParams({
       client_id: DISCORD_CLIENT_ID,
       redirect_uri: DISCORD_REDIRECT_URI,
-      response_type: 'code',
-      scope: 'identify email guilds.join',
-      state: state
+      response_type: "code",
+      scope: "identify email guilds.join",
+      state,
     });
 
     res.redirect(`https://discord.com/api/oauth2/authorize?${params}`);
   });
 
-  // OAuth callback handler
-  app.get('/auth/discord/callback', validate(schemas.discordCallbackQuery, 'query'), async (req, res) => {
-    const { code, state } = req.query;
+  app.get(
+    "/auth/discord/callback",
+    validate(schemas.discordCallbackQuery, "query"),
+    async (req, res) => {
+      const { code, state } = req.query;
 
-    const redirectAuthError = (reason = 'discord_auth_failed') => {
-      const params = new URLSearchParams({ error: reason });
-      return res.redirect(`/auth?${params.toString()}`);
-    };
+      const redirectAuthError = (reason = "discord_auth_failed") => {
+        const params = new URLSearchParams({ error: reason });
+        return res.redirect(`/auth?${params.toString()}`);
+      };
 
-    if (!code) {
-      return redirectAuthError('discord_missing_code');
-    }
-
-    if (state !== req.session.oauthState) {
-      return redirectAuthError('discord_session_expired');
-    }
-
-    delete req.session.oauthState;
-
-    const clientIp = getClientIp(req);
-
-    try {
-      // Exchange code for access token
-      const tokenResponse = await axios.post('https://discord.com/api/oauth2/token',
-        new URLSearchParams({
-          client_id: DISCORD_CLIENT_ID,
-          client_secret: DISCORD_CLIENT_SECRET,
-          grant_type: 'authorization_code',
-          code,
-          redirect_uri: DISCORD_REDIRECT_URI,
-        }),
-        {
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-        }
-      );
-
-      const tokenData = tokenResponse.data;
-
-      // Fetch user data
-      const userResponse = await axios.get('https://discord.com/api/v10/users/@me', {
-        headers: {
-          Authorization: `Bearer ${tokenData.access_token}`,
-        },
-      });
-
-      const userData = userResponse.data;
-
-      if (!userData.email) {
-        return redirectAuthError('discord_email_unavailable');
+      if (!code) {
+        return redirectAuthError("discord_missing_code");
       }
 
-      // Get or create user record
-      let user = await db.user.findUnique({ where: { discordId: userData.id } });
-      let pteroId = user?.pterodactylId;
-      let isNewUser = !user;
-      if (isNewUser) {
-        const existingEmailUser = await db.user.findUnique({
-          where: { email: userData.email },
-          select: { id: true }
+      if (state !== req.session.oauthState) {
+        return redirectAuthError("discord_session_expired");
+      }
+
+      delete req.session.oauthState;
+
+      const clientIp = getClientIp(req);
+
+      try {
+        const tokenResponse = await axios.post(
+          "https://discord.com/api/oauth2/token",
+          new URLSearchParams({
+            client_id: DISCORD_CLIENT_ID,
+            client_secret: DISCORD_CLIENT_SECRET,
+            grant_type: "authorization_code",
+            code,
+            redirect_uri: DISCORD_REDIRECT_URI,
+          }),
+          {
+            headers: {
+              "Content-Type": "application/x-www-form-urlencoded",
+            },
+          },
+        );
+
+        const tokenData = tokenResponse.data;
+
+        const userResponse = await axios.get("https://discord.com/api/v10/users/@me", {
+          headers: {
+            Authorization: `Bearer ${tokenData.access_token}`,
+          },
         });
 
-        if (existingEmailUser) {
-          return redirectAuthError('discord_email_in_use');
+        const userData = userResponse.data;
+
+        if (!userData.email) {
+          return redirectAuthError("discord_email_unavailable");
         }
-      }
 
-      if (clientIp) {
-        const bypassIds = (settings.api?.client?.discord?.vpn_bypass_ids || []).map(String);
-        const isBypassed = bypassIds.includes(userData.id) && user?.twoFactorEnabled === true;
+        let user = await db.user.findUnique({ where: { discordId: userData.id } });
+        let skyportId = user?.skyportId;
+        const isNewUser = !user;
 
-        if (!isBypassed) {
-          const allowlisted = user?.id ? await isUserAllowlisted(db, clientIp, user.id) : false;
-          if (!allowlisted) {
-            const vpnResult = await vpnCheck(null, db, clientIp);
-            if (vpnResult.blocked) {
-              return res.redirect('/auth?error=vpn');
+        if (isNewUser) {
+          const existingEmailUser = await db.user.findUnique({
+            where: { email: userData.email },
+            select: { id: true },
+          });
+
+          if (existingEmailUser) {
+            return redirectAuthError("discord_email_in_use");
+          }
+        }
+
+        if (clientIp) {
+          const bypassIds = (settings.api?.client?.discord?.vpn_bypass_ids || []).map(String);
+          const isBypassed = bypassIds.includes(userData.id) && user?.twoFactorEnabled === true;
+
+          if (!isBypassed) {
+            const allowlisted = user?.id ? await isUserAllowlisted(db, clientIp, user.id) : false;
+            if (!allowlisted) {
+              const vpnResult = await vpnCheck(null, db, clientIp);
+              if (vpnResult.blocked) {
+                return res.redirect("/auth?error=vpn");
+              }
             }
           }
         }
-      }
 
-      // Verify existing Pterodactyl account or create new one
-      if (!isNewUser && (!pteroId || !(await verifyPterodactylAccount(pteroId)))) {
-        const pteroAccount = await createPterodactylAccount(user.id, userData.username, userData.email);
-        pteroId = pteroAccount.id;
-      }
-
-      if (isNewUser) {
-        const localPasswordHash = await bcrypt.hash(generatePassword(32), 12);
-
-        user = await db.user.create({
-          data: {
-            discordId: userData.id,
-            username: userData.username,
-            email: userData.email,
-            password: localPasswordHash,
-            discordAccessToken: tokenData.access_token,
-            discordRefreshToken: tokenData.refresh_token,
-            coins: DISCORD_SIGNUP_BONUS
-          }
-        });
-
-        try {
-          const pteroAccount = await createPterodactylAccount(user.id, userData.username, userData.email);
-          pteroId = pteroAccount.id;
-
-          user = await db.user.update({
-            where: { id: user.id },
-            data: { pterodactylId: pteroId }
-          });
-        } catch (error) {
-          await db.user.delete({ where: { id: user.id } });
-          throw error;
+        let provisionedPassword = null;
+        if (!isNewUser && (!skyportId || !(await verifySkyportAccount(skyportId)))) {
+          const panelAccount = await createSkyportAccount(user.id, userData.username, userData.email);
+          skyportId = panelAccount.id;
+          provisionedPassword = panelAccount.password;
         }
 
-        await db.notification.create({ data: { userId: user.id, action: "coins:bonus", name: `Discord Signup Bonus: +${DISCORD_SIGNUP_BONUS} coins` } });
-      } else {
-        user = await db.user.update({
-          where: { id: user.id },
-          data: {
-            username: userData.username,
-            email: userData.email,
-            pterodactylId: pteroId,
-            discordAccessToken: tokenData.access_token,
-            discordRefreshToken: tokenData.refresh_token,
-            updatedAt: new Date()
-          }
-        });
-      }
+        if (isNewUser) {
+          const localPasswordHash = await bcrypt.hash(generateStrongPassword(32), 12);
 
-      if (clientIp) {
-        const bypassIds = (settings.api?.client?.discord?.vpn_bypass_ids || []).map(String);
-        const isBypassed = bypassIds.includes(userData.id) && user?.twoFactorEnabled === true;
+          user = await db.user.create({
+            data: {
+              discordId: userData.id,
+              username: userData.username,
+              email: userData.email,
+              password: localPasswordHash,
+              discordAccessToken: tokenData.access_token,
+              discordRefreshToken: tokenData.refresh_token,
+              coins: DISCORD_SIGNUP_BONUS,
+            },
+          });
 
-        if (!isBypassed) {
-          const ipCheckResult = await ipCheck.checkAndRecordIp(clientIp, userData.id, user.id);
-          if (!ipCheckResult.allowed) {
-            const bannedUser = await db.user.findUnique({
+          try {
+            const panelAccount = await createSkyportAccount(user.id, userData.username, userData.email);
+            skyportId = panelAccount.id;
+
+            user = await db.user.update({
               where: { id: user.id },
-              select: {
-                id: true,
-                username: true,
-                email: true,
-                isBanned: true,
-                banReason: true,
-                bannedAt: true,
-                bannedByUserId: true,
-                bannedByUsername: true,
+              data: {
+                skyportId,
+                panelUsername: panelAccount.email,
+                ...(panelAccount.password ? { sftpPassword: panelAccount.password } : {}),
               },
             });
+          } catch (error) {
+            await db.user.delete({ where: { id: user.id } });
+            throw error;
+          }
 
-            req.session.userinfo = {
-              id: user.id,
-              username: user.username,
-              email: user.email,
-              global_name: userData.global_name || userData.username,
-            };
-            req.session.sessionIp = clientIp;
-            req.session.userAgent = req.headers['user-agent'] || '';
-            req.session.createdAt = Date.now();
+          await db.notification.create({
+            data: {
+              userId: user.id,
+              action: "coins:bonus",
+              name: `Discord Signup Bonus: +${DISCORD_SIGNUP_BONUS} coins`,
+            },
+          });
+        } else {
+          user = await db.user.update({
+            where: { id: user.id },
+            data: {
+              username: userData.username,
+              email: userData.email,
+              skyportId,
+              ...(provisionedPassword ? { sftpPassword: provisionedPassword } : {}),
+              discordAccessToken: tokenData.access_token,
+              discordRefreshToken: tokenData.refresh_token,
+              updatedAt: new Date(),
+            },
+          });
+        }
 
-            return authz.denyBannedRequest(req, res, bannedUser);
+        if (clientIp) {
+          const bypassIds = (settings.api?.client?.discord?.vpn_bypass_ids || []).map(String);
+          const isBypassed = bypassIds.includes(userData.id) && user?.twoFactorEnabled === true;
+
+          if (!isBypassed) {
+            const ipCheckResult = await ipCheck.checkAndRecordIp(clientIp, userData.id, user.id);
+            if (!ipCheckResult.allowed) {
+              const bannedUser = await db.user.findUnique({
+                where: { id: user.id },
+                select: {
+                  id: true,
+                  username: true,
+                  email: true,
+                  isBanned: true,
+                  banReason: true,
+                  bannedAt: true,
+                  bannedByUserId: true,
+                  bannedByUsername: true,
+                },
+              });
+
+              req.session.userinfo = {
+                id: user.id,
+                username: user.username,
+                email: user.email,
+                global_name: userData.global_name || userData.username,
+              };
+              req.session.sessionIp = clientIp;
+              req.session.userAgent = req.headers["user-agent"] || "";
+              req.session.createdAt = Date.now();
+
+              return authz.denyBannedRequest(req, res, bannedUser);
+            }
           }
         }
-      }
 
-      if (user.twoFactorEnabled) {
-        // Set a flag in session that 2FA is required
-        req.session.twoFactorPending = true;
-        req.session.twoFactorUserId = user.id;
-        req.session.tempUserInfo = {
+        if (user.twoFactorEnabled) {
+          req.session.twoFactorPending = true;
+          req.session.twoFactorUserId = user.id;
+          req.session.tempUserInfo = {
+            id: user.id,
+            username: user.username,
+            email: user.email,
+          };
+          return res.redirect("/auth/2fa");
+        }
+
+        req.session.userinfo = {
           id: user.id,
           username: user.username,
-          email: user.email
+          email: user.email,
+          global_name: userData.global_name || userData.username,
         };
+        req.session.sessionIp = clientIp;
+        req.session.userAgent = req.headers["user-agent"] || "";
+        req.session.createdAt = Date.now();
 
-        // Redirect to 2FA verification page instead of dashboard
-        return res.redirect('/auth/2fa');
+        const banRecord = await authz.getFreshSessionUserRecord(req);
+        if (authz.isUserBanned(banRecord)) {
+          return authz.denyBannedRequest(req, res, banRecord);
+        }
+
+        const panelData = await fetchSkyportPanelData(skyportId);
+        req.session.skyport = panelData.attributes;
+        req.session.pterodactyl = panelData.attributes;
+
+        await addDiscordServerMember(userData.id, tokenData.access_token, userData.username);
+
+        await db.notification.create({
+          data: { userId: user.id, action: "user:auth", name: "Sign in with Discord" },
+        });
+
+        log(
+          "auth_discord",
+          `**${user.username}** (${user.email}) logged in with Discord${isNewUser ? " (new account)" : ""}\nDiscord: \`${userData.username}\` (\`${userData.id}\`)\nIP: \`${clientIp || "unknown"}\``,
+        );
+
+        res.redirect("/dashboard");
+      } catch (error) {
+        console.error("Discord authentication failed:", error);
+
+        if (error?.code === "P2002") {
+          return redirectAuthError("discord_email_in_use");
+        }
+
+        if (error.response?.status === 400 || error.response?.status === 401) {
+          return redirectAuthError("discord_oauth_error");
+        }
+
+        return redirectAuthError("discord_auth_failed");
       }
+    },
+  );
 
-      // Set up session - now using internal userId as the primary identifier
-      req.session.userinfo = {
-        id: user.id,
-        username: user.username,
-        email: user.email,
-        global_name: userData.global_name || userData.username
-      };
-      req.session.sessionIp = clientIp;
-      req.session.userAgent = req.headers['user-agent'] || '';
-      req.session.createdAt = Date.now();
-
-      const banRecord = await authz.getFreshSessionUserRecord(req);
-      if (authz.isUserBanned(banRecord)) {
-        return authz.denyBannedRequest(req, res, banRecord);
-      }
-
-      // Fetch and set Pterodactyl session data
-      const pteroData = await fetchPterodactylData(pteroId);
-      req.session.pterodactyl = pteroData.attributes;
-
-      // Add user to Discord server using userId for identification
-      await addDiscordServerMember(userData.id, tokenData.access_token, userData.username);
-
-      // Add login notification
-      await db.notification.create({ data: { userId: user.id, action: "user:auth", name: "Sign in with Discord" } });
-
-      log('auth_discord', `**${user.username}** (${user.email}) logged in with Discord${isNewUser ? ' (new account)' : ''}\nDiscord: \`${userData.username}\` (\`${userData.id}\`)\nIP: \`${clientIp || 'unknown'}\``);
-
-      res.redirect('/dashboard');
-    } catch (error) {
-      console.error('Discord authentication failed:', error);
-
-      if (error?.code === 'P2002') {
-        return redirectAuthError('discord_email_in_use');
-      }
-
-      if (error.response?.status === 400 || error.response?.status === 401) {
-        return redirectAuthError('discord_oauth_error');
-      }
-
-      return redirectAuthError('discord_auth_failed');
-    }
-  });
-
-  // Token refresh endpoint
-  app.post('/auth/discord/refresh', validate(schemas.emptyPayload), async (req, res) => {
+  app.post("/auth/discord/refresh", validate(schemas.emptyPayload), async (req, res) => {
     if (!authz.hasUserSession(req)) {
-      return res.status(401).json({ error: 'Not authenticated' });
+      return res.status(401).json({ error: "Not authenticated" });
     }
 
     const userId = authz.getSessionUser(req).id;
     const user = await db.user.findUnique({ where: { id: userId } });
 
     if (!user?.discordRefreshToken) {
-      return res.status(400).json({ error: 'No refresh token available' });
+      return res.status(400).json({ error: "No refresh token available" });
     }
 
     try {
-      const response = await axios.post('https://discord.com/api/v10/oauth2/token',
+      const response = await axios.post(
+        "https://discord.com/api/v10/oauth2/token",
         new URLSearchParams({
           client_id: DISCORD_CLIENT_ID,
           client_secret: DISCORD_CLIENT_SECRET,
-          grant_type: 'refresh_token',
+          grant_type: "refresh_token",
           refresh_token: user.discordRefreshToken,
         }),
         {
           headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
+            "Content-Type": "application/x-www-form-urlencoded",
           },
-        }
+        },
       );
 
       const tokenData = response.data;
 
-      // Update stored tokens
       await db.user.update({
         where: { id: user.id },
         data: {
           discordAccessToken: tokenData.access_token,
           discordRefreshToken: tokenData.refresh_token,
-          updatedAt: new Date()
-        }
+          updatedAt: new Date(),
+        },
       });
 
-      res.json({ message: 'Token refreshed successfully' });
-    } catch (error) {
-      res.status(500).json({ error: 'Failed to refresh token' });
+      res.json({ message: "Token refreshed successfully" });
+    } catch {
+      res.status(500).json({ error: "Failed to refresh token" });
     }
   });
 };

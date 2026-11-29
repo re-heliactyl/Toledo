@@ -1,25 +1,24 @@
-const { validate, schemas } = require('../handlers/validate');
-const { removeServerSubdomains } = require('./server/subdomains.js');
-const { removeServerRenewal } = require('./server/renewals.js');
-const { invalidateOwnershipCache } = require('./server/core.js');
+const { validate, schemas } = require("../handlers/validate");
+const { removeServerSubdomains } = require("./server/subdomains.js");
+const { removeServerRenewal } = require("./server/renewals.js");
+const { invalidateOwnershipCache } = require("./server/core.js");
+const { clearServerSuspension, getSuspendedServerIdSet } = require("../handlers/suspensions");
 const loadConfig = require("../handlers/config");
 const settings = loadConfig("./config.toml");
 const getPteroUser = require("../handlers/getPteroUser");
 const cache = require("../handlers/cache");
 const axios = require("axios");
 const LRU = require("lru-cache");
-const createAuthz = require('../handlers/authz');
+const createAuthz = require("../handlers/authz");
 const log = require("../handlers/log.js");
 const { suspend: suspendIfNeeded } = require("./admin.js");
-
-const pteroApi = axios.create({
-  baseURL: settings.pterodactyl.domain,
-  headers: {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-    'Authorization': `Bearer ${settings.pterodactyl.key}`
-  }
-});
+const {
+  skyport,
+  adaptApplicationServer,
+  adaptAllocation,
+  adaptNode,
+  extractSkyportError,
+} = require("../handlers/skyportRuntime");
 
 const settingsCache = new LRU({
   max: 1,
@@ -118,11 +117,15 @@ function getPublicSettings() {
 
   const isDesktopAppEnabled = settings.desktop_app?.enabled !== false;
 
+  const panelDomain = skyport.getConfig().domain;
+
   const payload = {
     name: settings.website.name || "Heliactyl",
     logo: settings.website.logo || "https://i.imgur.com/gUUze6A.png",
     domain: settings.website.domain,
-    pterodactyl: settings.pterodactyl.domain,
+    skyport: panelDomain,
+    panelUrl: panelDomain,
+    pterodactyl: panelDomain,
     features: {
       coinTransfer: settings.api?.client?.coins?.transfer?.enabled ?? true,
       boosts: settings.api?.client?.coins?.boosts?.enabled ?? true,
@@ -130,8 +133,8 @@ function getPublicSettings() {
     },
     desktopApp: {
       enabled: isDesktopAppEnabled,
-      updaterUrl: settings.desktop_app?.updater_url || ""
-    }
+      updaterUrl: settings.desktop_app?.updater_url || "",
+    },
   };
   settingsCache.set('public', payload);
   return payload;
@@ -139,10 +142,10 @@ function getPublicSettings() {
 
 const HeliactylModule = {
   "name": "API v5",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "api_level": 4,
   "target_platform": "10.0.0",
-  "description": "Core module",
+  "description": "Core API v5 module integrated with Skyport Panel v1",
   "author": {
     "name": "Matt James",
     "email": "me@ether.pizza",
@@ -229,6 +232,16 @@ module.exports.load = async function (app, db) {
 
   app.get("/api/v5/settings", validate(schemas.emptyPayload, "query"), async (req, res) => {
     res.json(getPublicSettings());
+  });
+
+  app.get("/api/v5/skyport/health", validate(schemas.emptyPayload, "query"), async (req, res) => {
+    try {
+      const health = await skyport.health();
+      res.json({ ok: true, skyport: health });
+    } catch (error) {
+      const err = extractSkyportError(error);
+      res.status(502).json({ ok: false, error: err.message });
+    }
   });
 
   app.get("/api/v5/app/latest", validate(schemas.emptyPayload, "query"), async (req, res) => {
@@ -392,19 +405,20 @@ module.exports.load = async function (app, db) {
   });
 
   app.get("/api/remote/user", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!authz.hasPterodactylSession(req)) {
+    if (!authz.hasPanelSession(req)) {
       return res.status(401).json({
-        error: "Not authenticated"
+        error: "Not authenticated",
       });
     }
-    const pteroUser = authz.getPterodactylUser(req);
+    const panelUser = authz.getPanelUser(req);
     res.json({
       user: {
-        Id: pteroUser.id,
-        Username: pteroUser.username,
-        Email: pteroUser.email
+        Id: panelUser.id,
+        Username: panelUser.username || panelUser.name,
+        Name: panelUser.name || panelUser.username,
+        Email: panelUser.email,
       },
-      Index: 0
+      Index: 0,
     });
   });
 
@@ -414,58 +428,63 @@ module.exports.load = async function (app, db) {
       if (!authz.hasUserSession(req)) {
         return res.status(401).json({
           authenticated: false,
-          message: 'Not authenticated'
+          message: "Not authenticated",
         });
       }
 
       const userData = authz.getSessionUser(req);
-      const pteroUser = authz.getPterodactylUser(req);
+      const panelUser = authz.getPanelUser(req);
       const userId = userData.id;
       const twoFactorPending = !!req.session.twoFactorPending;
 
-      // Batch all DB reads in a single query
-      const [userRecord, subuserServersFromPtero, subuserServersFromUserId] = await Promise.all([
+      const [userRecord, subuserServersFromPanel, subuserServersFromUserId] = await Promise.all([
         db.user.findUnique({
           where: { id: userId },
-          select: { twoFactorEnabled: true, coins: true, pterodactylId: true, discordId: true }
+          select: { twoFactorEnabled: true, coins: true, skyportId: true, discordId: true },
         }),
-        pteroUser ? db.subuserServer.findMany({
-          where: { user: { pteroUsername: pteroUser.username }, source: 'subuser' }
-        }) : Promise.resolve([]),
-        pteroUser ? db.subuserServer.findMany({
-          where: { userId, source: 'subuser' }
-        }) : Promise.resolve([])
+        panelUser
+          ? db.subuserServer.findMany({
+              where: {
+                OR: [
+                  { user: { panelUsername: panelUser.email || panelUser.username } },
+                  { user: { email: panelUser.email || userData.email } },
+                ],
+                source: "subuser",
+              },
+            })
+          : Promise.resolve([]),
+        panelUser
+          ? db.subuserServer.findMany({
+              where: { userId, source: "subuser" },
+            })
+          : Promise.resolve([]),
       ]);
 
-      // 2FA
       const twoFactorEnabled = userRecord?.twoFactorEnabled || false;
-
-      // Coins
       const coins = userRecord?.coins || 0;
-
       const isAdmin = await authz.getAdminStatus(req);
 
-      // Servers (uses existing cache layer)
       let servers = [];
       let subuserServers = [];
       try {
         const user = await cache.getOrSet(
           `ptero:user:${userId}:servers`,
           () => getPteroUser(userId, db),
-          15
+          15,
         );
         if (user) {
           servers = user.attributes.relationships.servers.data;
         }
-      } catch (e) { /* servers failed, non-blocking */ }
+      } catch {
+        // Non-blocking fallback
+      }
 
-      // Subuser servers
-      if (pteroUser) {
-        const pteroSubs = subuserServersFromPtero || [];
-        const discordSubs = subuserServersFromUserId || [];
-        const serverIds = new Set(pteroSubs.map(s => s.serverId));
-        subuserServers = [...pteroSubs];
-        discordSubs.forEach(s => {
+      if (panelUser) {
+        const panelSubs = subuserServersFromPanel || [];
+        const localSubs = subuserServersFromUserId || [];
+        const serverIds = new Set(panelSubs.map((s) => s.serverId));
+        subuserServers = [...panelSubs];
+        localSubs.forEach((s) => {
           if (!serverIds.has(s.serverId)) {
             subuserServers.push(s);
             serverIds.add(s.serverId);
@@ -480,14 +499,15 @@ module.exports.load = async function (app, db) {
           authenticated: !twoFactorPending,
           twoFactorPending,
           twoFactorEnabled,
-          site_name: settings.website.name || "Heliactyl"
+          site_name: settings.website.name || "Heliactyl",
         },
         user: {
           id: userData.id,
           username: userData.username,
           email: userData.email,
           global_name: userData.global_name || userData.username,
-          pterodactylEmail: pteroUser?.email || userData.email
+          skyportEmail: panelUser?.email || userData.email,
+          pterodactylEmail: panelUser?.email || userData.email,
         },
         coins,
         admin: isAdmin,
@@ -495,28 +515,44 @@ module.exports.load = async function (app, db) {
         roles: userPerms.roles,
         settings: getPublicSettings(),
         servers,
-        subuserServers
+        subuserServers,
       });
     } catch (error) {
-      console.error('Error in /api/v5/init:', error);
+      console.error("Error in /api/v5/init:", error);
       return res.status(500).json({
         authenticated: false,
-        message: 'Internal server error'
+        message: "Internal server error",
       });
     }
   });
 
   const apiKey = settings.api?.client?.api?.code || "YOUR_API_KEY";
 
-  const pteroClientApi = axios.create({
-    baseURL: settings.pterodactyl.domain,
-    timeout: 5000,
-    headers: {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-      'Authorization': `Bearer ${settings.pterodactyl.client_key}`
+  async function resolveSkyportServer(serverIdInput) {
+    const raw = String(serverIdInput || "").trim();
+    if (!raw) return null;
+
+    if (/^\d+$/.test(raw)) {
+      try {
+        const srv = await skyport.application.servers.get(raw);
+        return srv;
+      } catch (err) {
+        if (extractSkyportError(err).status === 404) {
+          return null;
+        }
+        throw err;
+      }
     }
-  });
+
+    const all = await skyport.application.servers.listAll({ include: "node,cargo,allocation" });
+    return (
+      all.find(
+        (s) =>
+          String(s.attributes.id) === raw ||
+          s.attributes.name.toLowerCase() === raw.toLowerCase(),
+      ) || null
+    );
+  }
 
   // Authentication middleware for API keys
   const authenticateApiKey = (req, res, next) => {
@@ -550,10 +586,10 @@ module.exports.load = async function (app, db) {
     });
 
     if (!user && /^\d+$/.test(idToSearch)) {
-      const pteroId = parseInt(idToSearch, 10);
-      if (pteroId >= 1 && pteroId <= 2147483647) {
+      const panelUserId = parseInt(idToSearch, 10);
+      if (panelUserId >= 1 && panelUserId <= 2147483647) {
         user = await db.user.findUnique({
-          where: { pterodactylId: pteroId }
+          where: { skyportId: panelUserId },
         });
       }
     }
@@ -714,6 +750,12 @@ module.exports.load = async function (app, db) {
         }
       });
 
+      if (user.skyportId) {
+        await skyport.application.users.suspend(user.skyportId).catch((err) => {
+          console.warn(`[Skyport] Could not suspend user #${user.skyportId} on ban:`, extractSkyportError(err).message);
+        });
+      }
+
       if (app.afkManager) {
         app.afkManager.disconnectUser(user.id, 'banned');
       }
@@ -753,6 +795,12 @@ module.exports.load = async function (app, db) {
         }
       });
 
+      if (user.skyportId) {
+        await skyport.application.users.unsuspend(user.skyportId).catch((err) => {
+          console.warn(`[Skyport] Could not unsuspend user #${user.skyportId} on unban:`, extractSkyportError(err).message);
+        });
+      }
+
       // Clear the unbanned user's IP history to prevent immediate re-ban conflicts
       await db.ipHistory.deleteMany({
         where: { userId: user.id }
@@ -776,127 +824,99 @@ module.exports.load = async function (app, db) {
   });
 
   // 6. List User Servers
-  app.post('/api/v5/server/list', authenticateApiKey, validate(schemas.apiV5ServerList), async (req, res) => {
+  app.post("/api/v5/server/list", authenticateApiKey, validate(schemas.apiV5ServerList), async (req, res) => {
     try {
       const { target } = req.body;
       const user = await resolveUser(target);
-      if (!user) return res.status(404).json({ error: 'User not found' });
-      if (!user.pterodactylId) return res.status(400).json({ error: 'User has no Pterodactyl account linked' });
+      if (!user) return res.status(404).json({ error: "User not found" });
+      if (!user.skyportId) return res.status(400).json({ error: "User has no Skyport account linked" });
 
-      const response = await pteroApi.get(`/api/application/users/${user.pterodactylId}?include=servers`);
-      const servers = response.data.attributes.relationships.servers.data;
-      
+      const rawServers = await skyport.application.servers.listByUser(
+        user.skyportId,
+        "node,cargo,allocation",
+      );
+      const suspendedSet = await getSuspendedServerIdSet(
+        db,
+        rawServers.map((s) => String(s.attributes.id)),
+      );
+      const servers = rawServers.map((s) =>
+        adaptApplicationServer(s, { suspended: suspendedSet.has(String(s.attributes.id)) }),
+      );
+
       res.json({ username: user.username, servers });
     } catch (error) {
       console.error(error);
-      res.status(500).json({ error: 'Internal server error' });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
   // 7. Get Server Info
-  app.post('/api/v5/server/info', authenticateApiKey, validate(schemas.apiV5ServerInfo), async (req, res) => {
+  app.post("/api/v5/server/info", authenticateApiKey, validate(schemas.apiV5ServerInfo), async (req, res) => {
     try {
       const { serverId } = req.body;
-      if (!serverId) return res.status(400).json({ error: 'Missing serverId' });
-      let matchedServer = null;
+      if (!serverId) return res.status(400).json({ error: "Missing serverId" });
 
-      try {
-        const response = await pteroApi.get(`/api/application/servers/external/${serverId}?include=allocations`);
-        matchedServer = response.data.attributes;
-      } catch (e) {
-        try {
-          const response = await pteroApi.get(`/api/application/servers/${serverId}?include=allocations`);
-          matchedServer = response.data.attributes;
-        } catch (err) {
-          const list = await pteroApi.get(`/api/application/servers?include=allocations`);
-          const matched = list.data.data.find(s => s.attributes.uuid.startsWith(serverId) || s.attributes.identifier === serverId);
-          if (matched) matchedServer = matched.attributes;
-        }
-      }
+      const rawServer = await resolveSkyportServer(serverId);
+      if (!rawServer) return res.status(404).json({ error: "Server not found" });
 
-      if (!matchedServer) return res.status(404).json({ error: 'Server not found' });
+      const suspendedSet = await getSuspendedServerIdSet(db, [String(rawServer.attributes.id)]);
+      const adapted = adaptApplicationServer(rawServer, {
+        suspended: suspendedSet.has(String(rawServer.attributes.id)),
+      });
+      const statusText = adapted.attributes.status || "offline";
+      const liveStats = {
+        current_state: statusText,
+        is_suspended: adapted.attributes.suspended,
+      };
 
-      let liveStats = null;
-      let statusText = 'unknown';
-
-      try {
-        const statsResponse = await pteroClientApi.get(`/api/client/servers/${matchedServer.identifier}/resources`);
-        liveStats = statsResponse.data.attributes;
-        statusText = liveStats.current_state;
-      } catch (err) {
-        statusText = 'Wings unreachable ⚠️';
-      }
-
-      res.json({ server: matchedServer, liveStats, statusText });
+      res.json({ server: adapted.attributes, liveStats, statusText });
     } catch (error) {
       console.error(error);
-      res.status(500).json({ error: 'Internal server error' });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
   // 8. Control Server Power
-  app.post('/api/v5/server/control', authenticateApiKey, validate(schemas.apiV5ServerControl), async (req, res) => {
+  app.post("/api/v5/server/control", authenticateApiKey, validate(schemas.apiV5ServerControl), async (req, res) => {
     try {
       const { serverId, action, reason, moderator } = req.body;
-      if (!serverId) return res.status(400).json({ error: 'Missing serverId' });
-      let matchedServer = null;
+      if (!serverId) return res.status(400).json({ error: "Missing serverId" });
 
-      try {
-        const sInfo = await pteroApi.get(`/api/application/servers/external/${serverId}`);
-        matchedServer = sInfo.data.attributes;
-      } catch (e) {
-        try {
-          const sInfo = await pteroApi.get(`/api/application/servers/${serverId}`);
-          matchedServer = sInfo.data.attributes;
-        } catch (err) {
-          const serversList = await pteroApi.get(`/api/application/servers`);
-          const matched = serversList.data.data.find(s => s.attributes.uuid.startsWith(serverId) || s.attributes.identifier === serverId);
-          if (matched) matchedServer = matched.attributes;
-        }
-      }
+      const rawServer = await resolveSkyportServer(serverId);
+      if (!rawServer) return res.status(404).json({ error: "Server not found" });
 
-      if (!matchedServer) return res.status(404).json({ error: 'Server not found' });
-      const resolvedIdentifier = matchedServer.identifier;
+      const resolvedIdentifier = String(rawServer.attributes.id);
+      await skyport.client.servers.power(resolvedIdentifier, action);
 
-      await pteroClientApi.post(`/api/client/servers/${resolvedIdentifier}/power`, { signal: action });
-
-      log('server_modified', `${moderator} sent power signal **${action}** to server \`${resolvedIdentifier}\`${reason ? ` - Reason: ${reason}` : ''}`);
+      log(
+        "server_modified",
+        `${moderator} sent power signal **${action}** to server \`${resolvedIdentifier}\`${reason ? ` - Reason: ${reason}` : ""}`,
+      );
 
       res.json({ success: true, identifier: resolvedIdentifier });
     } catch (error) {
       console.error(error);
-      res.status(500).json({ error: 'Internal server error' });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 
-  app.post('/api/v5/server/allocation/add', authenticateApiKey, validate(schemas.apiV5ServerInfo), async (req, res) => {
+  app.post("/api/v5/server/allocation/add", authenticateApiKey, validate(schemas.apiV5ServerInfo), async (req, res) => {
     try {
       const { serverId, reason, moderator } = req.body;
-      if (!serverId) return res.status(400).json({ error: 'Missing serverId' });
-      let matchedServer = null;
+      if (!serverId) return res.status(400).json({ error: "Missing serverId" });
 
-      try {
-        const sInfo = await pteroApi.get(`/api/application/servers/external/${serverId}`);
-        matchedServer = sInfo.data.attributes;
-      } catch (e) {
-        try {
-          const sInfo = await pteroApi.get(`/api/application/servers/${serverId}`);
-          matchedServer = sInfo.data.attributes;
-        } catch (err) {
-          const serversList = await pteroApi.get(`/api/application/servers`);
-          const matched = serversList.data.data.find(s => s.attributes.uuid.startsWith(serverId) || s.attributes.identifier === serverId);
-          if (matched) matchedServer = matched.attributes;
-        }
-      }
+      const rawServer = await resolveSkyportServer(serverId);
+      if (!rawServer) return res.status(404).json({ error: "Server not found" });
 
-      if (!matchedServer) return res.status(404).json({ error: 'Server not found' });
-      const resolvedIdentifier = matchedServer.identifier;
+      const resolvedIdentifier = String(rawServer.attributes.id);
+      const response = await skyport.client.allocations.create(resolvedIdentifier);
+      const attributes = adaptAllocation(response.attributes);
 
-      const response = await pteroClientApi.post(`/api/client/servers/${resolvedIdentifier}/network/allocations`, {});
-      const attributes = response.data.attributes;
-
-      const mod = moderator || 'API Client';
-      log('server_modified', `${mod} added port ${attributes.port} to server \`${resolvedIdentifier}\`${reason ? ` - Reason: ${reason}` : ''}`);
+      const mod = moderator || "API Client";
+      log(
+        "server_modified",
+        `${mod} added port ${attributes.port} to server \`${resolvedIdentifier}\`${reason ? ` - Reason: ${reason}` : ""}`,
+      );
 
       res.json({
         success: true,
@@ -905,103 +925,98 @@ module.exports.load = async function (app, db) {
           id: attributes.id,
           ip: attributes.ip,
           port: attributes.port,
-          is_primary: attributes.is_default,
-          alias: attributes.ip_alias || null
-        }
+          is_primary: attributes.is_primary,
+          alias: attributes.alias,
+        },
       });
     } catch (error) {
-      console.error('Error adding allocation:', error);
-      res.status(500).json({
-        error: 'Failed to add allocation',
-        details: error.response?.data || error.message
+      const err = extractSkyportError(error);
+      console.error("Error adding allocation:", err.message);
+      res.status(err.status >= 400 && err.status < 500 ? err.status : 500).json({
+        error: "Failed to add allocation",
+        details: err.message,
       });
     }
   });
 
-  
   // Delete Server
-  app.post('/api/v5/server/delete', authenticateApiKey, validate(schemas.apiV5ServerInfo), async (req, res) => {
+  app.post("/api/v5/server/delete", authenticateApiKey, validate(schemas.apiV5ServerInfo), async (req, res) => {
     try {
       const { serverId, reason, moderator } = req.body;
-      if (!serverId) return res.status(400).json({ error: 'Missing serverId' });
-      let matchedServer = null;
+      if (!serverId) return res.status(400).json({ error: "Missing serverId" });
+
+      const rawServer = await resolveSkyportServer(serverId);
+      if (!rawServer) return res.status(404).json({ error: "Server not found" });
+
+      const internalId = rawServer.attributes.id;
+      const resolvedIdentifier = String(internalId);
+
+      await skyport.application.servers.delete(internalId);
 
       try {
-        const sInfo = await pteroApi.get(`/api/application/servers/external/${serverId}`);
-        matchedServer = sInfo.data.attributes;
-      } catch (e) {
-        try {
-          const sInfo = await pteroApi.get(`/api/application/servers/${serverId}`);
-          matchedServer = sInfo.data.attributes;
-        } catch (err) {
-          const serversList = await pteroApi.get(`/api/application/servers`);
-          const matched = serversList.data.data.find(s => s.attributes.uuid.startsWith(serverId) || s.attributes.identifier === serverId);
-          if (matched) matchedServer = matched.attributes;
-        }
+        await clearServerSuspension(db, resolvedIdentifier);
+      } catch (suspError) {
+        console.error("Failed to clear server suspension:", suspError);
       }
 
-      if (!matchedServer) return res.status(404).json({ error: 'Server not found' });
-      const internalId = matchedServer.id;
-      const resolvedIdentifier = matchedServer.identifier;
-
-      // Delete server on Pterodactyl Application API
-      await pteroApi.delete(`/api/application/servers/${internalId}/force`);
       try {
-        await removeServerSubdomains(db, [resolvedIdentifier, internalId.toString()]);
+        await removeServerSubdomains(db, [resolvedIdentifier]);
       } catch (subdomainError) {
-        console.error('Failed to remove server subdomains:', subdomainError);
+        console.error("Failed to remove server subdomains:", subdomainError);
       }
 
       try {
         await removeServerRenewal(db, {
           identifier: resolvedIdentifier,
-          panelId: internalId
+          panelId: internalId,
         });
       } catch (renewalError) {
-        console.error('Failed to remove server renewal:', renewalError);
+        console.error("Failed to remove server renewal:", renewalError);
       }
 
       try {
         await db.subuserServer.deleteMany({
-          where: {
-            serverId: { in: [resolvedIdentifier, internalId.toString()] }
-          }
+          where: { serverId: resolvedIdentifier },
         });
-     } catch (subuserError) {
-       console.error('Failed to remove server subusers:', subuserError);
-     }
+      } catch (subuserError) {
+        console.error("Failed to remove server subusers:", subuserError);
+      }
 
       try {
-        const owner = await db.user.findUnique({ where: { pterodactylId: matchedServer.user } });
+        const owner = await db.user.findUnique({ where: { skyportId: rawServer.attributes.user_id } });
         if (owner) {
           await cache.del(`ptero:user:${owner.id}:servers`);
           invalidateOwnershipCache(owner.id);
         }
       } catch (cacheErr) {
-        console.error('Failed to invalidate owner server cache:', cacheErr);
+        console.error("Failed to invalidate owner server cache:", cacheErr);
       }
 
-      const mod = moderator || 'API Client';
-      log('server_deleted', `${mod} deleted server "${matchedServer.name}" (${resolvedIdentifier}) - Reason: ${reason || 'No reason specified'}`);
+      const mod = moderator || "API Client";
+      log(
+        "server_deleted",
+        `${mod} deleted server "${rawServer.attributes.name}" (${resolvedIdentifier}) - Reason: ${reason || "No reason specified"}`,
+      );
 
-     res.json({ success: true, identifier: resolvedIdentifier, name: matchedServer.name });
+      res.json({ success: true, identifier: resolvedIdentifier, name: rawServer.attributes.name });
     } catch (error) {
-      console.error('Error deleting server:', error);
+      const err = extractSkyportError(error);
+      console.error("Error deleting server:", err.message);
       res.status(500).json({
-        error: 'Failed to delete server',
-        details: error.response?.data || error.message
+        error: "Failed to delete server",
+        details: err.message,
       });
     }
   });
 
   // 9. List Nodes
-  app.post('/api/v5/node/list', authenticateApiKey, validate(schemas.emptyPayload), async (req, res) => {
+  app.post("/api/v5/node/list", authenticateApiKey, validate(schemas.emptyPayload), async (req, res) => {
     try {
-      const response = await pteroApi.get('/api/application/nodes?include=servers');
-      res.json(response.data.data);
+      const nodes = await skyport.application.nodes.listAll({ include: "location" });
+      res.json(nodes.map((n) => adaptNode(n)));
     } catch (error) {
       console.error(error);
-      res.status(500).json({ error: 'Internal server error' });
+      res.status(500).json({ error: "Internal server error" });
     }
   });
 

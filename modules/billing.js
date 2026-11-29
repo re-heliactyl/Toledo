@@ -380,7 +380,7 @@ module.exports.load = async function (app, db) {
             if (wallet === 'apple_pay') {
               paymentMethodLabel = 'Apple Pay';
             } else {
-              const brand = pm.card?.brand || 'carte';
+              const brand = pm.card?.brand || 'card';
               paymentMethodLabel = `Card ${brand.charAt(0).toUpperCase() + brand.slice(1)}`;
             }
           } else if (pm?.type) {
@@ -803,7 +803,7 @@ module.exports.load = async function (app, db) {
       // Set response headers for PDF download
       const invoiceId = transaction.id.substring(0, 13).toUpperCase();
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="facture-${invoiceId}.pdf"`);
+      res.setHeader('Content-Disposition', `attachment; filename="invoice-${invoiceId}.pdf"`);
       res.setHeader('Content-Length', pdfBuffer.length);
       res.send(pdfBuffer);
     } catch (error) {

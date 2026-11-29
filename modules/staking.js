@@ -511,7 +511,7 @@ module.exports.load = function (app, db) {
   // Get active staking users (admin only)
   app.get('/api/admin/staking/active-users', validate(schemas.emptyPayload, 'query'), async (req, res) => {
     try {
-      if (!authz.hasUserSession(req) || !authz.hasPterodactylSession(req) || !await authz.getAdminStatus(req)) {
+      if (!authz.hasUserSession(req) || !authz.hasPanelSession(req) || !await authz.getAdminStatus(req)) {
         return res.status(403).json({ error: 'Forbidden' });
       }
 

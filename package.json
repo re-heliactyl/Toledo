@@ -1,7 +1,7 @@
 {
   "name": "Heliactyl Next",
-  "version": "10.1.1",
-  "description": "The official Heliactyl client area for the Pterodactyl Panel.",
+  "version": "11.0.0",
+  "description": "The official Heliactyl client area for the Skyport Panel.",
   "main": "app.js",
   "author": "Matt James",
   "dependencies": {
@@ -30,6 +30,7 @@
     "ioredis": "^6.0.0",
     "lru-cache": "^7.18.3",
     "mariadb": "^3.5.4",
+    "multer": "^2.5.0",
     "nocache": "^4.0.0",
     "node-cache": "^5.1.2",
     "pg": "^8.23.1",
@@ -62,7 +63,8 @@
     "prestart": "node ./scripts/prisma-runner.js generate && node ./scripts/prisma-runner.js db push --skip-generate",
     "start": "node --no-deprecation app.js",
     "openapi:generate": "node ./scripts/generate-openapi.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node ./scripts/run-tests.js"
   },
   "devDependencies": {
     "@asteasolutions/zod-to-openapi": "9.1.0",

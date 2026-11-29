@@ -301,10 +301,11 @@ const schemas = {
   }),
 
   eggBatch: z.object({
-    ids: z.array(z.string().trim()).min(1, 'At least one egg ID is required'),
-    action: z.enum(['enable', 'disable', 'delete'], {
-      errorMap: () => ({ message: 'Action must be: enable, disable, or delete' })
-    })
+    ids: z.array(z.string().trim()).min(1, 'At least one cargo ID is required'),
+    action: z.enum(['enable', 'disable', 'delete', 'setCategory', 'setMinimum'], {
+      errorMap: () => ({ message: 'Action must be: enable, disable, delete, setCategory, or setMinimum' })
+    }),
+    data: z.record(z.unknown()).optional()
   }),
 
   eggCategory: z.object({
@@ -332,7 +333,9 @@ const schemas = {
 
   nodeConfigUpdate: z.object({
     enabled: z.boolean().optional(),
-    goldOnly: z.boolean().optional()
+    goldOnly: z.boolean().optional(),
+    memory: z.coerce.number().int().min(0).optional(),
+    disk: z.coerce.number().int().min(0).optional()
   }),
 
   // Boost management
@@ -438,19 +441,27 @@ const schemas = {
     currentPassword: z.string({ required_error: 'Current password is required' }).min(1, 'Current password is required')
   }),
 
-  // Password change (with current password)
+  // Password change (with current password) — satisfies Skyport Password::default()
   passwordChange: z.object({
     currentPassword: z.string({ required_error: 'Current password is required' }).min(1),
     newPassword: z.string({ required_error: 'New password is required' })
-      .min(8, 'Password must be at least 8 characters')
+      .min(12, 'Password must be at least 12 characters')
       .max(128, 'Password cannot exceed 128 characters')
+      .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
+      .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
+      .regex(/[0-9]/, 'Password must contain at least one number')
+      .regex(/[^A-Za-z0-9]/, 'Password must contain at least one special character')
   }),
 
   // Direct password change (no current password required - uses session)
   passwordChangeDirect: z.object({
     password: z.string({ required_error: 'Password is required' })
-      .min(8, 'Password must be at least 8 characters')
-      .max(128, 'Password cannot exceed 128 characters'),
+      .min(12, 'Password must be at least 12 characters')
+      .max(128, 'Password cannot exceed 128 characters')
+      .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
+      .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
+      .regex(/[0-9]/, 'Password must contain at least one number')
+      .regex(/[^A-Za-z0-9]/, 'Password must contain at least one special character'),
     confirmPassword: z.string({ required_error: 'Password confirmation is required' })
       .min(1, 'Password confirmation is required')
   }).refine((data) => data.password === data.confirmPassword, {
@@ -487,7 +498,8 @@ const schemas = {
 
   fileCompress: z.object({
     root: z.string().trim().optional(),
-    files: z.array(z.string().trim()).min(1, 'At least one file path is required')
+    files: z.array(z.string().trim()).min(1, 'At least one file path is required'),
+    name: z.string().max(255).trim().optional()
   }),
 
   fileDecompress: z.object({
@@ -500,13 +512,36 @@ const schemas = {
     content: z.string({ required_error: 'Content is required' })
   }),
 
+  fileCreateFile: z.object({
+    root: z.string().trim().optional(),
+    path: z.string().trim().optional(),
+    name: z.string({ required_error: 'File name is required' })
+      .min(1, 'File name cannot be empty')
+      .max(255, 'File name cannot exceed 255 characters')
+      .regex(/^[^/\\]+$/, 'File name cannot contain / or \\')
+      .trim()
+  }),
+
   fileCreateFolder: z.object({
     root: z.string().trim().optional(),
+    path: z.string().trim().optional(),
     name: z.string({ required_error: 'Folder name is required' })
       .min(1, 'Folder name cannot be empty')
       .max(255, 'Folder name cannot exceed 255 characters')
       .regex(/^[^/\\]+$/, 'Folder name cannot contain / or \\')
       .trim()
+  }),
+
+  fileMove: z.object({
+    paths: z.array(z.string().min(1).trim()).min(1, 'At least one file path is required'),
+    destination: z.string({ required_error: 'Destination path is required' }).trim()
+  }),
+
+  filePermissions: z.object({
+    paths: z.array(z.string().min(1).trim()).min(1, 'At least one file path is required'),
+    permissions: z.string({ required_error: 'Permissions are required' })
+      .trim()
+      .regex(/^[0-7]{3,4}$/, 'Permissions must be a valid 3- or 4-digit octal mode (e.g. 644, 755)')
   }),
 
   // Subuser management
@@ -515,24 +550,35 @@ const schemas = {
     permissions: z.array(z.string().trim()).min(1, 'At least one permission is required').optional()
   }),
 
+  subuserUpdate: z.object({
+    permissions: z.array(z.string().trim()).min(1, 'At least one permission is required')
+  }),
+
   // Admin user management
   adminCreateUser: z.object({
     username: z.string({ required_error: 'Username is required' })
       .min(3, 'Username must be at least 3 characters')
       .max(32, 'Username cannot exceed 32 characters')
-      .trim(),
+      .trim()
+      .optional(),
+    name: z.string().min(1).max(100).trim().optional(),
     email: z.string({ required_error: 'Email is required' }).email('Invalid email format').trim(),
     first_name: z.string().max(50).trim().optional(),
     last_name: z.string().max(50).trim().optional(),
-    password: z.string().min(8, 'Password must be at least 8 characters').optional()
+    is_admin: z.boolean().optional(),
+    password: z.string().min(12, 'Password must be at least 12 characters').optional()
+  }).refine(data => Boolean(data.username || data.name || data.first_name), {
+    message: 'Username or name is required'
   }),
 
   adminUpdateUser: z.object({
     email: z.string().email('Invalid email format').trim().optional(),
     username: z.string().min(3).max(32).trim().optional(),
+    name: z.string().min(1).max(100).trim().optional(),
     first_name: z.string().max(50).trim().optional(),
     last_name: z.string().max(50).trim().optional(),
-    password: z.string().min(8).optional()
+    is_admin: z.boolean().optional(),
+    password: z.string().min(12, 'Password must be at least 12 characters').optional()
   }),
 
   adminBanUser: z.object({
@@ -656,9 +702,65 @@ const schemas = {
     port: z.number({ required_error: 'Port is required' }).int().min(1).max(65535)
   }),
 
-  // Files copy
+  // Files copy (supports Skyport-native { paths, destination } and legacy { location })
   filesCopy: z.object({
-    location: z.string({ required_error: 'Location path is required' }).min(1).trim()
+    location: z.string().min(1).trim().optional(),
+    paths: z.array(z.string().min(1).trim()).min(1).optional(),
+    destination: z.string().trim().optional()
+  }).refine(data => Boolean(data.location || (data.paths && data.paths.length > 0 && data.destination !== undefined)), {
+    message: 'Either location or paths with destination is required'
+  }),
+
+  // Server backup creation (Skyport accepts optional custom name)
+  backupCreate: z.object({
+    name: z.string().max(255).trim().optional()
+  }).optional().default({}),
+
+  // Server Docker image update (validated against Cargo docker_images in Skyport)
+  dockerImageUpdate: z.object({
+    docker_image: z.string({ required_error: 'Docker image is required' }).min(1).max(255).trim()
+  }),
+
+  // Server database creation (Skyport native)
+  databaseCreate: z.object({
+    database: z.string({ required_error: 'Database name is required' })
+      .min(1, 'Database name cannot be empty')
+      .max(64, 'Database name cannot exceed 64 characters')
+      .regex(/^[a-zA-Z0-9_]+$/, 'Database name may only contain letters, numbers, and underscores')
+      .trim(),
+    remote: z.string().max(255).trim().optional(),
+    database_host_id: z.coerce.number({ invalid_type_error: 'Database host ID must be a number' }).int().positive()
+  }),
+
+  databaseIdParam: z.object({
+    id: z.string().regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format'),
+    databaseId: z.coerce.number().int().positive('Database ID must be a positive integer')
+  }),
+
+  // Server firewall rules (Skyport native)
+  firewallRuleCreate: z.object({
+    direction: z.enum(['inbound', 'outbound']),
+    action: z.enum(['allow', 'deny']),
+    protocol: z.enum(['tcp', 'udp', 'icmp']),
+    source: z.string({ required_error: 'Source CIDR or IP is required' }).min(1).max(255).trim(),
+    port_start: z.coerce.number().int().min(1).max(65535).nullable().optional(),
+    port_end: z.coerce.number().int().min(1).max(65535).nullable().optional(),
+    notes: z.string().max(255).trim().nullable().optional()
+  }),
+
+  firewallRuleIdParam: z.object({
+    id: z.string().regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format'),
+    ruleId: z.coerce.number().int().positive('Rule ID must be a positive integer')
+  }),
+
+  allocationIdParam: z.object({
+    id: z.string().regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format'),
+    allocationId: z.coerce.number().int().positive('Allocation ID must be a positive integer')
+  }),
+
+  subuserIdParam: z.object({
+    id: z.string().regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format'),
+    userId: z.string({ required_error: 'User ID is required' }).min(1, 'User ID cannot be empty').trim()
   }),
 
   // Plugin install
@@ -838,6 +940,9 @@ const schemas = {
 
   // Empty payload schema for trigger routes
    emptyPayload: z.object({}).passthrough().optional(),
+
+  // Raw TOML configuration payload
+  rawConfigText: z.string({ required_error: 'Config text is required' }).min(1, 'Config text cannot be empty'),
  
    // Query for file path
    filePathQuery: z.object({

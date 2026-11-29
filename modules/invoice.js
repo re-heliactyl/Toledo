@@ -60,7 +60,7 @@ class InvoiceGenerator {
     const unitPrice = quantity > 0 ? subtotal / quantity : 0;
 
     // Payment method
-    const paymentMethod = details.payment_method || 'Carte bancaire';
+    const paymentMethod = details.payment_method || 'Credit card';
 
     // User name
     const firstName = details.first_name || user.username || '';
