@@ -191,9 +191,9 @@ async function runTests() {
   const mockReqToggle = {
     params: { id: "1_2" },
     session: {
-      pterodactyl: true,
+      skyport: true,
       userinfo: { id: "admin_1", username: "Admin" },
-      adminStatusCache: { isAdmin: true, timestamp: Date.now() }
+      adminStatusCache: { isAdmin: true, source: "skyport", timestamp: Date.now() }
     }
   };
   let toggleResponse = null;
@@ -221,9 +221,9 @@ async function runTests() {
     params: { id: "1_2" },
     body: { goldOnly: true, nodeId: "node_42", displayName: "Vanilla 1.20 (VIP Node 42)" },
     session: {
-      pterodactyl: true,
+      skyport: true,
       userinfo: { id: "admin_1", username: "Admin" },
-      adminStatusCache: { isAdmin: true, timestamp: Date.now() }
+      adminStatusCache: { isAdmin: true, source: "skyport", timestamp: Date.now() }
     }
   };
   let patchResponse = null;

@@ -14,7 +14,27 @@ const net = require('net');
 const { THEME_IDS } = require('./themes');
 
 /**
- * Create validation middleware from Zod schema
+ * Apply parsed/coerced data back onto the Express request object
+ * @param {Object} req - Express request object
+ * @param {'body'|'query'|'params'} target - Request property to update
+ * @param {unknown} data - Validated data
+ */
+function applyValidatedTarget(req, target, data) {
+  if (target === 'query') {
+    req.validatedQuery = data;
+    Object.defineProperty(req, 'query', {
+      value: data,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    return;
+  }
+  req[target] = data;
+}
+
+/**
+ * Create validation middleware for request body, query, or params
  * @param {z.ZodSchema} schema - Zod schema to validate against
  * @param {'body'|'query'|'params'} target - Request property to validate
  * @returns {Function} Express middleware
@@ -35,7 +55,7 @@ function validate(schema, target = 'body') {
     }
 
     // Replace with parsed/coerced data
-    req[target] = result.data;
+    applyValidatedTarget(req, target, result.data);
     if (typeof next === "function") next();
   };
 }
@@ -59,7 +79,7 @@ function validateMultiple(schemas) {
           code: issue.code
         })));
       } else {
-        req[target] = result.data;
+        applyValidatedTarget(req, target, result.data);
       }
     }
 
@@ -348,7 +368,7 @@ const schemas = {
   nodeConfigUpdate: z.object({
     enabled: z.boolean().optional(),
     goldOnly: z.boolean().optional(),
-    maxServers: z.union([z.null(), z.coerce.number().int().min(0)]).optional()
+    maxServers: z.union([z.null(), z.coerce.number().int().min(0).max(2147483647)]).optional()
   }),
 
   // Boost management
@@ -758,8 +778,11 @@ const schemas = {
 
   // Files copy (supports Skyport-native { paths, destination } and legacy { location })
   filesCopy: z.object({
-    location: z.string().min(1).trim().optional(),
-    paths: z.array(z.string().min(1).trim()).min(1).optional(),
+    location: z.string().trim().min(1).optional(),
+    paths: z.array(z.string().trim().refine((val) => {
+      const cleaned = val.replace(/^\/+|\/+$/g, '');
+      return cleaned.length > 0 && cleaned !== '.';
+    }, 'Copy source path cannot be empty or root')).min(1).optional(),
     destination: z.string().trim().optional()
   }).refine(data => Boolean(data.location || (data.paths && data.paths.length > 0 && data.destination !== undefined)), {
     message: 'Either location or paths with destination is required'

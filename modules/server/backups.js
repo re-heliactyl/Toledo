@@ -127,7 +127,7 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
-        if (await isServerSuspended(db, serverId)) {
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
           return res.status(403).json({ error: "Server is suspended" });
         }
         const requestedName = typeof req.body?.name === "string" ? req.body.name.trim() : "";
@@ -196,7 +196,7 @@ module.exports.load = async function (app, db) {
           if (!res.headersSent) {
             res.status(502).json({ error: "Failed to stream backup archive" });
           } else {
-            res.end();
+            res.destroy(streamErr);
           }
         });
 

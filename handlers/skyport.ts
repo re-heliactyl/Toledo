@@ -964,7 +964,7 @@ function createScopedAxios(scope: "application" | "client" | "public"): AxiosIns
           : "/api/v1";
 
     config.baseURL = `${cfg.domain}${prefix}`;
-    if (config.timeout === undefined) {
+    if (config.timeout === undefined || config.timeout === 0) {
       config.timeout = cfg.timeoutMs;
     }
 

@@ -414,7 +414,14 @@ class BoostManager {
       const refundPercent = (remaining / total) * 0.5;
       const refundAmount = Math.floor(boost.price * refundPercent);
 
-      // Atomically claim cancellation before refunding/reverting so concurrent calls cannot double-refund
+      // Revert server resources before committing cancellation/refund so a Skyport error keeps the boost active for retry
+      const initialResources = JSON.parse(boost.initialLimits);
+      const reverted = await this.revertServerResources(serverId, initialResources);
+      if (!reverted) {
+        throw new BoostError('Failed to revert server resources', 'UPDATE_FAILED');
+      }
+
+      // Atomically claim cancellation before refunding so concurrent calls cannot double-refund
       const updatedUser = await this.db.$transaction(async (tx) => {
         const claimed = await tx.boost.updateMany({
           where: { id: boostId, userId, status: 'active' },
@@ -428,10 +435,6 @@ class BoostManager {
           data: { coins: { increment: refundAmount } }
         });
       });
-
-      // Revert server resources
-      const initialResources = JSON.parse(boost.initialLimits);
-      await this.revertServerResources(serverId, initialResources);
 
       // Log cancellation
       await this.logBoostActivity(userId, serverId, 'cancelled', {
@@ -1073,7 +1076,10 @@ module.exports.load = function (app, db) {
   });
 
   // Initialize the scheduled boost processor
+  let isProcessingScheduledBoosts = false;
   const processScheduledBoosts = async () => {
+    if (isProcessingScheduledBoosts) return;
+    isProcessingScheduledBoosts = true;
     try {
       const dueBoosts = await db.boost.findMany({
         where: {
@@ -1085,7 +1091,15 @@ module.exports.load = function (app, db) {
       if (dueBoosts.length > 0) {
         // Process each due boost
         for (const boost of dueBoosts) {
+          let claimedForProcessing = false;
           try {
+            const claim = await db.boost.updateMany({
+              where: { id: boost.id, status: 'scheduled' },
+              data: { status: 'processing' },
+            });
+            if (claim.count !== 1) continue;
+            claimedForProcessing = true;
+
             // Fetch server info
             const rawServer = await skyport.application.servers.get(boost.serverId);
             const serverInfo = adaptApplicationServer(rawServer);
@@ -1099,13 +1113,6 @@ module.exports.load = function (app, db) {
               boost.duration,
               { skipCharge: true },
             );
-
-            //update original scheduled boost record to avoid double-processing (applyBoost creates a NEW active boost record)
-            //applyBoost in the old version used to just set the status? 
-            //Looking at applyBoost, it created a new ID
-            //in original code, applyBoost was called and it created a NEW record in active-boosts
-            //then it logged scheduled_applied
-            //the scheduled boost was removed from scheduled-boosts array
 
             await db.boost.update({
               where: { id: boost.id },
@@ -1121,20 +1128,25 @@ module.exports.load = function (app, db) {
           } catch (err) {
             console.error(`[BOOST] Error applying scheduled boost:`, err);
 
-            // Refund the user
-            await db.user.update({
-              where: { id: boost.userId },
-              data: { coins: { increment: boost.price } }
-            });
-
-            await db.boost.update({
-              where: { id: boost.id },
-              data: { status: 'failed' }
-            });
+            if (claimedForProcessing) {
+              // Refund the user inside a transaction only for the row claimed by this run
+              await db.$transaction(async (tx) => {
+                const failedClaim = await tx.boost.updateMany({
+                  where: { id: boost.id, status: 'processing' },
+                  data: { status: 'failed' }
+                });
+                if (failedClaim.count === 1) {
+                  await tx.user.update({
+                    where: { id: boost.userId },
+                    data: { coins: { increment: boost.price } }
+                  });
+                }
+              });
+            }
 
             await boostManager.logBoostActivity(boost.userId, boost.serverId, 'scheduled_failed', {
               reason: err.message || 'Unknown error',
-              refundAmount: boost.price,
+              refundAmount: claimedForProcessing ? boost.price : 0,
               ...boost,
               initialLimits: JSON.parse(boost.initialLimits)
             });
@@ -1143,6 +1155,8 @@ module.exports.load = function (app, db) {
       }
     } catch (err) {
       console.error('[BOOST] Error processing scheduled boosts:', err);
+    } finally {
+      isProcessingScheduledBoosts = false;
     }
   };
 

@@ -5,7 +5,7 @@
  ## When this applies
  
  - Modifying, adding, or deleting Prisma models or fields in `prisma/`.
- - Writing raw database queries, transactions, or aggregations in ``.
+ - Writing raw database queries, transactions, or aggregations in this repository root (`handlers/`, `modules/`).
  - Running database migrations or schema validations.
  
  ## Rules
@@ -19,4 +19,6 @@
  - **ALWAYS** regenerate both client bindings when updating models:
    - `pnpm run prisma:generate:sqlite`
    - `pnpm run prisma:generate:mysql`
+- If pnpm is unavailable, run the same scripts with 
+pm run ... (matching dependencies.md).
  - **NEVER** write raw SQL queries (`$queryRaw`) that depend on dialect-specific syntax. Prefer standard Prisma ORM methods.

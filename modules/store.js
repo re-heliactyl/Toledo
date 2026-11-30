@@ -234,7 +234,9 @@ class AFKRewardsManager {
       const activeSession = this.sessions.get(userId);
       if (activeSession?.requiresPack && !(await canUseAppAfk(this.db, userId))) {
         try { ws.send(JSON.stringify({ type: 'access_revoked', reason: 'pack_required' })); } catch {}
-        this.cleanup(userId);
+        if (this.sessions.get(userId) === activeSession) {
+          this.cleanup(userId);
+        }
         ws.close(AFK_CLOSE_CODES.packRequired, 'Pack required');
         return;
       }

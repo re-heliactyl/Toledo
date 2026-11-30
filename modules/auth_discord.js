@@ -130,8 +130,11 @@ async function verifySkyportAccount(skyportId) {
   try {
     await skyport.application.users.get(skyportId);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    if (err?.status === 404 || err?.response?.status === 404) {
+      return false;
+    }
+    throw err;
   }
 }
 

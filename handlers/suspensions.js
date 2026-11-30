@@ -33,16 +33,39 @@ async function getSuspendedServerIdSet(db, serverIds) {
 }
 
 async function isServerSuspended(db, serverId) {
-  if (!serverId || !db?.serverSuspension || typeof db.serverSuspension.findUnique !== "function") {
+  const candidates = (Array.isArray(serverId) ? serverId : [serverId])
+    .filter((v) => v !== null && v !== undefined && String(v).trim() !== "")
+    .map((v) => String(v));
+
+  if (candidates.length === 0 || !db?.serverSuspension) {
     return false;
   }
 
   try {
-    const row = await db.serverSuspension.findUnique({
-      where: { serverId: String(serverId) },
-      select: { id: true },
-    });
-    return Boolean(row);
+    if (candidates.length === 1 && typeof db.serverSuspension.findUnique === "function") {
+      const row = await db.serverSuspension.findUnique({
+        where: { serverId: candidates[0] },
+        select: { id: true },
+      });
+      return Boolean(row);
+    }
+    if (typeof db.serverSuspension.findFirst === "function") {
+      const row = await db.serverSuspension.findFirst({
+        where: { serverId: { in: candidates } },
+        select: { id: true },
+      });
+      return Boolean(row);
+    }
+    if (typeof db.serverSuspension.findUnique === "function") {
+      for (const candidate of candidates) {
+        const row = await db.serverSuspension.findUnique({
+          where: { serverId: candidate },
+          select: { id: true },
+        });
+        if (row) return true;
+      }
+    }
+    return false;
   } catch (error) {
     console.error("[Suspensions] Failed to check server suspension (failing closed):", error?.message || error);
     return true;

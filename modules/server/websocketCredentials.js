@@ -34,13 +34,10 @@ function computeCacheTtlMs(expiresAtIso) {
     const parsedExpiry = Date.parse(expiresAtIso);
     if (Number.isFinite(parsedExpiry)) {
       const remaining = parsedExpiry - Date.now() - EXPIRY_SAFETY_BUFFER_MS;
-      if (remaining <= 0) {
+      if (remaining < MIN_WEBSOCKET_CREDENTIAL_TTL_MS) {
         return 0;
       }
-      if (remaining > MIN_WEBSOCKET_CREDENTIAL_TTL_MS) {
-        return Math.min(MAX_WEBSOCKET_CREDENTIAL_TTL_MS, remaining);
-      }
-      return MIN_WEBSOCKET_CREDENTIAL_TTL_MS;
+      return Math.min(MAX_WEBSOCKET_CREDENTIAL_TTL_MS, remaining);
     }
   }
   return MAX_WEBSOCKET_CREDENTIAL_TTL_MS;
@@ -80,7 +77,8 @@ async function fetchWebSocketCredentials({ serverId }) {
     return inFlightRequest;
   }
 
-  const requestPromise = skyport.client.servers
+  let requestPromise;
+  requestPromise = skyport.client.servers
     .websocket(key)
     .then((envelope) => {
       const attrs = envelope?.attributes || {};
@@ -96,18 +94,23 @@ async function fetchWebSocketCredentials({ serverId }) {
         attributes: credentials,
       };
 
-      const ttlMs = computeCacheTtlMs(attrs.expires_at);
-      if (ttlMs > 0) {
-        websocketCredentialCache.set(key, {
-          data: payload,
-          expiresAt: Date.now() + ttlMs,
-        });
+      // Only write cache if this attempt was not invalidated while in flight.
+      if (websocketCredentialRequests.get(key) === requestPromise) {
+        const ttlMs = computeCacheTtlMs(attrs.expires_at);
+        if (ttlMs > 0) {
+          websocketCredentialCache.set(key, {
+            data: payload,
+            expiresAt: Date.now() + ttlMs,
+          });
+        }
       }
 
       return payload;
     })
     .finally(() => {
-      websocketCredentialRequests.delete(key);
+      if (websocketCredentialRequests.get(key) === requestPromise) {
+        websocketCredentialRequests.delete(key);
+      }
     });
 
   websocketCredentialRequests.set(key, requestPromise);

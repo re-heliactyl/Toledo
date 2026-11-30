@@ -64,32 +64,31 @@ async function getServerName(serverId) {
   }
 }
 
-async function updateSubuserInfo(serverId, serverOwnerId) {
+async function resolveLocalUserForSubuser(attrs) {
+  let user = null;
+  if (attrs?.email && attrs.email.startsWith("discord_")) {
+    const potentialCuid = attrs.email.split("@")[0].substring(8).split("+")[0];
+    if (potentialCuid) {
+      user = await db.user.findUnique({ where: { id: potentialCuid } });
+    }
+  }
+  if (!user && attrs?.email) {
+    user = await db.user.findFirst({ where: { email: attrs.email.toLowerCase() } });
+  }
+  return user;
+}
+
+async function updateSubuserInfo(serverId, serverOwnerId, preloadedRawSubusers = null) {
   try {
-    const rawSubusers = await skyport.client.subusers.listAll(serverId);
+    const rawSubusers = Array.isArray(preloadedRawSubusers)
+      ? preloadedRawSubusers
+      : await skyport.client.subusers.listAll(serverId);
     const subusers = rawSubusers.map((entry) => adaptSubuser(entry));
     const serverName = await getServerName(serverId);
 
     for (const subuser of subusers) {
       const attrs = subuser.attributes;
-      let user = null;
-
-      if (attrs.email && attrs.email.startsWith("discord_")) {
-        const potentialCuid = attrs.email.split("@")[0].substring(8).split("+")[0];
-        if (potentialCuid) {
-          user = await db.user.findUnique({ where: { id: potentialCuid } });
-        }
-      }
-
-      if (!user) {
-        const orFilters = [];
-        if (attrs.email) {
-          orFilters.push({ email: attrs.email.toLowerCase() });
-        }
-        if (orFilters.length > 0) {
-          user = await db.user.findFirst({ where: { OR: orFilters } });
-        }
-      }
+      const user = await resolveLocalUserForSubuser(attrs);
 
       if (user) {
         await db.subuserServer.upsert({
@@ -140,7 +139,7 @@ module.exports.load = async function (app, _db) {
         const adapted = rawSubusers.map((entry) => adaptSubuser(entry));
 
         if (req.isOwner) {
-          await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
+          await updateSubuserInfo(serverId, authz.getSessionUser(req).id, rawSubusers);
         }
 
         res.json({
@@ -245,11 +244,30 @@ module.exports.load = async function (app, _db) {
         const serverId = req.serverIdentifier || req.params.id;
         const { userId } = req.params;
 
+        let targetLocalUser = null;
+        try {
+          const currentSubusers = await skyport.client.subusers.listAll(serverId);
+          const matchedSubuser = currentSubusers
+            .map((entry) => adaptSubuser(entry))
+            .find((u) => String(u.attributes?.id) === String(userId) || String(u.attributes?.uuid) === String(userId));
+          if (matchedSubuser) {
+            targetLocalUser = await resolveLocalUserForSubuser(matchedSubuser.attributes);
+          }
+        } catch {
+          // Proceed with Skyport delete even if pre-lookup fails
+        }
+
         await skyport.client.subusers.delete(serverId, userId);
 
-        await db.subuserServer.deleteMany({
-          where: { serverId: String(serverId), source: "subuser" },
-        });
+        if (targetLocalUser) {
+          await db.subuserServer.deleteMany({
+            where: {
+              serverId: String(serverId),
+              userId: targetLocalUser.id,
+              source: "subuser",
+            },
+          });
+        }
         if (req.isOwner) {
           await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
         }

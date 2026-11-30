@@ -116,11 +116,15 @@ module.exports.load = async function (app) {
 
         const envelope = await skyport.client.files.contents(serverId, normalizedFile);
         const contents = envelope?.attributes?.contents ?? "";
+        const text = String(contents);
+        if (text.includes("\uFFFD")) {
+          return res.status(415).json({ error: "Binary files cannot be downloaded safely via this endpoint; please use SFTP" });
+        }
         const filename = sanitizeDownloadFilename(normalizedFile);
 
-        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+        res.attachment(filename);
         res.setHeader("Content-Type", "application/octet-stream");
-        res.send(Buffer.from(String(contents), "utf8"));
+        res.send(Buffer.from(text, "utf8"));
       } catch (error) {
         const extracted = extractSkyportError(error);
         console.error("Error downloading file:", extracted.message);

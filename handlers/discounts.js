@@ -255,21 +255,53 @@ async function recordRedemption(tx, { discount, userId, target, pricing }) {
  * Throws DISCOUNT_EXHAUSTED when the last slot was taken concurrently.
  */
 async function claimRedemption(tx, { discount, userId, target, pricing }) {
-  if (discount.maxUses !== null && discount.maxUses !== undefined) {
+  const fresh = await tx.discount.findUnique({ where: { id: discount.id } });
+  const claimNow = new Date();
+  if (!fresh || fresh.deletedAt || !fresh.isActive) {
+    throw new DiscountError("This promotion is not active", "DISCOUNT_INACTIVE");
+  }
+  if (fresh.startsAt && fresh.startsAt > claimNow) {
+    throw new DiscountError("This promotion is not active", "DISCOUNT_INACTIVE");
+  }
+  if (fresh.expiresAt && fresh.expiresAt <= claimNow) {
+    throw new DiscountError("This promotion has expired", "DISCOUNT_EXPIRED");
+  }
+  if (fresh.newUsersOnly && !(await isNewCustomer(tx, userId))) {
+    throw new DiscountError("This promotion is reserved for new customers", "DISCOUNT_NEW_USERS_ONLY");
+  }
+
+  if (fresh.maxUses !== null && fresh.maxUses !== undefined) {
     const updated = await tx.discount.updateMany({
-      where: { id: discount.id, usedCount: { lt: discount.maxUses } },
+      where: {
+        id: fresh.id,
+        isActive: true,
+        deletedAt: null,
+        maxUses: fresh.maxUses,
+        usedCount: { lt: fresh.maxUses },
+      },
       data: { usedCount: { increment: 1 } },
     });
     if (updated.count === 0) {
       throw new DiscountError("This promotion has reached its usage limit", "DISCOUNT_EXHAUSTED");
     }
   } else {
-    await tx.discount.update({ where: { id: discount.id }, data: { usedCount: { increment: 1 } } });
+    const updated = await tx.discount.updateMany({
+      where: {
+        id: fresh.id,
+        isActive: true,
+        deletedAt: null,
+        maxUses: null,
+      },
+      data: { usedCount: { increment: 1 } },
+    });
+    if (updated.count === 0) {
+      throw new DiscountError("This promotion has reached its usage limit", "DISCOUNT_EXHAUSTED");
+    }
   }
   try {
-    await tx.discountRedemption.create({
+    return await tx.discountRedemption.create({
       data: {
-        discountId: discount.id,
+        discountId: fresh.id,
         userId,
         target,
         originalCents: pricing.originalCents,
@@ -359,7 +391,7 @@ async function syncStripePromotionCode(stripe, db, discount, productIds = {}, { 
       await stripe.promotionCodes.update(promotionCodeId, { active: true });
     } else {
       const coupon = await getStripeCouponId(stripe, db, discount, productIds);
-      const params = { coupon, code: discount.code, metadata: { discountId: discount.id } };
+      const params = { promotion: { type: "coupon", coupon }, code: discount.code, metadata: { discountId: discount.id } };
       if (discount.maxUses !== null && discount.maxUses !== undefined) {
         params.max_redemptions = Math.max(1, discount.maxUses - discount.usedCount);
       }

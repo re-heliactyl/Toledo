@@ -178,6 +178,15 @@ class BundleManager {
       : null;
     const pricing = discount ? applyDiscount(discount, listPrice) : null;
 
+    if (subscriptionId) {
+      const existingPack = await this.db.userPack.findFirst({
+        where: { stripeSubscriptionId: subscriptionId, userId: uid },
+      });
+      if (existingPack) {
+        return { type: existingPack.type, expiresAt: existingPack.expiresAt.toISOString() };
+      }
+    }
+
     await this.db.$transaction(async (tx) => {
       if (type === 'god_pack') {
         // Only the main god_pack record gets stripeSubscriptionId (unique constraint).
@@ -278,7 +287,10 @@ class BundleManager {
       await this.db.$transaction(async (tx) => {
         const debited = await tx.user.updateMany({ where: { id: uid, creditUsd: { gte: price } }, data: { creditUsd: { decrement: price } } });
         if (debited.count === 0) throw new BundleError('Insufficient credit balance', 'INSUFFICIENT_CREDIT');
-        if (discount) await claimRedemption(tx, { discount, userId: uid, target: type, pricing });
+        if (discount) {
+          const redemption = await claimRedemption(tx, { discount, userId: uid, target: type, pricing });
+          if (redemption?.id) metadata.redemptionId = redemption.id;
+        }
         const walletTx = await tx.transaction.create({
           data: {
             userId: uid, type: 'purchase', amount: Math.round(price * 100),
@@ -303,7 +315,8 @@ class BundleManager {
         const coupon = await getStripeCouponId(getStripe(), this.db, discount, this.stripeProducts);
         // Reserve the redemption now so the usage cap and one-use-per-customer hold;
         // it is released if the session expires unpaid.
-        await this.db.$transaction((tx) => claimRedemption(tx, { discount, userId: uid, target: type, pricing }));
+        const redemption = await this.db.$transaction((tx) => claimRedemption(tx, { discount, userId: uid, target: type, pricing }));
+        if (redemption?.id) metadata.redemptionId = redemption.id;
         metadata.discountReserved = 'true';
         params.discounts = [{ coupon }];
       } else {
@@ -314,8 +327,8 @@ class BundleManager {
     }
 
     if (metadata.walletTxId || metadata.discountReserved) {
-      // Shortest expiry Stripe allows, so reserved credit and promo uses come back quickly.
-      params.expires_at = Math.floor(Date.now() / 1000) + 30 * 60;
+      // Allow latency buffer above Stripe's strict 30-minute expires_at minimum.
+      params.expires_at = Math.floor(Date.now() / 1000) + 31 * 60;
       if (metadata.discountReserved) notifyRedemption(discount);
     }
 
@@ -342,7 +355,10 @@ class BundleManager {
         }
       }
       if (meta.discountReserved === 'true' && meta.discountId) {
-        const removed = await tx.discountRedemption.deleteMany({ where: { discountId: meta.discountId, userId: uid } });
+        const whereClause = meta.redemptionId
+          ? { id: meta.redemptionId, discountId: meta.discountId, userId: uid }
+          : { discountId: meta.discountId, userId: uid };
+        const removed = await tx.discountRedemption.deleteMany({ where: whereClause });
         if (removed.count > 0) {
           await tx.discount.updateMany({ where: { id: meta.discountId, usedCount: { gt: 0 } }, data: { usedCount: { decrement: 1 } } });
           released = true;
@@ -475,6 +491,14 @@ class BundleManager {
         }
 
         console.log("[BUNDLES] Renewal payment succeeded: invoice " + invoice.id + " for user " + pack.userId + ": " + chargedAmount + " " + currency + " - extended to " + periodEnd.toISOString());
+        break;
+      }
+      case 'checkout.session.completed':
+      case 'checkout.session.async_payment_succeeded': {
+        const s = event.data.object;
+        if (s.mode === 'subscription' && s.metadata?.bundleType && ['paid', 'no_payment_required'].includes(s.payment_status)) {
+          await this.verifyCheckoutSession(s.id, s.metadata?.userId || null);
+        }
         break;
       }
       case 'checkout.session.expired': {

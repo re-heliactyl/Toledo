@@ -1,8 +1,10 @@
 const assert = require("assert");
 const http = require("http");
+const path = require("path");
 const express = require("express");
 const expressWs = require("express-ws");
 const WebSocket = require("ws");
+const loadConfig = require("../handlers/config");
 const {
   getPerkFlags,
   hasAnyActivePack,
@@ -116,8 +118,8 @@ async function runTests() {
   const { port } = server.address();
   const manager = app.afkManager;
 
-  // The test runner uses example_config.toml, where both perks are enabled.
-  assert.deepStrictEqual(getPerkFlags(), on, "example config enables both perks");
+  const exampleConfig = loadConfig(path.resolve(__dirname, "../example_config.toml"));
+  assert.deepStrictEqual(getPerkFlags(exampleConfig), on, "example config enables both perks");
 
   try {
     const anon = await connect(port, "/ws/app/afk", "");

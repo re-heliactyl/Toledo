@@ -309,9 +309,6 @@ module.exports.load = async function (app, db) {
       }
 
       if (backupCodes.includes(code)) {
-        delete req.session.twoFactorPending;
-        delete req.session.twoFactorUserId;
-
         const newBackupCodes = backupCodes.filter((c) => c !== code);
         await db.user.update({
           where: { id: userId },
@@ -319,6 +316,9 @@ module.exports.load = async function (app, db) {
             backupCodes: JSON.stringify(newBackupCodes),
           },
         });
+
+        delete req.session.twoFactorPending;
+        delete req.session.twoFactorUserId;
 
         req.session.userinfo = {
           id: user.id,

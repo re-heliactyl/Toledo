@@ -2,7 +2,7 @@
 
 const express = require("express");
 const axios = require("axios");
-const { isAuthenticated, requireServerPermission } = require("./core.js");
+const { isAuthenticated, ownsServer, requireServerPermission } = require("./core.js");
 const { validate, schemas } = require("../../handlers/validate");
 const { recordServerActivity } = require("../../handlers/activityLog");
 const { isServerSuspended } = require("../../handlers/suspensions");
@@ -621,12 +621,26 @@ module.exports.load = async function (app, db) {
           return res.status(400).json({ error: "Platform not supported for installation" });
         }
 
+        const MAX_PLUGIN_BYTES = 100 * 1024 * 1024;
         const pluginResponse = await axios.get(downloadUrl, {
-          responseType: "arraybuffer",
+          responseType: "stream",
           timeout: 60_000,
-          maxContentLength: 100 * 1024 * 1024,
+          maxContentLength: MAX_PLUGIN_BYTES,
         });
-        const pluginBuffer = Buffer.from(pluginResponse.data);
+
+        const contentLength = Number(pluginResponse.headers?.["content-length"] || 0);
+        if (contentLength > MAX_PLUGIN_BYTES) {
+          pluginResponse.data.destroy();
+          return res.status(413).json({ error: "Plugin archive exceeds the 100 MB size limit" });
+        }
+
+        let streamedBytes = 0;
+        pluginResponse.data.on("data", (chunk) => {
+          streamedBytes += chunk.length;
+          if (streamedBytes > MAX_PLUGIN_BYTES) {
+            pluginResponse.data.destroy(new Error("Plugin download exceeded 100 MB limit"));
+          }
+        });
 
         // Ensure plugins directory exists (ignore conflict if already present)
         try {
@@ -635,11 +649,11 @@ module.exports.load = async function (app, db) {
           // Directory already exists
         }
 
-        // Direct multipart upload into Skyport server plugins/ directory
+        // Direct streamed multipart upload into Skyport server plugins/ directory
         await skyport.client.files.upload(
           serverId,
           "plugins",
-          pluginBuffer,
+          pluginResponse.data,
           `${pluginName}.jar`,
           "application/java-archive",
         );

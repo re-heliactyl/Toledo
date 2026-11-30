@@ -139,13 +139,21 @@ module.exports.load = async function (app, db) {
         });
 
         const attrs = updated.attributes;
+        let cargoDefaultCommand = attrs.cargo?.startup_command || "";
+        if (!attrs.startup_command_override && !cargoDefaultCommand && attrs.cargo_id) {
+          try {
+            const cargoEnvelope = await skyport.application.cargo.get(attrs.cargo_id);
+            cargoDefaultCommand = cargoEnvelope?.attributes?.startup_command || "";
+          } catch {
+            // Fall back to empty string if cargo metadata is unavailable
+          }
+        }
         res.json({
           object: "server_startup",
           attributes: {
             id: attrs.id,
             startup_command_override: attrs.startup_command_override ?? null,
-            startup_command:
-              attrs.startup_command_override || attrs.cargo?.startup_command || "",
+            startup_command: attrs.startup_command_override || cargoDefaultCommand,
           },
           meta: updated.meta ?? {},
         });

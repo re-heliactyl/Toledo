@@ -206,12 +206,18 @@ function renderPasskeyPromptPage(siteName, siteLogo) {
       return window.btoa(binary).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=/g, '');
     }
 
+    let passkeyAttemptInFlight = false;
+
     async function authenticate() {
+      if (passkeyAttemptInFlight) {
+        return;
+      }
       if (!window.PublicKeyCredential) {
         setStatus('error', 'Your browser does not support passkeys.');
         return;
       }
 
+      passkeyAttemptInFlight = true;
       authBtn.disabled = true;
       setStatus('info', 'Waiting for passkey prompt...');
 
@@ -269,6 +275,7 @@ function renderPasskeyPromptPage(siteName, siteLogo) {
         setStatus('info', 'Verified. Returning to desktop app...');
         window.location.href = '/auth/desktop/complete';
       } catch (err) {
+        passkeyAttemptInFlight = false;
         if (err && err.name === 'NotAllowedError') {
           setStatus('error', 'Passkey prompt was dismissed or timed out. Click "Authenticate with Passkey" to try again.');
         } else if (err && err.name === 'SecurityError') {
@@ -603,14 +610,15 @@ module.exports.load = async function (app, db) {
           return res.status(401).json({ error: "Invalid or expired desktop authentication code" });
         }
 
+        const consumeTime = new Date();
         const consumed = await db.authToken.updateMany({
           where: {
             id: authToken.id,
             usedAt: null,
             type: expectedType,
-            expiresAt: { gt: now },
+            expiresAt: { gt: consumeTime },
           },
-          data: { usedAt: now },
+          data: { usedAt: consumeTime },
         });
 
         if (consumed.count !== 1) {
@@ -639,6 +647,19 @@ module.exports.load = async function (app, db) {
         if (authz.isUserBanned(user)) {
           return authz.denyBannedRequest(req, res, user, { forceJson: true });
         }
+
+        await new Promise((resolve, reject) => {
+          if (typeof req.session.regenerate === "function") {
+            req.session.regenerate((err) => (err ? reject(err) : resolve()));
+          } else {
+            delete req.session.adminStatusCache;
+            delete req.session.skyport;
+            delete req.session.pterodactyl;
+            delete req.session.twoFactorPending;
+            delete req.session.twoFactorUserId;
+            resolve();
+          }
+        });
 
         const clientIp = getClientIp(req);
         req.session.userinfo = {

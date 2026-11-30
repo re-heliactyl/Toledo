@@ -21,7 +21,7 @@ function enqueueServerVariableUpdate(serverId, fn) {
   const key = String(serverId);
   const previous = serverVariableQueues.get(key) || Promise.resolve();
   const next = previous.catch(() => {}).then(fn);
-  const cleanup = next.finally(() => {
+  const cleanup = next.catch(() => {}).finally(() => {
     if (serverVariableQueues.get(key) === cleanup) {
       serverVariableQueues.delete(key);
     }
@@ -152,6 +152,9 @@ module.exports.load = async function (app, db) {
         }
 
         const outcome = await enqueueServerVariableUpdate(serverId, async () => {
+          if (await isServerSuspended(db, req.matchedServer?.attributes?.id ?? serverId)) {
+            return { status: 403, body: { error: "Server is suspended" } };
+          }
           const serverEnvelope = await skyport.application.servers.get(serverId);
           const serverAttrs = serverEnvelope.attributes;
           const cargoEnvelope = await skyport.application.cargo.get(serverAttrs.cargo_id);
@@ -218,3 +221,5 @@ module.exports.load = async function (app, db) {
 
   app.use("/api", router);
 };
+
+module.exports.enqueueServerVariableUpdate = enqueueServerVariableUpdate;

@@ -33,7 +33,7 @@ Maintain consistent file versions, platform build levels, and release dates acro
 - **ALWAYS** bump the platform version when delivering milestones:
   - **Minor release (10.x.0)**: Whenever completing architecture overhauls (e.g. 100% Zod validation, OpenAPI 3.1 contracts, TypeScript transitions), adding major modules, or shipping cross-platform SDKs.
   - **Patch release (10.x.y)**: For regular production bug fixes, security hardening, or route enhancements.
-- Keep VERSION in app.js, package.json, config.toml, example_config.toml, and openapi.tson strictly synchronized on every release.
+- Keep VERSION in app.js, package.json, config.toml, example_config.toml, and openapi.json strictly synchronized on every release.
 - Prepare release notes and tags systematically instead of accumulating unversioned changes on main.
 
 ### 5. Automated GitHub Release Pipeline
@@ -41,4 +41,4 @@ Maintain consistent file versions, platform build levels, and release dates acro
   - GitHub Actions automatically parses the new SemVer version.
   - Automatically creates and pushes the Git tag `vX.Y.Z`.
   - Automatically creates the GitHub Release with generated changelog notes.
-  - Automatically attaches `openapi.tson` as a release asset for client apps (Swift, C#, Web).
+  - Automatically attaches `openapi.json` as a release asset for client apps (Swift, C#, Web).

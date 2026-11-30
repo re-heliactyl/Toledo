@@ -144,7 +144,7 @@ function createAuthz(db) {
     const cacheExpiry = 60 * 1000;
     const cached = req.session?.[cacheKey];
 
-    if (cached?.timestamp && Date.now() - cached.timestamp < cacheExpiry) {
+    if (cached?.source === "skyport" && cached?.timestamp && Date.now() - cached.timestamp < cacheExpiry) {
       return cached.isAdmin === true;
     }
 
@@ -156,7 +156,7 @@ function createAuthz(db) {
       });
 
       if (!user?.skyportId) {
-        req.session[cacheKey] = { isAdmin: false, timestamp: Date.now() };
+        req.session[cacheKey] = { isAdmin: false, source: "skyport", timestamp: Date.now() };
         return false;
       }
 
@@ -165,6 +165,7 @@ function createAuthz(db) {
 
       req.session[cacheKey] = {
         isAdmin,
+        source: "skyport",
         timestamp: Date.now(),
       };
 

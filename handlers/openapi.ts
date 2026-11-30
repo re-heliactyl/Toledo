@@ -46,7 +46,42 @@
    params?: RouteParams;
    query?: RouteQuery;
    body?: ZodTypeAny;
+   bodyContentType?: 'application/json' | 'multipart/form-data' | 'text/plain';
+   bodyRequired?: boolean;
+   successStatus?: 200 | 201 | 204 | 302;
+   successContentType?: 'application/json' | 'text/html' | 'application/octet-stream';
    security?: SecuritySchemeType;
+ }
+
+ const fileUploadBodySchema = z.object({
+   files: z.any().describe('Uploaded file(s) (up to 20 files, 100 MB max)').optional(),
+   file: z.any().describe('Single uploaded file field alias').optional(),
+   path: z.string().optional().describe('Target directory fallback when query directory is omitted'),
+   directory: z.string().optional().describe('Target directory fallback when query directory is omitted'),
+ });
+
+ const fileWriteRawBodySchema = z.string().describe('Raw UTF-8 file contents (or JSON payload stringified as body)');
+
+ function buildPathParamsSchema(epPath: string, paramsSchema: RouteParams): RouteParams | undefined {
+   if (!paramsSchema || typeof (paramsSchema as { shape?: unknown }).shape !== 'object') {
+     return paramsSchema;
+   }
+   const placeholders = Array.from(epPath.matchAll(/\{([^}]+)\}/g)).map((m) => m[1]);
+   if (placeholders.length === 0) {
+     return undefined;
+   }
+   const rawShape = (paramsSchema as z.ZodObject<z.ZodRawShape>).shape;
+   const projectedShape: Record<string, z.ZodRawShape[string]> = {};
+   for (const key of placeholders) {
+     const fieldSchema = rawShape[key];
+     if (fieldSchema) {
+       projectedShape[key] =
+         fieldSchema instanceof z.ZodOptional ? fieldSchema.unwrap() : fieldSchema;
+     } else {
+       projectedShape[key] = z.string().min(1);
+     }
+   }
+   return z.object(projectedShape);
  }
  
  type RequestConfig = NonNullable<RouteConfig['request']>;
@@ -60,11 +95,11 @@
    { method: 'post', path: '/auth/reset-password', tag: 'Auth', summary: 'Reset password with token', body: schemas.authResetPassword },
    { method: 'post', path: '/auth/magic-link', tag: 'Auth', summary: 'Send a magic login link via email', body: schemas.authResetRequest },
    { method: 'get', path: '/auth/magic-login', tag: 'Auth', summary: 'Authenticate with magic link token', query: schemas.magicTokenQuery },
-  { method: 'get', path: '/auth/desktop/start', tag: 'Auth', summary: 'Start browser-mediated desktop authentication flow', query: schemas.desktopAuthStartQuery },
-  { method: 'get', path: '/auth/desktop/passkey', tag: 'Auth', summary: 'Render WebAuthn passkey prompt for desktop authentication' },
-  { method: 'get', path: '/auth/desktop/complete', tag: 'Auth', summary: 'Complete desktop authentication and redirect to local callback' },
-  { method: 'get', path: '/auth/desktop/error', tag: 'Auth', summary: 'Forward desktop authentication error to local callback', query: schemas.desktopAuthErrorQuery },
-  { method: 'post', path: '/api/v5/auth/desktop/exchange', tag: 'Auth', summary: 'Exchange desktop one-time code for an authenticated session', body: schemas.desktopAuthExchange },
+  { method: 'get', path: '/auth/desktop/start', tag: 'Auth', summary: 'Start browser-mediated desktop authentication flow', query: schemas.desktopAuthStartQuery, successStatus: 302 },
+  { method: 'get', path: '/auth/desktop/passkey', tag: 'Auth', summary: 'Render WebAuthn passkey prompt for desktop authentication', successContentType: 'text/html' },
+  { method: 'get', path: '/auth/desktop/complete', tag: 'Auth', summary: 'Complete desktop authentication and redirect to local callback', successStatus: 302 },
+  { method: 'get', path: '/auth/desktop/error', tag: 'Auth', summary: 'Forward desktop authentication error to local callback', query: schemas.desktopAuthErrorQuery, successStatus: 302 },
+  { method: 'post', path: '/api/v5/auth/desktop/exchange', tag: 'Auth', summary: 'Exchange desktop one-time code for an authenticated session', body: schemas.desktopAuthExchange, bodyRequired: true },
    { method: 'post', path: '/api/user/logout', tag: 'Auth', summary: 'Logout and terminate active session', security: 'sessionAuth' },
    { method: 'delete', path: '/api/user/account', tag: 'Auth', summary: 'Delete user account', security: 'sessionAuth' },
    { method: 'get', path: '/api/2fa/status', tag: '2FA', summary: 'Get current 2FA status', security: 'sessionAuth' },
@@ -112,20 +147,20 @@
    { method: 'get', path: '/api/server/{id}/files/list', tag: 'Files', summary: 'List files in remote server directory', params: schemas.serverIdParam, query: schemas.directoryQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/files/folder-size', tag: 'Files', summary: 'Compute recursive folder size', params: schemas.serverIdParam, query: schemas.directoryQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/files/contents', tag: 'Files', summary: 'Get file content from server', params: schemas.serverIdParam, query: schemas.filePathQuery, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/write', tag: 'Files', summary: 'Write or save content to remote file', params: schemas.serverIdParam, body: schemas.fileWrite, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/create-file', tag: 'Files', summary: 'Create an empty file on remote server', params: schemas.serverIdParam, body: schemas.fileCreateFile, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/delete', tag: 'Files', summary: 'Delete files on remote server', params: schemas.serverIdParam, body: schemas.fileDelete, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/compress', tag: 'Files', summary: 'Compress files into a ZIP archive', params: schemas.serverIdParam, body: schemas.fileCompress, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/decompress', tag: 'Files', summary: 'Extract archive file on remote server', params: schemas.serverIdParam, body: schemas.fileDecompress, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/create-folder', tag: 'Files', summary: 'Create folder on remote server', params: schemas.serverIdParam, body: schemas.fileCreateFolder, security: 'sessionAuth' },
-   { method: 'put', path: '/api/server/{id}/files/rename', tag: 'Files', summary: 'Rename or move file on remote server', params: schemas.serverIdParam, body: schemas.fileRename, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/move', tag: 'Files', summary: 'Move files or directories to a destination directory', params: schemas.serverIdParam, body: schemas.fileMove, security: 'sessionAuth' },
-   { method: 'patch', path: '/api/server/{id}/files/permissions', tag: 'Files', summary: 'Change octal file permissions', params: schemas.serverIdParam, body: schemas.filePermissions, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/copy', tag: 'Files', summary: 'Copy file on remote server', params: schemas.serverIdParam, body: schemas.filesCopy, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/write', tag: 'Files', summary: 'Write or save content to remote file', params: schemas.serverIdParam, query: schemas.filePathQuery, body: fileWriteRawBodySchema, bodyContentType: 'text/plain', successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/create-file', tag: 'Files', summary: 'Create an empty file on remote server', params: schemas.serverIdParam, body: schemas.fileCreateFile, successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/delete', tag: 'Files', summary: 'Delete files on remote server', params: schemas.serverIdParam, body: schemas.fileDelete, successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/compress', tag: 'Files', summary: 'Compress files into a ZIP archive', params: schemas.serverIdParam, body: schemas.fileCompress, successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/decompress', tag: 'Files', summary: 'Extract archive file on remote server', params: schemas.serverIdParam, body: schemas.fileDecompress, successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/create-folder', tag: 'Files', summary: 'Create folder on remote server', params: schemas.serverIdParam, body: schemas.fileCreateFolder, successStatus: 204, security: 'sessionAuth' },
+   { method: 'put', path: '/api/server/{id}/files/rename', tag: 'Files', summary: 'Rename or move file on remote server', params: schemas.serverIdParam, body: schemas.fileRename, successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/move', tag: 'Files', summary: 'Move files or directories to a destination directory', params: schemas.serverIdParam, body: schemas.fileMove, successStatus: 204, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/server/{id}/files/permissions', tag: 'Files', summary: 'Change octal file permissions', params: schemas.serverIdParam, body: schemas.filePermissions, successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/copy', tag: 'Files', summary: 'Copy file on remote server', params: schemas.serverIdParam, body: schemas.filesCopy, successStatus: 204, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/files/download', tag: 'Files', summary: 'Get authenticated download proxy URL for file', params: schemas.serverIdParam, query: schemas.filePathQuery, security: 'sessionAuth' },
-   { method: 'get', path: '/api/server/{id}/files/download/raw', tag: 'Files', summary: 'Stream file contents as download attachment', params: schemas.serverIdParam, query: schemas.filePathQuery, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/files/download/raw', tag: 'Files', summary: 'Stream file contents as download attachment', params: schemas.serverIdParam, query: schemas.filePathQuery, successContentType: 'application/octet-stream', security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/files/upload', tag: 'Files', summary: 'Get direct file upload endpoint URL', params: schemas.serverIdParam, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/upload', tag: 'Files', summary: 'Upload files via multipart/form-data to Skyport', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/upload', tag: 'Files', summary: 'Upload files via multipart/form-data to Skyport (query directory takes precedence over multipart path/directory)', params: schemas.serverIdParam, query: schemas.directoryQuery, body: fileUploadBodySchema, bodyContentType: 'multipart/form-data', security: 'sessionAuth' },
  
    // --- Network, Allocations & Firewall ---
    { method: 'get', path: '/api/server/{id}/allocations', tag: 'Network', summary: 'Get assigned server allocations', params: schemas.serverIdParam, security: 'sessionAuth' },
@@ -150,9 +185,9 @@
  
    // --- Backups ---
    { method: 'get', path: '/api/server/{id}/backups', tag: 'Backups', summary: 'List server backups', params: schemas.serverIdParam, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/backups', tag: 'Backups', summary: 'Create a new backup', params: schemas.serverIdParam, body: schemas.backupCreate, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/backups', tag: 'Backups', summary: 'Create a new backup', params: schemas.serverIdParam, body: schemas.backupCreate, bodyRequired: false, successStatus: 201, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/backups/{backupId}/download', tag: 'Backups', summary: 'Get backup download proxy URL', params: schemas.backupDownloadParam, security: 'sessionAuth' },
-   { method: 'get', path: '/api/server/{id}/backups/{backupId}/download/stream', tag: 'Backups', summary: 'Stream backup gzip archive', params: schemas.backupDownloadParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/backups/{backupId}/download/stream', tag: 'Backups', summary: 'Stream backup gzip archive', params: schemas.backupDownloadParam, successContentType: 'application/octet-stream', security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/backups/{backupId}/restore', tag: 'Backups', summary: 'Restore a completed backup onto the server', params: schemas.backupDownloadParam, security: 'sessionAuth' },
    { method: 'delete', path: '/api/server/{id}/backups/{backupId}', tag: 'Backups', summary: 'Delete backup archive', params: schemas.backupDownloadParam, security: 'sessionAuth' },
 
@@ -181,7 +216,7 @@
    { method: 'get', path: '/api/admin/billing/invoices/{transactionId}/download', tag: 'Admin Billing', summary: 'Download any customer invoice as PDF', params: schemas.transactionIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/admin/billing/subscribers', tag: 'Admin Billing', summary: 'List customers with an active subscription pack', security: 'sessionAuth' },
    { method: 'get', path: '/api/admin/billing/discounts', tag: 'Admin Billing', summary: 'List all discounts and promo codes with usage', security: 'sessionAuth' },
-   { method: 'post', path: '/api/admin/billing/discounts', tag: 'Admin Billing', summary: 'Create a discount (promo code or automatic promotion)', body: schemas.discountCreate, security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/billing/discounts', tag: 'Admin Billing', summary: 'Create a discount (promo code or automatic promotion)', body: schemas.discountCreate, successStatus: 201, security: 'sessionAuth' },
    { method: 'patch', path: '/api/admin/billing/discounts/{id}', tag: 'Admin Billing', summary: 'Update, enable or disable a discount', params: schemas.discountIdParam, body: schemas.discountUpdate, security: 'sessionAuth' },
    { method: 'delete', path: '/api/admin/billing/discounts/{id}', tag: 'Admin Billing', summary: 'Delete a discount', params: schemas.discountIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/promotions', tag: 'Promotions', summary: 'List public promotions and discounted bundle prices for the current visitor' },
@@ -243,16 +278,20 @@
  for (const ep of endpoints) {
    const requestDef: RequestConfig = {};
  
-   if (ep.params) {
-     requestDef.params = ep.params;
+   const projectedParams = buildPathParamsSchema(ep.path, ep.params);
+   if (projectedParams) {
+     requestDef.params = projectedParams;
    }
    if (ep.query) {
      requestDef.query = ep.query;
    }
    if (ep.body) {
+     const contentType = ep.bodyContentType || 'application/json';
+     const isRequired = ep.bodyRequired !== undefined ? ep.bodyRequired : !(ep.body instanceof z.ZodDefault);
      requestDef.body = {
+       required: isRequired,
        content: {
-         'application/json': {
+         [contentType]: {
            schema: ep.body
          }
        }
@@ -262,6 +301,42 @@
    const securityRequirement = ep.security === 'apiKeyAuth'
      ? [{ apiKeyAuth: [] }]
      : (ep.security === 'sessionAuth' ? [{ sessionAuth: [] }] : undefined);
+
+   const status = ep.successStatus ?? 200;
+   const responses: RouteConfig['responses'] = {
+     400: {
+       description: 'Validation failed or bad request'
+     },
+     401: {
+       description: 'Unauthorized - invalid session or missing API token'
+     },
+     403: {
+       description: 'Forbidden - insufficient permissions'
+     },
+     404: {
+       description: 'Resource not found'
+     },
+     500: {
+       description: 'Internal server error'
+     }
+   };
+
+   if (status === 204) {
+     responses[204] = { description: 'No Content' };
+   } else if (status === 302) {
+     responses[302] = { description: 'Redirect' };
+   } else {
+     const mediaType = ep.successContentType || 'application/json';
+     const schema = mediaType === 'application/json'
+       ? z.object({ success: z.boolean().optional() }).passthrough()
+       : z.string();
+     responses[status] = {
+       description: status === 201 ? 'Created' : 'Successful operation',
+       content: {
+         [mediaType]: { schema }
+       }
+     };
+   }
  
    registry.registerPath({
      method: ep.method,
@@ -270,31 +345,7 @@
      tags: [ep.tag],
      security: securityRequirement,
      request: Object.keys(requestDef).length > 0 ? requestDef : undefined,
-     responses: {
-       200: {
-         description: 'Successful operation',
-         content: {
-           'application/json': {
-             schema: z.object({ success: z.boolean().optional() }).passthrough()
-           }
-         }
-       },
-       400: {
-         description: 'Validation failed or bad request'
-       },
-       401: {
-         description: 'Unauthorized - invalid session or missing API token'
-       },
-       403: {
-         description: 'Forbidden - insufficient permissions'
-       },
-       404: {
-         description: 'Resource not found'
-       },
-       500: {
-         description: 'Internal server error'
-       }
-     }
+     responses
    });
  }
  

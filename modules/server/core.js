@@ -243,6 +243,7 @@ const ownsServer = async (req, res, next) => {
       req.serverPermissions = ["*"];
       const canonicalIdentifier = ownedServer.attributes?.identifier || String(serverId);
       req.serverIdentifier = canonicalIdentifier;
+      req.serverNumericId = ownedServer.attributes?.id ?? null;
       req.matchedServer = ownedServer;
       if (req.params) {
         if (req.params.id) req.params.id = canonicalIdentifier;
@@ -455,10 +456,13 @@ async function withServerWebSocket(serverId, callback, retries = 2) {
       const { socket, token } = credsResponse.data;
 
       return await new Promise((resolve, reject) => {
-        ws = new WebSocket(socket);
+        const socketAttempt = new WebSocket(socket);
+        ws = socketAttempt;
+        let attemptClosed = false;
         const timeout = setTimeout(() => {
-          if (ws.readyState !== WebSocket.CLOSED) {
-            ws.close();
+          attemptClosed = true;
+          if (socketAttempt.readyState !== WebSocket.CLOSED) {
+            socketAttempt.close();
           }
           reject(new Error("WebSocket operation timed out"));
         }, 10_000);
@@ -467,13 +471,14 @@ async function withServerWebSocket(serverId, callback, retries = 2) {
         let authenticated = false;
         let callbackStarted = false;
 
-        ws.on("error", (error) => {
+        socketAttempt.on("error", (error) => {
+          attemptClosed = true;
           clearTimeout(timeout);
           reject(error);
         });
 
-        ws.on("open", () => {
-          ws.send(
+        socketAttempt.on("open", () => {
+          socketAttempt.send(
             JSON.stringify({
               event: "auth",
               args: [token],
@@ -481,7 +486,7 @@ async function withServerWebSocket(serverId, callback, retries = 2) {
           );
         });
 
-        ws.on("message", async (data) => {
+        socketAttempt.on("message", async (data) => {
           let message;
           try {
             message = JSON.parse(data.toString());
@@ -497,10 +502,12 @@ async function withServerWebSocket(serverId, callback, retries = 2) {
             callbackStarted = true;
             authenticated = true;
             try {
-              const result = await callback(ws, consoleBuffer);
+              const result = await callback(socketAttempt, consoleBuffer);
+              attemptClosed = true;
               clearTimeout(timeout);
               resolve(result);
             } catch (error) {
+              attemptClosed = true;
               clearTimeout(timeout);
               reject(error);
             }
@@ -512,19 +519,22 @@ async function withServerWebSocket(serverId, callback, retries = 2) {
             try {
               invalidateWebSocketCredentials(serverId);
               const newCredsResponse = await fetchWebSocketCredentials({ serverId });
-              ws.send(
-                JSON.stringify({
-                  event: "auth",
-                  args: [newCredsResponse.data.token],
-                }),
-              );
+              if (!attemptClosed && socketAttempt.readyState === WebSocket.OPEN) {
+                socketAttempt.send(
+                  JSON.stringify({
+                    event: "auth",
+                    args: [newCredsResponse.data.token],
+                  }),
+                );
+              }
             } catch (refreshError) {
               console.error("Failed to refresh Skyport WebSocket token:", refreshError.message);
             }
           }
         });
 
-        ws.on("close", () => {
+        socketAttempt.on("close", () => {
+          attemptClosed = true;
           if (!authenticated) {
             clearTimeout(timeout);
             reject(new Error("WebSocket closed before authentication"));

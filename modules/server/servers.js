@@ -34,7 +34,7 @@ const serverActionQueues = new Map();
 function enqueueServerAction(key, fn) {
   const prev = serverActionQueues.get(key) || Promise.resolve();
   const next = prev.catch(() => {}).then(fn);
-  const cleanup = next.finally(() => {
+  const cleanup = next.catch(() => {}).finally(() => {
     if (serverActionQueues.get(key) === cleanup) {
       serverActionQueues.delete(key);
     }
@@ -362,9 +362,11 @@ module.exports.load = async function (app, db) {
           extraServers: true,
         },
       });
-      const packageName = userRecord?.packageName;
-      const packageConfig =
-        settings.api.client.packages.list[packageName || settings.api.client.packages.default];
+      const resolvedPackageName =
+        userRecord?.packageName && settings.api.client.packages.list?.[userRecord.packageName]
+          ? userRecord.packageName
+          : settings.api.client.packages.default;
+      const packageConfig = getPackageConfig(resolvedPackageName);
 
       const extra = userRecord
         ? {
@@ -386,7 +388,7 @@ module.exports.load = async function (app, db) {
 
       res.json({
         package: {
-          name: packageName || settings.api.client.packages.default,
+          name: resolvedPackageName,
           ...packageConfig,
         },
         extra,

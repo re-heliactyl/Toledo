@@ -447,7 +447,19 @@ module.exports.load = async function (app, db) {
       if ((data.stripeCheckout ?? existing.stripeCheckout) && !canUseOnStripeCheckout({ ...existing, ...data })) {
         return res.status(400).json({ error: "Only promo codes for subscription packs that are open to all customers can be used on the Stripe payment page", code: "STRIPE_CHECKOUT_UNSUPPORTED" });
       }
-      const discount = await db.discount.update({ where: { id: existing.id }, data });
+      const updateWhere = {
+        id: existing.id,
+        ...(data.maxUses !== undefined && data.maxUses !== null ? { usedCount: { lte: data.maxUses } } : {}),
+      };
+      const updated = await db.discount.updateMany({ where: updateWhere, data });
+      if (updated.count !== 1) {
+        const latest = await db.discount.findUnique({ where: { id: existing.id } });
+        return res.status(409).json({
+          error: `Usage limit cannot be lower than current uses (${latest?.usedCount ?? existing.usedCount})`,
+          code: "INVALID_MAX_USES",
+        });
+      }
+      const discount = await db.discount.findUnique({ where: { id: existing.id } });
       // Stripe cannot edit the end date or usage limit of a promo code, so replace it.
       const recreate = (data.expiresAt !== undefined && String(data.expiresAt) !== String(existing.expiresAt)) ||
         (data.maxUses !== undefined && data.maxUses !== existing.maxUses);

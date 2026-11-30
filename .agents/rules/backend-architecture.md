@@ -4,7 +4,7 @@
  
  ## When this applies
  
- - Modifying, refactoring, or extending backend code in ``.
+ - Modifying, refactoring, or extending backend code in this repository root (`handlers/`, `modules/`).
  - Writing or editing any TypeScript files (`*.ts`, `*.tsx`).
  - Designing API endpoints, data models, or client-server communication.
  - Integrating cross-platform clients (Web, Windows, macOS, Linux, Android, iOS).

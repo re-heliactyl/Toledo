@@ -250,13 +250,19 @@ module.exports.load = async function (app, db) {
         }
 
         const contentsEnvelope = await skyport.client.files.contents(serverId, normalizedLocation);
+        const rawText = contentsEnvelope?.attributes?.contents ?? "";
+        if (typeof rawText !== "string" || rawText.includes("\uFFFD")) {
+          return res.status(415).json({
+            error: "Binary files cannot be duplicated in-place safely; please specify a destination directory",
+          });
+        }
         const copyName = buildDuplicateName(name, existingNames);
         const targetPath = joinSkyportPath(parent, copyName);
 
         await skyport.client.files.writeContents(
           serverId,
           targetPath,
-          contentsEnvelope?.attributes?.contents ?? "",
+          rawText,
         );
 
         await invalidateFolderSizeCache(serverId);

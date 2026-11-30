@@ -4,7 +4,7 @@
  
  ## When this applies
  
- - Writing or modifying any code in `../frontend/` or ``.
+ - Writing or modifying any code in `../Toledo-Mono/` or this repository root (`handlers/`, `modules/`).
  - Creating or editing rule files in `AGENTS.md` or `.agents/rules/*.md`.
  - Creating API endpoints, error messages, log messages, or UI components.
  

@@ -579,7 +579,7 @@ export function adaptClientServer(
         databases: attrs.feature_limits?.database_limit ?? 0,
         database_limit: attrs.feature_limits?.database_limit ?? 0,
         allocations: attrs.feature_limits?.allocation_limit ?? 0,
-        allocation_limit: attrs.feature_limits?.allocation_limit ?? 0,
+        allocation_limit: attrs.feature_limits?.allocation_limit ?? null,
         backups: attrs.feature_limits?.backup_limit ?? 0,
         backup_limit: attrs.feature_limits?.backup_limit ?? 0,
       },

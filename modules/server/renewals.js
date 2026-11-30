@@ -586,6 +586,7 @@ async function handleExpiredRecord(db, record, config) {
     const status = error?.status ?? error?.response?.status ?? null;
 
     if (status === 404) {
+      await clearServerSuspension(db, record.panelId || record.serverIdentifier).catch(() => {});
       await removeServerRenewal(db, {
         identifier: record.serverIdentifier,
         panelId: record.panelId,
@@ -635,6 +636,7 @@ async function runRenewalMaintenance() {
 
     const records = await readAllRenewalRecords(maintenanceDb);
     for (const record of records) {
+      let skippedMissing = false;
       try {
         const refreshedRecord = await initializeServerRenewal(
           maintenanceDb,
@@ -647,19 +649,20 @@ async function runRenewalMaintenance() {
         );
 
         if (!refreshedRecord) {
+          skippedMissing = true;
           continue;
         }
 
         await handleExpiredRecord(maintenanceDb, refreshedRecord, config);
-
-        if (config.apiDelayMs > 0) {
-          await delay(config.apiDelayMs);
-        }
       } catch (recordError) {
         console.error(
           `[Renewal] Error processing record ${record?.serverIdentifier}:`,
           recordError?.message || recordError,
         );
+      } finally {
+        if (!skippedMissing && config.apiDelayMs > 0) {
+          await delay(config.apiDelayMs);
+        }
       }
     }
   } catch (error) {

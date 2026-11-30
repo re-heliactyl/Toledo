@@ -13,5 +13,5 @@ Enforce continuous contract-first synchronization between backend Express routes
 - **ALWAYS** validate every route input (request body, route params, or query strings) with explicit Zod schemas using `validate(schema, target)`.
 - **NEVER** write or commit route handlers that access unvalidated `req.body`, `req.params`, or `req.query`.
 - **ALWAYS** register any new or modified endpoint in `handlers/openapi.ts` with its path (using `{param}` notation), method, tags, summary, security, and schema mappings.
-- **ALWAYS** execute `pnpm run openapi:generate` whenever routes or schemas change to keep `openapi.json` updated.
+- **ALWAYS** execute `pnpm run openapi:generate` whenever routes or schemas change to keep `openapi.json` (and optional parent `../openapi.json` monorepo copy when writable) updated.
 - **NEVER** rename or remove existing response keys without backward compatibility aliases, protecting compiled native client apps (Swift on macOS/iOS, C# on Windows).

@@ -6,6 +6,7 @@
 
 const express = require("express");
 const { isAuthenticated, isServerOwner } = require("./core.js");
+const { enqueueServerVariableUpdate } = require("./variables.js");
 const { validate, schemas } = require("../../handlers/validate");
 const { recordServerActivity } = require("../../handlers/activityLog");
 const { isServerSuspended } = require("../../handlers/suspensions");
@@ -62,44 +63,52 @@ module.exports.load = async function (app, db) {
         const serverId = req.serverIdentifier || req.params.serverId;
         const { environment, skip_scripts } = req.body;
 
-        if (await isServerSuspended(db, serverId)) {
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
           return res.status(403).json({ error: "Server is suspended" });
         }
 
-        const currentServer = await skyport.application.servers.get(serverId);
-        const existingVars = currentServer.attributes?.variables || {};
+        const outcome = await enqueueServerVariableUpdate(serverId, async () => {
+          if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+            return { status: 403, body: { error: "Server is suspended" } };
+          }
 
-        if (environment && Object.keys(environment).length > 0) {
-          const cargoEnvelope = await skyport.application.cargo.get(currentServer.attributes.cargo_id);
-          const cargoVars = cargoEnvelope.attributes?.variables || [];
-          const byKey = new Map(cargoVars.map((v) => [v.env_variable, v]));
+          const currentServer = await skyport.application.servers.get(serverId);
+          const existingVars = currentServer.attributes?.variables || {};
 
-          for (const key of Object.keys(environment)) {
-            const def = byKey.get(key);
-            if (!def) {
-              return res.status(404).json({ error: `Variable "${key}" is not defined on this Cargo` });
-            }
-            if (def.user_editable === false) {
-              return res.status(403).json({ error: `Variable "${key}" cannot be edited` });
+          if (environment && Object.keys(environment).length > 0) {
+            const cargoEnvelope = await skyport.application.cargo.get(currentServer.attributes.cargo_id);
+            const cargoVars = cargoEnvelope.attributes?.variables || [];
+            const byKey = new Map(cargoVars.map((v) => [v.env_variable, v]));
+
+            for (const key of Object.keys(environment)) {
+              const def = byKey.get(key);
+              if (!def) {
+                return { status: 404, body: { error: `Variable "${key}" is not defined on this Cargo` } };
+              }
+              if (def.user_editable === false) {
+                return { status: 403, body: { error: `Variable "${key}" cannot be edited` } };
+              }
             }
           }
-        }
 
-        const mergedVariables = environment
-          ? { ...existingVars, ...environment }
-          : existingVars;
+          const mergedVariables = environment
+            ? { ...existingVars, ...environment }
+            : existingVars;
 
-        // updateStartup preserves existing startup_command_override & docker_image_override strictly
-        const updated = await skyport.application.servers.updateStartup(serverId, {
-          variables: mergedVariables,
+          // updateStartup preserves existing startup_command_override & docker_image_override strictly
+          const updated = await skyport.application.servers.updateStartup(serverId, {
+            variables: mergedVariables,
+          });
+
+          await recordServerActivity(db, req, serverId, "settings.startup", {
+            skip_scripts: skip_scripts !== undefined ? skip_scripts : false,
+            environmentKeys: Object.keys(mergedVariables),
+          });
+
+          return { status: 200, body: adaptApplicationServer(updated) };
         });
 
-        await recordServerActivity(db, req, serverId, "settings.startup", {
-          skip_scripts: skip_scripts !== undefined ? skip_scripts : false,
-          environmentKeys: Object.keys(mergedVariables),
-        });
-
-        res.json(adaptApplicationServer(updated));
+        res.status(outcome.status).json(outcome.body);
       } catch (error) {
         const extracted = extractSkyportError(error);
         console.error("Error updating server startup:", extracted.message);

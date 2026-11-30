@@ -402,8 +402,10 @@ module.exports.load = async function (app, db) {
             if (wallet === 'apple_pay') {
               paymentMethodLabel = 'Apple Pay';
             } else {
-              const brand = pm.card?.brand || 'card';
-              paymentMethodLabel = `Card ${brand.charAt(0).toUpperCase() + brand.slice(1)}`;
+              const brand = pm.card?.brand;
+              paymentMethodLabel = brand
+                ? `Card ${brand.charAt(0).toUpperCase() + brand.slice(1)}`
+                : 'Card';
             }
           } else if (pm?.type) {
             paymentMethodLabel = pm.type;
