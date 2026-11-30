@@ -8,7 +8,7 @@
 # Heliactyl Release Information
 # ---------------------------------
 platform_codename = "Toledo"
-platform_level = 443 # channel: development - 30-11-2026 (Toledo)
+platform_level = 444 # channel: development - 30-11-2026 (Toledo)
 version = "11.0.0"
 
 # ---------------------------------
@@ -234,3 +234,8 @@ is_default = true
 enabled = true # Set to false to disable the Overnode Desktop showcase & download buttons on the home page
 updater_url = "url-updater-overnode" # Official updater service URL
 
+# ---------------------------------
+# Seasonal Effects
+# ---------------------------------
+[seasonal]
+christmas_effects = false # Set to true to show light snowfall and festive decorations across the dashboard (users can hide them)

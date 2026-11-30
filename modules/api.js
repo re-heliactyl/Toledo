@@ -130,6 +130,7 @@ function getPublicSettings() {
       coinTransfer: settings.api?.client?.coins?.transfer?.enabled ?? true,
       boosts: settings.api?.client?.coins?.boosts?.enabled ?? true,
       desktopApp: isDesktopAppEnabled,
+      christmasEffects: settings.seasonal?.christmas_effects === true,
     },
     desktopApp: {
       enabled: isDesktopAppEnabled,
@@ -142,7 +143,7 @@ function getPublicSettings() {
 
 const HeliactylModule = {
   "name": "API v5",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "api_level": 4,
   "target_platform": "10.0.0",
   "description": "Core API v5 module integrated with Skyport Panel v1",
