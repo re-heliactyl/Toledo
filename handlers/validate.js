@@ -724,6 +724,15 @@ const schemas = {
     docker_image: z.string({ required_error: 'Docker image is required' }).min(1).max(255).trim()
   }),
 
+  // Server startup command override update (forwarded to Skyport Application API; null/empty resets to Cargo default)
+  startupCommandUpdate: z.object({
+    startup_command: z
+      .string({ invalid_type_error: 'Startup command must be a string' })
+      .max(1000, 'Startup command cannot exceed 1000 characters')
+      .trim()
+      .nullable()
+  }),
+
   // Server database creation (Skyport native)
   databaseCreate: z.object({
     database: z.string({ required_error: 'Database name is required' })

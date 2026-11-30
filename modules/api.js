@@ -28,14 +28,22 @@ const settingsCache = new LRU({
 
 const appReleaseCache = new LRU({
   max: 5,
-  ttl: 1000 * 60 * 5 // 5 minutes
+  ttl: 1000 * 60 // 1 minute
 });
+
+function normalizeUpdaterBase(rawUrl) {
+  const trimmed = String(rawUrl || "")
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/api\/v1\/update$/i, "");
+  return /^https?:\/\/.+/i.test(trimmed) ? trimmed : "";
+}
 
 async function fetchLatestAppRelease() {
   const cached = appReleaseCache.get('latest');
   if (cached) return cached;
 
-  const updaterBase = (settings.desktop_app?.updater_url || "").trim().replace(/\/$/, "");
+  const updaterBase = normalizeUpdaterBase(settings.desktop_app?.updater_url);
 
   const fallback = {
     enabled: settings.desktop_app?.enabled !== false,
@@ -76,12 +84,23 @@ async function fetchLatestAppRelease() {
     const macData = macRes.status === 'fulfilled' && macRes.value?.data ? macRes.value.data : null;
     const winData = winRes.status === 'fulfilled' && winRes.value?.data ? winRes.value.data : null;
 
-    const macVersion = macData?.latestVersion || fallback.platforms.mac.version;
-    const winVersion = winData?.latestVersion || fallback.platforms.windows.version;
+    const latestVersion = macData?.latestVersion || winData?.latestVersion || fallback.latestVersion;
+    const macVersion = macData?.latestVersion || latestVersion;
+    const winVersion = winData?.latestVersion || latestVersion;
+
+    const macDownloadUrl =
+      macData?.assets?.dmg?.downloadUrl ||
+      macData?.downloadUrl ||
+      `${updaterBase}/api/v1/update/download?platform=darwin-arm64&type=dmg`;
+
+    const winDownloadUrl =
+      winData?.assets?.msi?.downloadUrl ||
+      winData?.downloadUrl ||
+      `${updaterBase}/api/v1/update/download?platform=win-x64&type=msi`;
 
     const result = {
       enabled: settings.desktop_app?.enabled !== false,
-      latestVersion: macVersion || winVersion || "1.1.57",
+      latestVersion,
       releaseNotes: macData?.releaseNotes || winData?.releaseNotes || fallback.releaseNotes,
       publishedAt: macData?.publishedAt || winData?.publishedAt || fallback.publishedAt,
       platforms: {
@@ -89,16 +108,16 @@ async function fetchLatestAppRelease() {
           name: "macOS",
           arch: "Apple Silicon (arm64)",
           version: macVersion,
-          format: "dmg",
-          downloadUrl: `${updaterBase}/api/v1/update/download?platform=darwin-arm64&type=dmg`,
+          format: macData?.format || "dmg",
+          downloadUrl: macDownloadUrl,
           publishedAt: macData?.publishedAt || fallback.platforms.mac.publishedAt
         },
         windows: {
           name: "Windows",
           arch: "x64 Native",
           version: winVersion,
-          format: "msi",
-          downloadUrl: `${updaterBase}/api/v1/update/download?platform=win-x64&type=msi`,
+          format: winData?.format || "msi",
+          downloadUrl: winDownloadUrl,
           publishedAt: winData?.publishedAt || fallback.platforms.windows.publishedAt
         }
       }
@@ -267,8 +286,7 @@ module.exports.load = async function (app, db) {
     }
 
     const rawPlatform = (req.params.platform || "").toLowerCase();
-    const format = (req.query.format || "").toLowerCase(); // "zip", "dmg", "msi"
-    const updaterBase = (settings.desktop_app?.updater_url || "").trim().replace(/\/$/, "");
+    const updaterBase = normalizeUpdaterBase(settings.desktop_app?.updater_url);
 
     if (!updaterBase) {
       return res.status(503).json({ error: "Desktop app updater URL is not configured in config.toml." });

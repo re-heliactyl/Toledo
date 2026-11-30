@@ -71,6 +71,27 @@ async function runTests() {
     console.log("  Passed: route verified to require isServerOwner and strictly bind to egg container defaults");
   }
 
+  // Test 5: startupCommandUpdate schema validates custom command, null reset, and rejects oversized/missing payloads
+  {
+    console.log("Test 5: startupCommandUpdate schema validation");
+    const validCustom = schemas.startupCommandUpdate.safeParse({
+      startup_command: "  java -Xms128M -Xmx{{SERVER_MEMORY}}M -jar paper.jar  "
+    });
+    assert.strictEqual(validCustom.success, true);
+    assert.strictEqual(validCustom.data.startup_command, "java -Xms128M -Xmx{{SERVER_MEMORY}}M -jar paper.jar");
+
+    const validReset = schemas.startupCommandUpdate.safeParse({ startup_command: null });
+    assert.strictEqual(validReset.success, true);
+    assert.strictEqual(validReset.data.startup_command, null);
+
+    const missingField = schemas.startupCommandUpdate.safeParse({});
+    assert.strictEqual(missingField.success, false);
+
+    const tooLong = schemas.startupCommandUpdate.safeParse({ startup_command: "a".repeat(1001) });
+    assert.strictEqual(tooLong.success, false);
+    console.log("  Passed: startupCommandUpdate validation enforced");
+  }
+
   console.log("=== All Server Startup security tests passed! ===");
 }
 

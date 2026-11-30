@@ -86,6 +86,7 @@
    { method: 'post', path: '/api/server/{id}/command', tag: 'Servers', summary: 'Send command to server console', params: schemas.serverIdParam, body: schemas.serverCommand, security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/rename', tag: 'Servers', summary: 'Rename server', params: schemas.serverIdParam, body: schemas.serverRename, security: 'sessionAuth' },
    { method: 'patch', path: '/api/server/{id}/docker-image', tag: 'Servers', summary: 'Select a Cargo-approved Docker image', params: schemas.serverIdParam, body: schemas.dockerImageUpdate, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/server/{id}/startup-command', tag: 'Servers', summary: 'Update or reset custom server startup command override', params: schemas.serverIdParam, body: schemas.startupCommandUpdate, security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/reinstall', tag: 'Servers', summary: 'Reinstall server via Skyport', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/modify', tag: 'Servers', summary: 'Modify allocated server resources', params: schemas.serverIdParam, body: schemas.serverModify, security: 'sessionAuth' },
    { method: 'delete', path: '/api/servers/{idOrIdentifier}', tag: 'Servers', summary: 'Delete game server', params: schemas.stringIdParam, security: 'sessionAuth' },

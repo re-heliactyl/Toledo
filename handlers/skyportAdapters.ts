@@ -173,6 +173,7 @@ export interface AdaptedClientServerAttributes {
   allowed_power_actions: SkyportClientServerAttributes["allowed_power_actions"];
   docker_image: string;
   invocation: string;
+  startup_command_override: string | null;
   last_error: string | null;
   permissions: string[];
   sftp_details: {
@@ -585,6 +586,7 @@ export function adaptClientServer(
       allowed_power_actions: attrs.allowed_power_actions,
       docker_image: dockerImage,
       invocation: settings?.startup_command || "",
+      startup_command_override: settings?.startup_command_override ?? null,
       last_error: attrs.last_error,
       permissions: attrs.permissions ?? [],
       sftp_details: {

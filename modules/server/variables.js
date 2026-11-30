@@ -36,7 +36,7 @@ function respondWithUpstreamError(res, error, fallbackMessage) {
 /* --------------------------------------------- */
 const HeliactylModule = {
   name: "Server -> Variables",
-  version: "1.1.0",
+  version: "1.1.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Cargo environment variable inspection and updates via Skyport",
@@ -98,6 +98,7 @@ module.exports.load = async function (app, db) {
               serverAttrs.startup_command_override ||
               cargo.startup_command ||
               "",
+            startup_command_override: serverAttrs.startup_command_override ?? null,
             raw_startup_command: cargo.startup_command || "",
             docker_images: cargo.docker_images || {},
             docker_image:

@@ -214,8 +214,26 @@ async function runTests() {
     }
     if (p === "/api/v1/application/servers/42/startup" && req.method === "PATCH") {
       const srv = state.servers.get(42);
+      if (Object.prototype.hasOwnProperty.call(body, "startup_command_override")) {
+        srv.startup_command_override = body.startup_command_override ?? null;
+      }
+      if (Object.prototype.hasOwnProperty.call(body, "docker_image_override")) {
+        srv.docker_image_override = body.docker_image_override ?? null;
+      }
       srv.variables = body.variables || srv.variables;
-      return json(200, { object: "server", attributes: srv });
+      return json(200, {
+        object: "server",
+        attributes: {
+          ...srv,
+          cargo: {
+            id: 5,
+            name: "Paper Minecraft",
+            slug: "paper",
+            startup_command: "java -Xmx{{SERVER_MEMORY}}M -jar {{SERVER_JARFILE}}",
+          },
+        },
+        meta: { daemon_synced: true },
+      });
     }
     if (p === "/api/v1/application/servers/42/reinstall" && req.method === "POST") {
       state.reinstalled = true;
@@ -247,7 +265,9 @@ async function runTests() {
         attributes: {
           id: 42, name: srv.name, status: srv.status, docker_image: srv.docker_image,
           effective_docker_image: srv.docker_image, effective_docker_image_label: "Java 21",
-          startup_command: "java -Xmx2048M -jar paper.jar", startup_command_override: null, docker_image_override: null,
+          startup_command: srv.startup_command_override || "java -Xmx2048M -jar paper.jar",
+          startup_command_override: srv.startup_command_override,
+          docker_image_override: srv.docker_image_override,
           cargo: { id: 5, name: "Paper Minecraft", docker_images: [{ image: "ghcr.io/skyport/java:21", label: "Java 21" }] },
           sftp: { host: "eu1.skyport.test", port: 2022 },
         },
@@ -636,6 +656,36 @@ async function runTests() {
     const dockerRes = await client.patch("/api/server/42/docker-image", { docker_image: "ghcr.io/skyport/java:17" });
     assert.strictEqual(dockerRes.status, 200);
     assert.strictEqual(dockerRes.data.attributes.docker_image, "ghcr.io/skyport/java:17");
+
+    const startupCmdRes = await client.patch("/api/server/42/startup-command", {
+      startup_command: "java -Xms512M -Xmx{{SERVER_MEMORY}}M -jar custom.jar",
+    });
+    assert.strictEqual(startupCmdRes.status, 200);
+    assert.strictEqual(
+      startupCmdRes.data.attributes.startup_command_override,
+      "java -Xms512M -Xmx{{SERVER_MEMORY}}M -jar custom.jar",
+    );
+    assert.strictEqual(
+      startupCmdRes.data.attributes.startup_command,
+      "java -Xms512M -Xmx{{SERVER_MEMORY}}M -jar custom.jar",
+    );
+
+    const varsAfterOverride = await client.get("/api/server/42/variables");
+    assert.strictEqual(varsAfterOverride.status, 200);
+    assert.strictEqual(
+      varsAfterOverride.data.meta.startup_command_override,
+      "java -Xms512M -Xmx{{SERVER_MEMORY}}M -jar custom.jar",
+    );
+
+    const startupCmdReset = await client.patch("/api/server/42/startup-command", {
+      startup_command: null,
+    });
+    assert.strictEqual(startupCmdReset.status, 200);
+    assert.strictEqual(startupCmdReset.data.attributes.startup_command_override, null);
+    assert.strictEqual(
+      startupCmdReset.data.attributes.startup_command,
+      "java -Xmx{{SERVER_MEMORY}}M -jar {{SERVER_JARFILE}}",
+    );
 
     const reinstallRes = await client.post("/api/server/42/reinstall");
     assert.strictEqual(reinstallRes.status, 204);

@@ -12,10 +12,10 @@ const { skyport, extractSkyportError } = require("../../handlers/skyportRuntime"
 
 const HeliactylModule = {
   name: "Server -> Settings",
-  version: "1.1.0",
+  version: "1.2.0",
   api_level: 4,
   target_platform: "11.0.0",
-  description: "Server reinstall, rename, and Cargo Docker image selection via Skyport",
+  description: "Server reinstall, rename, startup command override, and Cargo Docker image selection via Skyport",
   author: {
     name: "Matt James",
     email: "me@ether.pizza",
@@ -110,6 +110,48 @@ module.exports.load = async function (app, db) {
       } catch (error) {
         const extracted = extractSkyportError(error);
         console.error("Error updating Docker image:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
+      }
+    },
+  );
+
+  // PATCH /api/server/:id/startup-command - Update or reset custom server startup command via Skyport Application API
+  router.patch(
+    "/server/:id/startup-command",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    isServerOwner,
+    validate(schemas.startupCommandUpdate),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const rawCommand = req.body.startup_command;
+        const startupCommandOverride =
+          typeof rawCommand === "string" && rawCommand.length > 0 ? rawCommand : null;
+
+        const updated = await skyport.application.servers.updateStartup(serverId, {
+          startup_command_override: startupCommandOverride,
+        });
+
+        await recordServerActivity(db, req, serverId, "settings.startup_command", {
+          startup_command_override: startupCommandOverride,
+        });
+
+        const attrs = updated.attributes;
+        res.json({
+          object: "server_startup",
+          attributes: {
+            id: attrs.id,
+            startup_command_override: attrs.startup_command_override ?? null,
+            startup_command:
+              attrs.startup_command_override || attrs.cargo?.startup_command || "",
+          },
+          meta: updated.meta ?? {},
+        });
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error updating startup command:", extracted.message);
         const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
         res.status(status).json({ error: extracted.message || "Internal server error" });
       }
