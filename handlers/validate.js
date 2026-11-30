@@ -1040,6 +1040,22 @@ const schemas = {
     }),
     type: z.literal('public-key'),
     clientExtensionResults: z.object({}).optional()
+  }),
+
+  desktopAuthStartQuery: z.object({
+    provider: z.enum(['discord', 'passkey']),
+    port: z.coerce.number().int().min(1024).max(65535),
+    state: z.string().min(16).max(128).regex(/^[A-Za-z0-9_-]+$/),
+    code_challenge: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/)
+  }),
+
+  desktopAuthErrorQuery: z.object({
+    error: z.string().min(1).max(128).optional()
+  }),
+
+  desktopAuthExchange: z.object({
+    code: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/),
+    codeVerifier: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/)
   })
 };
 
