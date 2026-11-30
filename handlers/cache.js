@@ -140,9 +140,13 @@ class CacheManager {
   async delPattern(pattern) {
     try {
       if (this.isConnected && !this.fallbackMode) {
-        const keys = await this.redis.keys(pattern);
-        if (keys.length > 0) {
-          await this.redis.del(...keys);
+        // SCAN iterates incrementally; KEYS walks the whole keyspace in one
+        // blocking call and stalls every other Redis client while it runs.
+        const stream = this.redis.scanStream({ match: pattern, count: 500 });
+        for await (const keys of stream) {
+          if (keys.length > 0) {
+            await this.redis.unlink(...keys);
+          }
         }
       }
       
