@@ -272,7 +272,7 @@ export interface SkyportApplicationServerAttributes {
   databases_count?: number;
   allocation?: SkyportAllocationAttributes | null;
   user?: { id: number; name: string; email: string } | null;
-  node?: { id: number; name: string; fqdn: string; online: boolean } | null;
+  node?: { id: number; name: string; fqdn: string; sftp_port?: number; online: boolean } | null;
   cargo?: { id: number; name: string; slug: string; startup_command: string } | null;
   active_transfer?: {
     id: number;

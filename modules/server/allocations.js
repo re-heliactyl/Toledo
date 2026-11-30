@@ -7,6 +7,7 @@
 const express = require("express");
 const { validate, schemas } = require("../../handlers/validate");
 const { isAuthenticated, requireServerPermission, isServerOwner } = require("./core.js");
+const cache = require("../../handlers/cache");
 const { recordServerActivity } = require("../../handlers/activityLog");
 const {
   skyport,
@@ -19,7 +20,7 @@ const {
 /* --------------------------------------------- */
 const HeliactylModule = {
   name: "Server -> Allocations",
-  version: "1.1.0",
+  version: "1.1.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Server network allocation management via Skyport",
@@ -182,6 +183,7 @@ module.exports.load = async function (app, db) {
         }
 
         await skyport.client.allocations.setPrimary(serverId, allocationId);
+        await cache.invalidateAllUserServers();
 
         await recordServerActivity(db, req, serverId, "settings.allocation.primary", {
           allocationId,

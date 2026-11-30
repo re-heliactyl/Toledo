@@ -3,10 +3,9 @@
 const {
   skyport,
   adaptUser,
-  adaptApplicationServer,
+  adaptApplicationServersWithContext,
   extractSkyportError,
 } = require("./skyportRuntime");
-const { getSuspendedServerIdSet } = require("./suspensions");
 
 /**
  * Fetches a Toledo user's Skyport Panel account together with all owned servers
@@ -29,14 +28,7 @@ module.exports = async (userid, db) => {
       skyport.application.servers.listByUser(skyportId, "node,cargo,allocation"),
     ]);
 
-    const serverIds = rawServers.map((s) => String(s.attributes.id));
-    const suspendedSet = await getSuspendedServerIdSet(db, serverIds);
-
-    const adaptedServers = rawServers.map((srv) =>
-      adaptApplicationServer(srv, {
-        suspended: suspendedSet.has(String(srv.attributes.id)),
-      }),
-    );
+    const adaptedServers = await adaptApplicationServersWithContext(db, rawServers);
 
     return adaptUser(skyportUser, adaptedServers);
   } catch (error) {

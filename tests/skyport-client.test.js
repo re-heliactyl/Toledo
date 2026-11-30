@@ -417,6 +417,29 @@ async function runTests() {
     assert.strictEqual(adaptedClientNode.attributes.sftp_details.port, 2022);
     assert.strictEqual(adaptedClientNode.attributes.relationships.allocations.data[0].attributes.id, 10);
 
+    // Wildcard bind_ip ("0.0.0.0") without ip_alias must fall back to node FQDN in allocation mode
+    const adaptedWildcardAlloc = adaptClientServer(
+      {
+        object: "server",
+        attributes: {
+          id: 43, name: "Wildcard", status: "running", is_owner: true,
+          limits: { memory_mib: 1024, cpu_limit: 100, disk_mib: 5120 },
+          feature_limits: { backup_limit: 1, allocation_limit: 1, database_limit: 0 },
+          allowed_power_actions: { start: true, stop: false, restart: false, kill: false, reinstall: false },
+          docker_image: "ghcr.io/skyport/java:21", last_error: null, created_at: null, updated_at: null,
+          node: { id: 3, name: "EU-1", fqdn: "eu1.example.com", sftp_port: 3128, online: true },
+          allocation: { id: 20, node_id: 3, server_id: 43, bind_ip: "0.0.0.0", port: 25570, ip_alias: null, is_assigned: true, is_primary: true, created_at: null, updated_at: null },
+          allocations: [
+            { id: 21, node_id: 3, server_id: 43, bind_ip: "198.51.100.5", port: 25571, ip_alias: null, is_assigned: true, is_primary: false, created_at: null, updated_at: null },
+          ],
+        },
+      },
+      { sftpMode: "allocation", isOwner: true, suspended: false },
+    );
+    assert.strictEqual(adaptedWildcardAlloc.attributes.sftp_details.ip, "eu1.example.com");
+    assert.strictEqual(adaptedWildcardAlloc.attributes.sftp_details.port, 3128);
+    assert.strictEqual(adaptedWildcardAlloc.attributes.relationships.allocations.data[0].attributes.id, 20);
+
     const adaptedFile = adaptFileEntry({
       kind: "file", name: "server.properties", path: "server.properties", permissions: "644", size_bytes: 512, last_modified_at: 1700000000,
     });
@@ -455,10 +478,46 @@ async function runTests() {
         id: 42, name: "SMP", status: "running", user_id: 7, node_id: 3, cargo_id: 9, allocation_id: 10,
         memory_mib: 2048, cpu_limit: 100, disk_mib: 10240, backup_limit: 2, allocation_limit: 2, database_limit: 1,
         docker_image: "img", docker_image_override: null, startup_command_override: null, variables: {}, last_error: null, created_at: null, updated_at: null,
+        node: { id: 3, name: "EU-1", fqdn: "eu1.example.com", sftp_port: 3128, online: true },
+        allocation: { id: 10, node_id: 3, server_id: 42, bind_ip: "198.51.100.20", port: 25565, ip_alias: "play.example.com", is_assigned: true, is_primary: true, created_at: null, updated_at: null },
       },
-    }, { suspended: true });
+    }, { suspended: true, sftpMode: "allocation" });
     assert.strictEqual(adaptedAppSrv.attributes.suspended, true);
     assert.strictEqual(adaptedAppSrv.attributes.limits.memory, 2048);
+    assert.strictEqual(adaptedAppSrv.attributes.sftp_details.ip, "play.example.com");
+    assert.strictEqual(adaptedAppSrv.attributes.sftp_details.port, 3128);
+    assert.strictEqual(adaptedAppSrv.attributes.sftp_details.mode, "allocation");
+
+    // Wildcard bind IP fallback & node/allocation SFTP mode switching via adaptApplicationServer
+    const sampleAppServer = {
+      object: "server",
+      attributes: {
+        id: 43, name: "SMP-2", status: "running", user_id: 7, node_id: 3, cargo_id: 9, allocation_id: 11,
+        memory_mib: 2048, cpu_limit: 100, disk_mib: 10240, backup_limit: 2, allocation_limit: 2, database_limit: 1,
+        docker_image: "img", docker_image_override: null, startup_command_override: null, variables: {}, last_error: null, created_at: null, updated_at: null,
+        node: { id: 3, name: "EU-1", fqdn: "node1.skyport.test", sftp_port: 3128, online: true },
+        allocation: { id: 11, node_id: 3, server_id: 43, bind_ip: "0.0.0.0", port: 25565, ip_alias: null, is_assigned: true, is_primary: true, created_at: null, updated_at: null },
+      },
+    };
+    assert.strictEqual(
+      adaptApplicationServer(sampleAppServer, { sftpMode: "allocation" }).attributes.sftp_details.ip,
+      "node1.skyport.test",
+    );
+    const withRealAlloc = {
+      ...sampleAppServer,
+      attributes: {
+        ...sampleAppServer.attributes,
+        allocation: { ...sampleAppServer.attributes.allocation, bind_ip: "203.0.113.10" },
+      },
+    };
+    assert.strictEqual(
+      adaptApplicationServer(withRealAlloc, { sftpMode: "allocation" }).attributes.sftp_details.ip,
+      "203.0.113.10",
+    );
+    assert.strictEqual(
+      adaptApplicationServer(withRealAlloc, { sftpMode: "node" }).attributes.sftp_details.ip,
+      "node1.skyport.test",
+    );
 
     const adaptedNd = adaptNode({
       object: "node",

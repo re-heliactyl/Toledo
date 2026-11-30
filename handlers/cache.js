@@ -163,6 +163,14 @@ class CacheManager {
   }
 
   /**
+   * Invalidate all cached per-user server lists (e.g., after global SFTP mode or allocation changes).
+   * @returns {Promise<void>}
+   */
+  async invalidateAllUserServers() {
+    await this.delPattern("ptero:user:*:servers");
+  }
+
+  /**
    * Get or set cache value
    * @param {string} key - Cache key
    * @param {Function} factory - Function to generate value if not cached

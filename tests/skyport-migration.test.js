@@ -207,7 +207,14 @@ async function runTests() {
       const uid = url.searchParams.get("user_id");
       const list = Array.from(state.servers.values())
         .filter((s) => !uid || String(s.user_id) === String(uid))
-        .map((s) => ({ object: "server", attributes: { ...s, allocation: state.allocations[0] } }));
+        .map((s) => ({
+          object: "server",
+          attributes: {
+            ...s,
+            node: { id: 1, name: "EU-Node-1", fqdn: "eu1.skyport.test", sftp_port: 2022, online: true },
+            allocation: state.allocations[0],
+          },
+        }));
       return json(200, { object: "list", data: list, meta: { pagination: { mode: "cursor", count: list.length, per_page: 100, next_cursor: null, previous_cursor: null, has_more_pages: false, links: { next: null, previous: null } } } });
     }
     if (p === "/api/v1/application/servers/42" && req.method === "GET") {
@@ -417,6 +424,7 @@ async function runTests() {
   const eggConfigs = new Map();
   const locationConfigs = new Map();
   const nodeConfigs = new Map();
+  const heliactylStore = new Map();
 
   const mockDb = {
     user: {
@@ -430,8 +438,13 @@ async function runTests() {
       findMany: async () => [],
     },
     heliactyl: {
-      findUnique: async () => null,
-      upsert: async () => ({}),
+      findUnique: async ({ where }) => heliactylStore.get(where.key) || null,
+      upsert: async ({ where, create, update }) => {
+        const existing = heliactylStore.get(where.key);
+        const row = existing ? { ...existing, ...update } : { key: where.key, ...create };
+        heliactylStore.set(where.key, row);
+        return row;
+      },
     },
     activityLog: {
       create: async () => ({}),
@@ -509,6 +522,7 @@ async function runTests() {
   await serverCore.load(app, mockDb);
   for (const modPath of [
     "../modules/api.js",
+    "../modules/admin.js",
     "../modules/eggs.js",
     "../modules/locations-nodes.js",
     "../modules/server/servers.js",
@@ -552,13 +566,43 @@ async function runTests() {
     assert.strictEqual(settingsRes.data.skyport, settingsRes.data.pterodactyl);
     console.log("PASS 1: Skyport health & settings aliases verified");
 
-    // Server details & SFTP details
+    // Server details & SFTP details + SFTP IP mode toggling
+    const sftpGetRes = await client.get("/api/settings/sftp");
+    assert.strictEqual(sftpGetRes.status, 200);
+    assert.strictEqual(sftpGetRes.data.mode, "node");
+
     const srvRes = await client.get("/api/v5/server/42");
     assert.strictEqual(srvRes.status, 200);
     assert.strictEqual(srvRes.data.attributes.identifier, "42");
     assert.strictEqual(srvRes.data.attributes.sftp_details.ip, "eu1.skyport.test");
+    assert.strictEqual(srvRes.data.attributes.sftp_details.mode, "node");
     assert.strictEqual(srvRes.data.attributes.sftp_details.port, 2022);
-    console.log("PASS 2: GET /api/v5/server/42 returns adapted Skyport Client server + SFTP");
+
+    const listSrvResNode = await client.get("/api/v5/servers");
+    assert.strictEqual(listSrvResNode.status, 200);
+    assert.strictEqual(listSrvResNode.data[0].attributes.sftp_details.ip, "eu1.skyport.test");
+
+    const sftpPatchAlloc = await client.patch("/api/settings/sftp", { mode: "allocation" });
+    assert.strictEqual(sftpPatchAlloc.status, 200);
+    assert.strictEqual(sftpPatchAlloc.data.mode, "allocation");
+
+    const srvResAlloc = await client.get("/api/v5/server/42");
+    assert.strictEqual(srvResAlloc.status, 200);
+    assert.strictEqual(srvResAlloc.data.attributes.sftp_details.ip, "play.skyport.test");
+    assert.strictEqual(srvResAlloc.data.attributes.sftp_details.mode, "allocation");
+
+    const listSrvResAlloc = await client.get("/api/v5/servers");
+    assert.strictEqual(listSrvResAlloc.status, 200);
+    assert.strictEqual(listSrvResAlloc.data[0].attributes.sftp_details.ip, "play.skyport.test");
+
+    const sftpPatchNode = await client.patch("/api/settings/sftp", { mode: "node" });
+    assert.strictEqual(sftpPatchNode.status, 200);
+    assert.strictEqual(sftpPatchNode.data.mode, "node");
+
+    const srvResNodeAgain = await client.get("/api/v5/server/42");
+    assert.strictEqual(srvResNodeAgain.status, 200);
+    assert.strictEqual(srvResNodeAgain.data.attributes.sftp_details.ip, "eu1.skyport.test");
+    console.log("PASS 2: GET /api/v5/server/42 & /api/v5/servers honor SFTP IP mode toggles");
 
     // Power & live skyportd WebSocket command dispatch
     const powerRes = await client.post("/api/server/42/power", { signal: "restart" });

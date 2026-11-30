@@ -2,7 +2,7 @@ const { validate, schemas } = require("../handlers/validate");
 const { removeServerSubdomains } = require("./server/subdomains.js");
 const { removeServerRenewal } = require("./server/renewals.js");
 const { invalidateOwnershipCache } = require("./server/core.js");
-const { clearServerSuspension, getSuspendedServerIdSet } = require("../handlers/suspensions");
+const { clearServerSuspension } = require("../handlers/suspensions");
 const loadConfig = require("../handlers/config");
 const settings = loadConfig("./config.toml");
 const getPteroUser = require("../handlers/getPteroUser");
@@ -15,7 +15,8 @@ const log = require("../handlers/log.js");
 const { suspend: suspendIfNeeded } = require("./admin.js");
 const {
   skyport,
-  adaptApplicationServer,
+  adaptApplicationServersWithContext,
+  adaptApplicationServerWithContext,
   adaptAllocation,
   adaptNode,
   extractSkyportError,
@@ -165,7 +166,7 @@ function getPublicSettings() {
 
 const HeliactylModule = {
   "name": "API v5",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "api_level": 4,
   "target_platform": "11.0.0",
   "description": "Core API v5 module integrated with Skyport Panel v1",
@@ -862,13 +863,7 @@ module.exports.load = async function (app, db) {
         user.skyportId,
         "node,cargo,allocation",
       );
-      const suspendedSet = await getSuspendedServerIdSet(
-        db,
-        rawServers.map((s) => String(s.attributes.id)),
-      );
-      const servers = rawServers.map((s) =>
-        adaptApplicationServer(s, { suspended: suspendedSet.has(String(s.attributes.id)) }),
-      );
+      const servers = await adaptApplicationServersWithContext(db, rawServers);
 
       res.json({ username: user.username, servers });
     } catch (error) {
@@ -886,10 +881,7 @@ module.exports.load = async function (app, db) {
       const rawServer = await resolveSkyportServer(serverId);
       if (!rawServer) return res.status(404).json({ error: "Server not found" });
 
-      const suspendedSet = await getSuspendedServerIdSet(db, [String(rawServer.attributes.id)]);
-      const adapted = adaptApplicationServer(rawServer, {
-        suspended: suspendedSet.has(String(rawServer.attributes.id)),
-      });
+      const adapted = await adaptApplicationServerWithContext(db, rawServer);
       const statusText = adapted.attributes.status || "offline";
       const liveStats = {
         current_state: statusText,

@@ -16,13 +16,13 @@ const { getSftpIpMode, setSftpIpMode } = require("../handlers/sftp");
 const { removeServerSubdomains } = require("./server/subdomains.js");
 const { getClientIp, normalizeIp } = require("../handlers/antiVpnAllowlist");
 const {
-  getSuspendedServerIdSet,
   markServerSuspended,
   clearServerSuspension,
 } = require("../handlers/suspensions");
 const {
   skyport,
-  adaptApplicationServer,
+  adaptApplicationServersWithContext,
+  adaptApplicationServerWithContext,
   adaptUser,
   adaptNode,
   extractSkyportError,
@@ -30,7 +30,7 @@ const {
 
 const HeliactylModule = {
   name: "Admin",
-  version: "1.2.0",
+  version: "1.2.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Administrative API module integrated with Skyport Panel v1",
@@ -324,6 +324,7 @@ module.exports.load = async function (app, db) {
 
     try {
       const mode = await setSftpIpMode(db, req.body.mode);
+      await cache.invalidateAllUserServers();
 
       log(
         "sftp config updated",
@@ -796,15 +797,7 @@ module.exports.load = async function (app, db) {
       const rawServers = await skyport.application.servers.listAll({
         include: "user,node,cargo,allocation",
       });
-      const suspendedSet = await getSuspendedServerIdSet(
-        db,
-        rawServers.map((s) => String(s.attributes.id)),
-      );
-      const adaptedServers = rawServers.map((srv) =>
-        adaptApplicationServer(srv, {
-          suspended: suspendedSet.has(String(srv.attributes.id)),
-        }),
-      );
+      const adaptedServers = await adaptApplicationServersWithContext(db, rawServers);
 
       res.json({
         object: "list",
@@ -832,12 +825,7 @@ module.exports.load = async function (app, db) {
 
     try {
       const rawServer = await skyport.application.servers.get(req.params.id);
-      const suspendedSet = await getSuspendedServerIdSet(db, [String(rawServer.attributes.id)]);
-      res.json(
-        adaptApplicationServer(rawServer, {
-          suspended: suspendedSet.has(String(rawServer.attributes.id)),
-        }),
-      );
+      res.json(await adaptApplicationServerWithContext(db, rawServer));
     } catch (error) {
       if (extractSkyportError(error).status === 404) {
         return res.status(404).json({ error: "Server not found" });
@@ -1072,13 +1060,7 @@ module.exports.load = async function (app, db) {
         skyport.application.users.get(req.params.id),
         skyport.application.servers.listByUser(req.params.id, "node,cargo,allocation"),
       ]);
-      const suspendedSet = await getSuspendedServerIdSet(
-        db,
-        rawServers.map((s) => String(s.attributes.id)),
-      );
-      const adaptedServers = rawServers.map((s) =>
-        adaptApplicationServer(s, { suspended: suspendedSet.has(String(s.attributes.id)) }),
-      );
+      const adaptedServers = await adaptApplicationServersWithContext(db, rawServers);
       res.json(adaptUser(rawUser, adaptedServers));
     } catch (error) {
       if (extractSkyportError(error).status === 404) {

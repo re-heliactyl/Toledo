@@ -115,13 +115,19 @@ export interface AdaptedApplicationServerAttributes {
     environment: Record<string, string>;
   };
   owner: { id: number; name: string; email: string } | null;
+  sftp_details: {
+    ip: string;
+    host: string;
+    port: number;
+    mode: string;
+  };
   created_at: string | null;
   updated_at: string | null;
   relationships: {
     user?: { object: "user"; attributes: AdaptedUserAttributes };
     node?: {
       object: "node";
-      attributes: { id: number; name: string; fqdn: string; online: boolean };
+      attributes: { id: number; name: string; fqdn: string; sftp_port?: number; online: boolean };
     };
     cargo?: {
       object: "cargo";
@@ -315,6 +321,86 @@ const MIME_BY_EXT: Record<string, string> = {
   pdf: "application/pdf",
 };
 
+const WILDCARD_BIND_IPS = new Set(["0.0.0.0", "::", "::0", "[::]", "*"]);
+
+/**
+ * Picks the first non-empty host/IP candidate that is not a wildcard bind address.
+ */
+function pickConnectableHost(...candidates: Array<string | null | undefined>): string {
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") {
+      continue;
+    }
+    const trimmed = candidate.trim();
+    if (!trimmed || WILDCARD_BIND_IPS.has(trimmed)) {
+      continue;
+    }
+    return trimmed;
+  }
+  return "";
+}
+
+function resolveSftpDetails(options: {
+  sftpMode?: string;
+  nodeHost?: string | null;
+  sftpPort?: number | null;
+  primaryAllocation?: {
+    ip_alias?: string | null;
+    alias?: string | null;
+    bind_ip?: string | null;
+    ip?: string | null;
+  } | null;
+}): { ip: string; host: string; port: number; mode: string } {
+  const mode = options.sftpMode === "allocation" ? "allocation" : "node";
+  const nodeHost = pickConnectableHost(options.nodeHost);
+  const allocationHost = pickConnectableHost(
+    options.primaryAllocation?.ip_alias,
+    options.primaryAllocation?.alias,
+    options.primaryAllocation?.bind_ip,
+    options.primaryAllocation?.ip,
+  );
+  const resolvedHost = mode === "allocation" ? allocationHost || nodeHost : nodeHost;
+  const port =
+    typeof options.sftpPort === "number" && Number.isFinite(options.sftpPort) && options.sftpPort > 0
+      ? options.sftpPort
+      : 2022;
+
+  return {
+    ip: resolvedHost,
+    host: resolvedHost,
+    port,
+    mode,
+  };
+}
+
+function mergeClientAllocations(
+  primary: SkyportAllocationAttributes | null | undefined,
+  list: SkyportAllocationAttributes[] | null | undefined,
+): SkyportAllocationAttributes[] {
+  const byId = new Map<number, SkyportAllocationAttributes>();
+  const hasExplicitPrimary = Array.isArray(list) && list.some((alloc) => Boolean(alloc.is_primary));
+
+  if (Array.isArray(list)) {
+    for (const alloc of list) {
+      byId.set(alloc.id, alloc);
+    }
+  }
+
+  if (primary) {
+    const existing = byId.get(primary.id);
+    const shouldMarkPrimary = Boolean(primary.is_primary) || !hasExplicitPrimary;
+    byId.set(primary.id, {
+      ...(existing || primary),
+      ...primary,
+      is_primary: Boolean(existing?.is_primary) || shouldMarkPrimary,
+    });
+  }
+
+  return Array.from(byId.values()).sort(
+    (a, b) => Number(Boolean(b.is_primary)) - Number(Boolean(a.is_primary)),
+  );
+}
+
 export function inferMimeType(filename: string, kind: "file" | "directory"): string {
   if (kind === "directory") {
     return "inode/directory";
@@ -402,13 +488,14 @@ export function adaptUser(
 
 export function adaptApplicationServer(
   envelope: SkyportResourceEnvelope<SkyportApplicationServerAttributes>,
-  options?: { suspended?: boolean },
+  options?: { suspended?: boolean; sftpMode?: string },
 ): AdaptedApplicationServer {
   const attrs = envelope.attributes;
   const suspended = Boolean(options?.suspended);
   const status = attrs.status || "offline";
-  const allocationList = attrs.allocation
-    ? [{ object: "allocation" as const, attributes: adaptAllocation(attrs.allocation, true) }]
+  const primaryAdaptedAllocation = attrs.allocation ? adaptAllocation(attrs.allocation, true) : null;
+  const allocationList = primaryAdaptedAllocation
+    ? [{ object: "allocation" as const, attributes: primaryAdaptedAllocation }]
     : [];
 
   const relationships: AdaptedApplicationServerAttributes["relationships"] = {};
@@ -425,6 +512,7 @@ export function adaptApplicationServer(
         id: attrs.node.id,
         name: attrs.node.name,
         fqdn: attrs.node.fqdn,
+        ...(attrs.node.sftp_port !== undefined ? { sftp_port: attrs.node.sftp_port } : {}),
         online: Boolean(attrs.node.online),
       },
     };
@@ -441,6 +529,13 @@ export function adaptApplicationServer(
       data: allocationList,
     };
   }
+
+  const sftpDetails = resolveSftpDetails({
+    sftpMode: options?.sftpMode,
+    nodeHost: attrs.node?.fqdn,
+    sftpPort: attrs.node?.sftp_port,
+    primaryAllocation: primaryAdaptedAllocation,
+  });
 
   return {
     object: "server",
@@ -498,6 +593,7 @@ export function adaptApplicationServer(
         environment: attrs.variables ?? {},
       },
       owner: attrs.user ?? null,
+      sftp_details: sftpDetails,
       created_at: attrs.created_at,
       updated_at: attrs.updated_at,
       relationships,
@@ -516,19 +612,10 @@ export function adaptClientServer(
 ): AdaptedClientServer {
   const attrs = envelope.attributes;
   const settings = options?.settings ?? null;
-  const sftpMode = options?.sftpMode === "allocation" ? "allocation" : "node";
   const isOwner = options?.isOwner !== undefined ? options.isOwner : Boolean(attrs.is_owner);
   const suspended = Boolean(options?.suspended);
 
-  const rawAllocations: SkyportAllocationAttributes[] = [];
-  if (Array.isArray(attrs.allocations) && attrs.allocations.length > 0) {
-    rawAllocations.push(...attrs.allocations);
-  } else if (attrs.allocation) {
-    rawAllocations.push(attrs.allocation);
-  }
-
-  // Sort primary allocation first so data[0] is always the primary allocation
-  rawAllocations.sort((a, b) => Number(Boolean(b.is_primary)) - Number(Boolean(a.is_primary)));
+  const rawAllocations = mergeClientAllocations(attrs.allocation, attrs.allocations);
 
   const adaptedAllocations = rawAllocations.map((alloc) => ({
     object: "allocation" as const,
@@ -536,12 +623,12 @@ export function adaptClientServer(
   }));
 
   const primaryAlloc = adaptedAllocations[0]?.attributes ?? null;
-  const nodeHost = settings?.sftp?.host || attrs.node?.fqdn || "";
-  const sftpPort = settings?.sftp?.port || attrs.node?.sftp_port || 2022;
-  const resolvedHost =
-    sftpMode === "allocation"
-      ? primaryAlloc?.ip_alias || primaryAlloc?.ip || nodeHost
-      : nodeHost;
+  const sftpDetails = resolveSftpDetails({
+    sftpMode: options?.sftpMode,
+    nodeHost: settings?.sftp?.host || attrs.node?.fqdn,
+    sftpPort: settings?.sftp?.port || attrs.node?.sftp_port,
+    primaryAllocation: primaryAlloc,
+  });
 
   const dockerImage =
     settings?.effective_docker_image ||
@@ -595,12 +682,7 @@ export function adaptClientServer(
       startup_command_override: settings?.startup_command_override ?? null,
       last_error: attrs.last_error,
       permissions: attrs.permissions ?? [],
-      sftp_details: {
-        ip: resolvedHost,
-        host: resolvedHost,
-        port: sftpPort,
-        mode: sftpMode,
-      },
+      sftp_details: sftpDetails,
       relationships: {
         allocations: {
           object: "list",
