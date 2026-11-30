@@ -28,6 +28,7 @@ model User {
   discordAccessToken  String?  @db.LongText
   discordRefreshToken String?  @db.LongText
   passkeysEnabled     Boolean  @default(false)
+  uiTheme             String?  @db.VarChar(32) // UI theme id (handlers/themes.js); null = operator default
   isBanned            Boolean  @default(false)
   banReason           String?  @db.LongText
   bannedAt            DateTime?

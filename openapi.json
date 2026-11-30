@@ -227,6 +227,10 @@
           "serverId": {
             "type": "string",
             "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+          },
+          "idOrIdentifier": {
+            "type": "string",
+            "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
           }
         }
       },
@@ -606,19 +610,19 @@
           "goldOnly": {
             "type": "boolean"
           },
-          "memory": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "minimum": 0
-          },
-          "disk": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "minimum": 0
+          "maxServers": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              }
+            ]
           }
         }
       },
@@ -2292,6 +2296,42 @@
           }
         }
       },
+      "userThemeUpdate": {
+        "type": "object",
+        "properties": {
+          "theme": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "toledo",
+              "skyport",
+              null
+            ]
+          }
+        },
+        "required": [
+          "theme"
+        ],
+        "additionalProperties": false
+      },
+      "adminThemeSettingsUpdate": {
+        "type": "object",
+        "properties": {
+          "defaultTheme": {
+            "type": "string",
+            "enum": [
+              "toledo",
+              "skyport"
+            ]
+          },
+          "allowUserThemes": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "emptyPayload": {
         "type": "object",
         "properties": {},
@@ -3812,6 +3852,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -3877,6 +3926,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -3967,6 +4025,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "requestBody": {
@@ -4051,6 +4118,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -4137,6 +4213,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "requestBody": {
@@ -4222,6 +4307,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -4287,6 +4381,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -4445,6 +4548,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -4510,6 +4622,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -4577,6 +4698,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -4643,6 +4773,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -4706,6 +4845,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -4795,6 +4943,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "requestBody": {
@@ -4881,6 +5038,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -4944,6 +5110,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -5036,6 +5211,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "requestBody": {
@@ -5121,6 +5305,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -5186,6 +5379,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -5253,6 +5455,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -5318,6 +5529,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           },
           {
@@ -5396,6 +5616,15 @@
           },
           {
             "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
+          },
+          {
+            "schema": {
               "type": "string"
             },
             "required": false,
@@ -5466,6 +5695,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           },
           {
@@ -5548,6 +5786,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -5636,6 +5883,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -5729,6 +5985,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "requestBody": {
@@ -5818,6 +6083,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -5913,6 +6187,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "requestBody": {
@@ -5999,6 +6282,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -6091,6 +6383,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -6196,6 +6497,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "requestBody": {
@@ -6287,6 +6597,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -6380,6 +6699,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -6476,6 +6804,15 @@
           },
           {
             "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
+          },
+          {
+            "schema": {
               "type": "string"
             },
             "required": false,
@@ -6554,6 +6891,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           },
           {
@@ -6637,6 +6983,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -6700,6 +7055,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -6767,6 +7131,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -6830,6 +7203,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -6897,6 +7279,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -6963,6 +7354,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -7028,6 +7428,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -7111,6 +7520,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -7174,6 +7592,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -7420,6 +7847,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -7483,6 +7919,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -7640,6 +8085,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -7703,6 +8157,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -7798,6 +8261,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -7997,6 +8469,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -8060,6 +8541,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -8901,6 +9391,15 @@
             "required": false,
             "name": "serverId",
             "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
           }
         ],
         "responses": {
@@ -8966,6 +9465,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -9058,6 +9566,15 @@
             },
             "required": false,
             "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -11020,6 +11537,231 @@
         "tags": [
           "API v5"
         ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/v5/theme": {
+      "get": {
+        "summary": "Resolve installed themes, operator default and the effective theme for the current visitor",
+        "tags": [
+          "Themes"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/v5/account/theme": {
+      "put": {
+        "summary": "Set the personal dashboard theme (requires an active God Pack; null follows the default)",
+        "tags": [
+          "Themes"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "theme": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "enum": [
+                      "toledo",
+                      "skyport",
+                      null
+                    ]
+                  }
+                },
+                "required": [
+                  "theme"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/admin/themes": {
+      "get": {
+        "summary": "Get installed themes and global theme settings",
+        "tags": [
+          "Themes"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update the default theme and God Pack theme selection toggle",
+        "tags": [
+          "Themes"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "defaultTheme": {
+                    "type": "string",
+                    "enum": [
+                      "toledo",
+                      "skyport"
+                    ]
+                  },
+                  "allowUserThemes": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful operation",

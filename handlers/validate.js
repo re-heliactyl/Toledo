@@ -11,6 +11,7 @@ const { z } = require('zod');
 const { extendZodWithOpenApi } = require('@asteasolutions/zod-to-openapi');
 extendZodWithOpenApi(z);
 const net = require('net');
+const { THEME_IDS } = require('./themes');
 
 /**
  * Create validation middleware from Zod schema
@@ -939,6 +940,19 @@ const schemas = {
      maxBackups: z.coerce.number().int().min(1, 'Max backups must be at least 1').optional(),
      webhookSecret: z.string().optional()
   }),
+
+  // UI themes: ids are restricted to the code-defined registry (handlers/themes.js)
+  userThemeUpdate: z.object({
+    theme: z.enum(THEME_IDS).nullable()
+  }).strict(),
+
+  adminThemeSettingsUpdate: z.object({
+    defaultTheme: z.enum(THEME_IDS).optional(),
+    allowUserThemes: z.boolean().optional()
+  }).strict().refine(
+    (value) => value.defaultTheme !== undefined || value.allowUserThemes !== undefined,
+    { message: 'At least one theme setting must be provided' }
+  ),
 
   // Empty payload schema for trigger routes
    emptyPayload: z.object({}).passthrough().optional(),

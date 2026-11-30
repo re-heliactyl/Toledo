@@ -198,6 +198,12 @@
    { method: 'post', path: '/api/v5/server/allocation/add', tag: 'API v5', summary: 'Allocate additional IP/port to server', body: schemas.apiV5ServerInfo, security: 'apiKeyAuth' },
    { method: 'post', path: '/api/v5/server/delete', tag: 'API v5', summary: 'Delete server through API', body: schemas.apiV5ServerInfo, security: 'apiKeyAuth' },
    { method: 'get', path: '/api/v5/state', tag: 'API v5', summary: 'Get Toledo platform state and health' },
+
+   // --- Themes ---
+   { method: 'get', path: '/api/v5/theme', tag: 'Themes', summary: 'Resolve installed themes, operator default and the effective theme for the current visitor' },
+   { method: 'put', path: '/api/v5/account/theme', tag: 'Themes', summary: 'Set the personal dashboard theme (requires an active God Pack; null follows the default)', body: schemas.userThemeUpdate, security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/themes', tag: 'Themes', summary: 'Get installed themes and global theme settings', security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/themes', tag: 'Themes', summary: 'Update the default theme and God Pack theme selection toggle', body: schemas.adminThemeSettingsUpdate, security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/app/latest', tag: 'API v5', summary: 'Get latest desktop app release info' }
  ];
  
