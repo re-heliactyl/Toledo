@@ -337,8 +337,7 @@ const schemas = {
   nodeConfigUpdate: z.object({
     enabled: z.boolean().optional(),
     goldOnly: z.boolean().optional(),
-    memory: z.coerce.number().int().min(0).optional(),
-    disk: z.coerce.number().int().min(0).optional()
+    maxServers: z.union([z.null(), z.coerce.number().int().min(0)]).optional()
   }),
 
   // Boost management

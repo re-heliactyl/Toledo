@@ -312,8 +312,8 @@ module.exports.load = async function (app, db) {
           sftpPort: node.sftpPort,
           online: Boolean(node.online),
           connectionStatus: node.connectionStatus || "offline",
-          memory: node.memory,
-          disk: node.disk,
+          serverCount: Number(node.serverCount || 0),
+          maxServers: node.maxServers ?? null,
           allocated_resources: node.allocated_resources,
           goldOnly: Boolean(node.goldOnly),
         }));
@@ -561,6 +561,7 @@ module.exports.load = async function (app, db) {
       }
 
       let skyportNodeId = Number(nodeId);
+      let selectedNodeIdForCount = String(nodeId);
       let availableAllocationId = null;
 
       if (getLocationsFromDB && getNodesFromDB) {
@@ -610,6 +611,32 @@ module.exports.load = async function (app, db) {
         }
 
         skyportNodeId = Number(selectedNode.skyportNodeId || selectedNode.id);
+        selectedNodeIdForCount = String(selectedNode.id);
+
+        if (selectedNode.maxServers && selectedNode.maxServers > 0) {
+          let currentServers = Number(selectedNode.serverCount || 0);
+          try {
+            const nodeDetails = await skyport.application.nodes.get(skyportNodeId);
+            if (nodeDetails?.attributes?.servers_count !== undefined) {
+              currentServers = Number(nodeDetails.attributes.servers_count) || 0;
+              await db.nodeConfig
+                .update({
+                  where: { id: selectedNode.id },
+                  data: { serverCount: currentServers },
+                })
+                .catch(() => {});
+            }
+          } catch {
+            // Fall back to cached serverCount if live node lookup fails
+          }
+
+          if (currentServers >= selectedNode.maxServers) {
+            return res.status(400).json({
+              error: `This node has reached its maximum server limit (${currentServers}/${selectedNode.maxServers})`,
+            });
+          }
+        }
+
         const availableAllocation = await getAvailableNodeAllocation(skyportNodeId);
 
         if (!availableAllocation) {
@@ -699,6 +726,15 @@ module.exports.load = async function (app, db) {
 
       const createdEnvelope = await skyport.application.servers.create(createPayload);
       const adaptedServer = adaptApplicationServer(createdEnvelope);
+
+      try {
+        await db.nodeConfig.updateMany({
+          where: { id: selectedNodeIdForCount },
+          data: { serverCount: { increment: 1 } },
+        });
+      } catch {
+        // Non-fatal cached counter update
+      }
 
       try {
         await initializeServerRenewal(db, adaptedServer.attributes, sessionUser.id);
@@ -949,6 +985,22 @@ module.exports.load = async function (app, db) {
 
         await skyport.application.servers.delete(serverId);
         await clearServerSuspension(db, serverId);
+
+        const deletedNodeId = server.attributes.node_id ?? server.attributes.node;
+        if (deletedNodeId !== undefined && deletedNodeId !== null) {
+          try {
+            const nodeDetails = await skyport.application.nodes.get(Number(deletedNodeId));
+            const nextCount = Number(nodeDetails?.attributes?.servers_count);
+            if (Number.isFinite(nextCount)) {
+              await db.nodeConfig.updateMany({
+                where: { skyportNodeId: Number(deletedNodeId) },
+                data: { serverCount: Math.max(0, nextCount) },
+              });
+            }
+          } catch {
+            // Non-fatal cached counter refresh
+          }
+        }
 
         const idVariants = Array.from(
           new Set([String(server.attributes.identifier), String(serverId)]),

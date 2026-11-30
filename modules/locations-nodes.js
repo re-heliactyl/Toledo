@@ -101,8 +101,8 @@ async function getNodesFromDB(db) {
     useSsl: Boolean(node.useSsl),
     online: Boolean(node.online),
     connectionStatus: node.connectionStatus || "offline",
-    memory: node.memory,
-    disk: node.disk,
+    serverCount: Number(node.serverCount || 0),
+    maxServers: node.maxServers ?? null,
     allocated_resources: safeJsonParse(node.allocatedResources, { memory: 0, disk: 0 }),
     enabled: node.enabled,
     goldOnly: Boolean(node.goldOnly),
@@ -123,10 +123,12 @@ async function syncLocationsAndNodes(db) {
   const existingNodeMap = new Map(existingNodes.map((node) => [node.id, node]));
   const syncedAt = new Date();
 
-  // Aggregate allocated memory/disk per Skyport node from active servers
+  // Aggregate active server counts and allocated memory/disk per Skyport node
+  const serverCountByNodeId = new Map();
   const allocatedByNodeId = new Map();
   for (const server of rawServers) {
     const nodeKey = String(server.attributes.node_id);
+    serverCountByNodeId.set(nodeKey, (serverCountByNodeId.get(nodeKey) || 0) + 1);
     const current = allocatedByNodeId.get(nodeKey) || { memory: 0, disk: 0 };
     current.memory += Number(server.attributes.memory_mib) || 0;
     current.disk += Number(server.attributes.disk_mib) || 0;
@@ -167,6 +169,9 @@ async function syncLocationsAndNodes(db) {
       const nodeId = String(attrs.id);
       const existing = existingNodeMap.get(nodeId);
       const allocated = allocatedByNodeId.get(nodeId) || { memory: 0, disk: 0 };
+      const serverCount = serverCountByNodeId.has(nodeId)
+        ? serverCountByNodeId.get(nodeId)
+        : Number(attrs.servers_count || 0);
 
       return {
         id: nodeId,
@@ -179,9 +184,8 @@ async function syncLocationsAndNodes(db) {
         useSsl: Boolean(attrs.use_ssl),
         online: Boolean(attrs.online),
         connectionStatus: attrs.connection_status || (attrs.online ? "online" : "offline"),
-        // Preserve admin-configured hardware capacities (Skyport nodes do not impose static memory/disk caps)
-        memory: existing?.memory ?? 0,
-        disk: existing?.disk ?? 0,
+        serverCount,
+        maxServers: existing?.maxServers ?? null,
         allocatedResources: JSON.stringify(allocated),
         enabled: existing?.enabled ?? true,
         goldOnly: existing?.goldOnly ?? false,
@@ -221,8 +225,8 @@ async function syncLocationsAndNodes(db) {
           useSsl: node.useSsl,
           online: node.online,
           connectionStatus: node.connectionStatus,
-          memory: node.memory,
-          disk: node.disk,
+          serverCount: node.serverCount,
+          maxServers: node.maxServers,
           allocatedResources: node.allocatedResources,
           enabled: node.enabled,
           goldOnly: node.goldOnly,
@@ -436,8 +440,12 @@ module.exports.load = async function (app, db) {
       const updates = {};
       if (req.body.enabled !== undefined) updates.enabled = req.body.enabled;
       if (req.body.goldOnly !== undefined) updates.goldOnly = req.body.goldOnly;
-      if (req.body.memory !== undefined) updates.memory = req.body.memory;
-      if (req.body.disk !== undefined) updates.disk = req.body.disk;
+      if (req.body.maxServers !== undefined) {
+        updates.maxServers =
+          req.body.maxServers === null || Number(req.body.maxServers) <= 0
+            ? null
+            : Number(req.body.maxServers);
+      }
 
       const node = await db.nodeConfig.update({
         where: { id: nodeId },
@@ -446,15 +454,15 @@ module.exports.load = async function (app, db) {
 
       log(
         "node_updated",
-        `${req.session.userinfo.username} updated node ${node.name} (enabled: ${node.enabled}, goldOnly: ${node.goldOnly})`,
+        `${req.session.userinfo.username} updated node ${node.name} (enabled: ${node.enabled}, goldOnly: ${node.goldOnly}, maxServers: ${node.maxServers ?? "unlimited"})`,
       );
 
       res.json({
         success: true,
         enabled: node.enabled,
         goldOnly: node.goldOnly,
-        memory: node.memory,
-        disk: node.disk,
+        serverCount: Number(node.serverCount || 0),
+        maxServers: node.maxServers ?? null,
       });
     } catch (error) {
       console.error("Error updating node:", error);

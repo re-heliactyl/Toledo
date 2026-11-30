@@ -380,6 +380,8 @@ model NodeConfig {
   memory             Int      @default(0)
   disk               Int      @default(0)
   allocatedResources String   @default("{}") @db.LongText
+  serverCount        Int      @default(0)
+  maxServers         Int?
   enabled            Boolean  @default(true)
   goldOnly           Boolean  @default(false)
   lastSyncedAt       DateTime?
