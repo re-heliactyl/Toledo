@@ -71,6 +71,7 @@ model User {
   packs           UserPack[]
   roles           UserRole[]
   serverRenewals  ServerRenewal[]
+  discountRedemptions DiscountRedemption[]
 }
 
 model AntiVpnAllowlist {
@@ -509,3 +510,50 @@ model ServerSuspension {
   @@index([suspendedAt])
 }
 
+// ──────────────────────────────────────────────
+// Discounts & promotions
+// ──────────────────────────────────────────────
+
+model Discount {
+  id             String    @id @default(cuid())
+  name           String @db.Text
+  description    String? @db.Text
+  code           String?   @unique @db.VarChar(64) // null = applied automatically, no code required
+  type           String    @default("percent") // percent, fixed (EUR)
+  value          Float
+  targets        String @db.Text // JSON-serialised string[]: auto_renew, upgraded_pack, god_pack, coins
+  maxUses        Int? // null = unlimited; one use per user
+  usedCount      Int       @default(0)
+  newUsersOnly   Boolean   @default(false)
+  showPublicly   Boolean   @default(true)
+  isActive       Boolean   @default(true)
+  startsAt       DateTime  @default(now())
+  expiresAt      DateTime?
+  stripeCouponId String? @db.Text
+  stripeCheckout Boolean   @default(false) // also accepted in the Stripe Checkout promo code field
+  stripePromotionCodeId String? @db.Text
+  createdById    String? @db.Text
+  deletedAt      DateTime? // soft delete: keeps redemption history
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  redemptions DiscountRedemption[]
+
+  @@index([isActive, expiresAt])
+}
+
+model DiscountRedemption {
+  id            String   @id @default(cuid())
+  discountId    String
+  userId        String
+  target        String // auto_renew, upgraded_pack, god_pack, coins
+  originalCents Int
+  savedCents    Int
+  createdAt     DateTime @default(now())
+
+  discount Discount @relation(fields: [discountId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([discountId, userId])
+  @@index([userId])
+}

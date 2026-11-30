@@ -126,6 +126,11 @@ class InvoiceGenerator {
       description = transaction.description || 'Purchase';
     }
 
+    if (details.discount && Number(details.discount.saved_eur) > 0) {
+      const label = details.discount.code || details.discount.name || 'Promotion';
+      description += ` (${label}: -${Number(details.discount.saved_eur).toFixed(2)} €)`;
+    }
+
     return { description, quantity, paidAmount, itemType, currency };
   }
 

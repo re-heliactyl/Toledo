@@ -167,11 +167,26 @@
    { method: 'post', path: '/api/plugins/install/{serverId}', tag: 'Plugins', summary: 'Install plugin on server', params: schemas.serverIdParam, body: schemas.pluginInstall, security: 'sessionAuth' },
    { method: 'post', path: '/api/plugins/untrack/{serverId}', tag: 'Plugins', summary: 'Untrack plugin from server', params: schemas.serverIdParam, body: schemas.pluginUntrack, security: 'sessionAuth' },
  
+   // --- Admin Billing & Discounts ---
+   { method: 'get', path: '/api/admin/billing/overview', tag: 'Admin Billing', summary: 'Revenue overview: last payment, active customers, total received, active discounts', security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/billing/invoices', tag: 'Admin Billing', summary: 'List invoices across all customers (paginated, searchable)', query: schemas.adminInvoicesQuery, security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/billing/invoices/{transactionId}/download', tag: 'Admin Billing', summary: 'Download any customer invoice as PDF', params: schemas.transactionIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/billing/subscribers', tag: 'Admin Billing', summary: 'List customers with an active subscription pack', security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/billing/discounts', tag: 'Admin Billing', summary: 'List all discounts and promo codes with usage', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/billing/discounts', tag: 'Admin Billing', summary: 'Create a discount (promo code or automatic promotion)', body: schemas.discountCreate, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/billing/discounts/{id}', tag: 'Admin Billing', summary: 'Update, enable or disable a discount', params: schemas.discountIdParam, body: schemas.discountUpdate, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/admin/billing/discounts/{id}', tag: 'Admin Billing', summary: 'Delete a discount', params: schemas.discountIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/promotions', tag: 'Promotions', summary: 'List public promotions and discounted bundle prices for the current visitor' },
+   { method: 'post', path: '/api/v5/discounts/quote', tag: 'Promotions', summary: 'Validate a promo code and preview discounted prices', body: schemas.discountQuote, security: 'sessionAuth' },
+   { method: 'post', path: '/api/v5/discounts/list', tag: 'API v5', summary: 'List discounts and promo codes with usage', body: schemas.apiV5DiscountList, security: 'apiKeyAuth' },
+   { method: 'post', path: '/api/v5/finance/overview', tag: 'API v5', summary: 'Revenue overview with active discounts', security: 'apiKeyAuth' },
+
    // --- Store & Billing ---
    { method: 'get', path: '/api/store/resources', tag: 'Store', summary: 'Get current user resources and costs', security: 'sessionAuth' },
    { method: 'post', path: '/api/store/buy', tag: 'Store', summary: 'Purchase extra server resources with coins', body: schemas.storeBuy, security: 'sessionAuth' },
    { method: 'post', path: '/api/coins/transfer', tag: 'Store', summary: 'Transfer coins to another user', body: schemas.coinTransfer, security: 'sessionAuth' },
    { method: 'post', path: '/api/bundles/create-checkout', tag: 'Billing', summary: 'Create Stripe checkout session for bundle or VIP pack', body: schemas.bundleCheckout, security: 'sessionAuth' },
+   { method: 'post', path: '/api/v5/billing/purchase-coins', tag: 'Billing', summary: 'Buy a coin package with wallet credit (optional promo code)', body: schemas.purchaseCoins, security: 'sessionAuth' },
    { method: 'get', path: '/api/billing/transactions', tag: 'Billing', summary: 'Get billing payment history', security: 'sessionAuth' },
    { method: 'get', path: '/api/billing/invoices', tag: 'Billing', summary: 'List generated PDF invoices', security: 'sessionAuth' },
    { method: 'get', path: '/api/billing/invoices/{transactionId}/download', tag: 'Billing', summary: 'Download invoice PDF', params: schemas.transactionIdParam, security: 'sessionAuth' },

@@ -78,6 +78,16 @@ function validateMultiple(schemas) {
 // Common Validation Schemas
 // ============================================
 
+const discountCodeField = z.string()
+  .trim()
+  .min(3, 'Promo code must be at least 3 characters')
+  .max(32, 'Promo code must be at most 32 characters')
+  .regex(/^[A-Za-z0-9_-]+$/, 'Promo code may only contain letters, digits, - and _');
+
+const isoDateField = z.string().refine((v) => !Number.isNaN(Date.parse(v)), {
+  message: 'Must be a valid ISO 8601 date'
+});
+
 const schemas = {
   // Store purchases
   storeBuy: z.object({
@@ -631,7 +641,8 @@ const schemas = {
   // Coin package purchase
   purchaseCoins: z.object({
     package_id: z.number({ invalid_type_error: 'Package ID must be a number' })
-      .int('Package ID must be a whole number')
+      .int('Package ID must be a whole number'),
+    discount_code: discountCodeField.optional()
   }),
 
   // Ticket status update
@@ -929,8 +940,61 @@ const schemas = {
    bundleCheckout: z.object({
      type: z.enum(['auto_renew', 'upgraded_pack', 'god_pack'], {
        errorMap: () => ({ message: 'Invalid bundle type' })
-     })
+     }),
+     discount_code: discountCodeField.optional()
    }),
+
+  // --- Discounts & promotions ---
+  discountQuote: z.object({
+    code: discountCodeField
+  }),
+
+  discountCreate: z.object({
+    name: z.string().trim().min(1, 'Name is required').max(80),
+    description: z.string().trim().max(280).optional().nullable(),
+    code: discountCodeField.optional().nullable(),
+    type: z.enum(['percent', 'fixed']).default('percent'),
+    value: z.number().positive('Value must be greater than 0'),
+    targets: z.array(z.enum(['auto_renew', 'upgraded_pack', 'god_pack', 'coins'])).min(1, 'Select at least one product'),
+    maxUses: z.number().int().positive().optional().nullable(),
+    newUsersOnly: z.boolean().default(false),
+    showPublicly: z.boolean().default(true),
+    stripeCheckout: z.boolean().default(false),
+    startsAt: isoDateField.optional().nullable(),
+    expiresAt: isoDateField.optional().nullable()
+  }).refine((d) => d.type !== 'percent' || d.value <= 100, {
+    message: 'A percentage discount cannot exceed 100',
+    path: ['value']
+  }).refine((d) => !d.stripeCheckout || (Boolean(d.code) && !d.newUsersOnly &&
+    d.targets.some((t) => t !== 'coins')), {
+    message: 'Only promo codes for subscription packs that are open to all customers can be used on the Stripe payment page',
+    path: ['stripeCheckout']
+  }),
+
+  discountUpdate: z.object({
+    name: z.string().trim().min(1).max(80).optional(),
+    description: z.string().trim().max(280).optional().nullable(),
+    maxUses: z.number().int().positive().optional().nullable(),
+    newUsersOnly: z.boolean().optional(),
+    showPublicly: z.boolean().optional(),
+    stripeCheckout: z.boolean().optional(),
+    isActive: z.boolean().optional(),
+    expiresAt: isoDateField.optional().nullable()
+  }),
+
+  discountIdParam: z.object({
+    id: z.string().min(1).max(64)
+  }),
+
+  adminInvoicesQuery: z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    perPage: z.coerce.number().int().min(1).max(100).default(20),
+    search: z.string().trim().max(120).optional()
+  }),
+
+  apiV5DiscountList: z.object({
+    status: z.enum(['all', 'active']).default('all')
+  }).optional(),
  
    // Referral generation
    referralGenerate: z.object({

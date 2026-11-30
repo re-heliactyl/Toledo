@@ -59,6 +59,15 @@ const PERMISSION_CATEGORIES = {
       { key: 'admin.tickets.manage', name: 'Manage Tickets', description: 'Reply, change status or reassign tickets' },
     ]
   },
+  billing: {
+    id: 'billing',
+    name: 'Billing & Promotions',
+    description: 'Permissions to review revenue, invoices and subscribers, and to manage discounts',
+    permissions: [
+      { key: 'admin.billing.view', name: 'View Billing', description: 'View revenue, invoices, subscribers and discounts' },
+      { key: 'admin.billing.manage', name: 'Manage Discounts', description: 'Create, edit, disable and delete discounts and promo codes' },
+    ]
+  },
   roles: {
     id: 'roles',
     name: 'Roles & Permissions',
