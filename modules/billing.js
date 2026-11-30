@@ -19,9 +19,9 @@ const { isInvoiceTransaction, toInvoice } = require('../handlers/billingLedger')
 
 const HeliactylModule = {
   "name": "Billing",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "api_level": 4,
-  "target_platform": "10.0.0",
+  "target_platform": "11.0.0",
   "description": "Core module",
   "author": {
     "name": "Matt James",
@@ -351,6 +351,9 @@ module.exports.load = async function (app, db) {
   router.get('/billing/verify-checkout', validate(schemas.checkoutSessionQuery, 'query'), async (req, res) => {
     try {
       const { session_id } = req.query;
+      if (!session_id) {
+        return res.status(400).json({ error: 'Missing session_id' });
+      }
 
       // Check if session was already processed (via externalId on Transaction)
       const isProcessed = await billingManager.isSessionProcessed(session_id);
@@ -631,11 +634,12 @@ module.exports.load = async function (app, db) {
       }
 
       await db.$transaction(async (tx) => {
-        // Verify sender has enough again inside tx
-        const sender = await tx.user.findUnique({ where: { id: userId }, select: { coins: true } });
-        if (!sender || sender.coins < amount) throw new Error('INSUFFICIENT_FUNDS');
+        const debited = await tx.user.updateMany({
+          where: { id: userId, coins: { gte: amount } },
+          data: { coins: { decrement: amount } }
+        });
+        if (debited.count !== 1) throw new Error('INSUFFICIENT_FUNDS');
 
-        await tx.user.update({ where: { id: userId }, data: { coins: { decrement: amount } } });
         await tx.user.update({ where: { id: recipientId }, data: { coins: { increment: amount } } });
 
         await tx.transaction.create({

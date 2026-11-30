@@ -7,7 +7,7 @@ const settings = loadConfig("./config.toml");
 const getPteroUser = require("../../handlers/getPteroUser");
 const log = require("../../handlers/log");
 const cache = require("../../handlers/cache");
-const { validate, schemas } = require("../../handlers/validate");
+const { validate, validateMultiple, schemas } = require("../../handlers/validate");
 const createAuthz = require("../../handlers/authz");
 const {
   ownsServer,
@@ -28,6 +28,30 @@ const {
   isServerSuspended,
   clearServerSuspension,
 } = require("../../handlers/suspensions");
+
+const serverActionQueues = new Map();
+
+function enqueueServerAction(key, fn) {
+  const prev = serverActionQueues.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  const cleanup = next.finally(() => {
+    if (serverActionQueues.get(key) === cleanup) {
+      serverActionQueues.delete(key);
+    }
+  });
+  serverActionQueues.set(key, cleanup);
+  return next;
+}
+
+function getPackageConfig(packageName) {
+  const list = settings.api?.client?.packages?.list || {};
+  const fallbackName = settings.api?.client?.packages?.default;
+  return (
+    (packageName && list[packageName]) ||
+    (fallbackName && list[fallbackName]) ||
+    Object.values(list)[0] || { ram: 0, disk: 0, cpu: 0, servers: 0 }
+  );
+}
 
 // Dynamic cargo & location/node helpers initialized in load()
 let getEggsFromDB = null;
@@ -86,8 +110,7 @@ async function checkUserResources(userId, db, additionalResources = { ram: 0, di
     },
   });
   const packageName = userRecord?.packageName;
-  const packageConfig =
-    settings.api.client.packages.list[packageName || settings.api.client.packages.default];
+  const packageConfig = getPackageConfig(packageName);
   const extra = userRecord
     ? {
         ram: userRecord.extraRam,
@@ -454,68 +477,143 @@ module.exports.load = async function (app, db) {
       const sessionUser = authz.getSessionUser(req);
       const { name, egg, nodeId, ram, disk, cpu } = req.body;
 
-      // Fresh resource lookup (bypass cache to prevent race over-allocation)
-      const user = await getPteroUser(sessionUser.id, db);
-      const userRecord = await db.user.findUnique({
-        where: { id: sessionUser.id },
-        select: {
-          packageName: true,
-          extraRam: true,
-          extraDisk: true,
-          extraCpu: true,
-          extraServers: true,
-          skyportId: true,
-        },
-      });
-      if (!userRecord?.skyportId) {
-        return res.status(400).json({ error: "Skyport account not linked" });
-      }
+      return await enqueueServerAction(`user:${sessionUser.id}`, () =>
+        enqueueServerAction(`node:${String(nodeId)}`, async () => {
+          // Fresh resource lookup (bypass cache to prevent race over-allocation)
+          const user = await getPteroUser(sessionUser.id, db);
+          const userRecord = await db.user.findUnique({
+            where: { id: sessionUser.id },
+            select: {
+              packageName: true,
+              extraRam: true,
+              extraDisk: true,
+              extraCpu: true,
+              extraServers: true,
+              skyportId: true,
+            },
+          });
+          if (!userRecord?.skyportId) {
+            return res.status(400).json({ error: "Skyport account not linked" });
+          }
 
-      const packageName = userRecord.packageName;
-      const packageConfig =
-        settings.api.client.packages.list[packageName || settings.api.client.packages.default];
-      const extra = {
-        ram: userRecord.extraRam || 0,
-        disk: userRecord.extraDisk || 0,
-        cpu: userRecord.extraCpu || 0,
-        servers: userRecord.extraServers || 0,
-      };
+          const packageName = userRecord.packageName;
+          const packageConfig = getPackageConfig(packageName);
+          const extra = {
+            ram: userRecord.extraRam || 0,
+            disk: userRecord.extraDisk || 0,
+            cpu: userRecord.extraCpu || 0,
+            servers: userRecord.extraServers || 0,
+          };
 
-      const usage = user.attributes.relationships.servers.data.reduce(
-        (acc, server) => ({
-          ram: acc.ram + (server.attributes.limits?.memory ?? server.attributes.memory_mib ?? 0),
-          disk: acc.disk + (server.attributes.limits?.disk ?? server.attributes.disk_mib ?? 0),
-          cpu: acc.cpu + (server.attributes.limits?.cpu ?? server.attributes.cpu_limit ?? 0),
-          servers: acc.servers + 1,
-        }),
-        { ram: 0, disk: 0, cpu: 0, servers: 0 },
-      );
+          const usage = user.attributes.relationships.servers.data.reduce(
+            (acc, server) => ({
+              ram: acc.ram + (server.attributes.limits?.memory ?? server.attributes.memory_mib ?? 0),
+              disk: acc.disk + (server.attributes.limits?.disk ?? server.attributes.disk_mib ?? 0),
+              cpu: acc.cpu + (server.attributes.limits?.cpu ?? server.attributes.cpu_limit ?? 0),
+              servers: acc.servers + 1,
+            }),
+            { ram: 0, disk: 0, cpu: 0, servers: 0 },
+          );
 
-      if (usage.servers >= packageConfig.servers + extra.servers) {
-        return res.status(400).json({ error: "Server limit reached" });
-      }
-      if (usage.ram + ram > packageConfig.ram + extra.ram) {
-        return res.status(400).json({ error: "Insufficient RAM available" });
-      }
-      if (usage.disk + disk > packageConfig.disk + extra.disk) {
-        return res.status(400).json({ error: "Insufficient disk space available" });
-      }
-      if (usage.cpu + cpu > packageConfig.cpu + extra.cpu) {
-        return res.status(400).json({ error: "Insufficient CPU available" });
-      }
+          if (usage.servers >= packageConfig.servers + extra.servers) {
+            return res.status(400).json({ error: "Server limit reached" });
+          }
+          if (usage.ram + ram > packageConfig.ram + extra.ram) {
+            return res.status(400).json({ error: "Insufficient RAM available" });
+          }
+          if (usage.disk + disk > packageConfig.disk + extra.disk) {
+            return res.status(400).json({ error: "Insufficient disk space available" });
+          }
+          if (usage.cpu + cpu > packageConfig.cpu + extra.cpu) {
+            return res.status(400).json({ error: "Insufficient CPU available" });
+          }
 
-      // Resolve Cargo / software template configuration from DB
-      let cargoInfo = null;
-      if (getEggsFromDB) {
-        try {
-          const dbEggs = await getEggsFromDB(db);
-          if (dbEggs && dbEggs[egg]) {
-            const dbEgg = dbEggs[egg];
-            if (!dbEgg.enabled) {
-              return res.status(400).json({ error: "This software template is not available" });
+          // Resolve Cargo / software template configuration from DB
+          let cargoInfo = null;
+          if (getEggsFromDB) {
+            try {
+              const dbEggs = await getEggsFromDB(db);
+              if (dbEggs && dbEggs[egg]) {
+                const dbEgg = dbEggs[egg];
+                if (!dbEgg.enabled) {
+                  return res.status(400).json({ error: "This software template is not available" });
+                }
+
+                if (dbEgg.goldOnly) {
+                  const hasGodPack = await db.userPack.findFirst({
+                    where: {
+                      userId: sessionUser.id,
+                      type: "god_pack",
+                      status: "active",
+                      expiresAt: { gt: new Date() },
+                    },
+                  });
+
+                  if (!hasGodPack) {
+                    return res.status(403).json({
+                      error: "This software is reserved for God Pack subscribers only",
+                    });
+                  }
+                }
+
+                if (Array.isArray(dbEgg.packages) && dbEgg.packages.length > 0) {
+                  const activePackage = packageName || settings.api.client.packages.default;
+                  if (!dbEgg.packages.includes(activePackage)) {
+                    return res.status(403).json({ error: "This software is not available for your package" });
+                  }
+                }
+
+                if (dbEgg.nodeId && String(dbEgg.nodeId) !== String(nodeId)) {
+                  return res.status(400).json({
+                    error: "This software is not available on the selected node",
+                  });
+                }
+
+                cargoInfo = {
+                  cargoId: Number(dbEgg.skyportCargoId ?? dbEgg.pterodactylEggId),
+                  minimum: dbEgg.minimum,
+                  maximum: dbEgg.maximum,
+                  dockerImage: dbEgg.dockerImage || undefined,
+                  environment: dbEgg.environment || {},
+                  featureLimits: dbEgg.featureLimits || {
+                    databases: 0,
+                    backups: 0,
+                    allocations: 0,
+                  },
+                };
+              }
+            } catch (dbError) {
+              console.log("[CARGO] DB cargo lookup failed:", dbError.message);
+            }
+          }
+
+          if (!cargoInfo || !Number.isInteger(cargoInfo.cargoId)) {
+            return res.status(400).json({ error: "Invalid software template specified" });
+          }
+
+          let skyportNodeId = Number(nodeId);
+          let selectedNodeIdForCount = String(nodeId);
+          let availableAllocationId = null;
+
+          if (getLocationsFromDB && getNodesFromDB) {
+            let [locations, nodes] = await Promise.all([getLocationsFromDB(db), getNodesFromDB(db)]);
+
+            if (locations.length === 0 && syncLocationsAndNodes) {
+              await syncLocationsAndNodes(db);
+              [locations, nodes] = await Promise.all([getLocationsFromDB(db), getNodesFromDB(db)]);
             }
 
-            if (dbEgg.goldOnly) {
+            const selectedNode = nodes.find((entry) => entry.id.toString() === nodeId.toString());
+
+            if (!selectedNode || !selectedNode.enabled) {
+              return res.status(400).json({ error: "This node is not available" });
+            }
+
+            if (selectedNode.online === false) {
+              return res.status(400).json({ error: "This node is currently offline" });
+            }
+
+            if (selectedNode.goldOnly) {
               const hasGodPack = await db.userPack.findFirst({
                 where: {
                   userId: sessionUser.id,
@@ -527,241 +625,184 @@ module.exports.load = async function (app, db) {
 
               if (!hasGodPack) {
                 return res.status(403).json({
-                  error: "This software is reserved for God Pack subscribers only",
+                  error: "This node is reserved for God Pack subscribers only",
                 });
               }
             }
 
-            if (dbEgg.nodeId && String(dbEgg.nodeId) !== String(nodeId)) {
-              return res.status(400).json({
-                error: "This software is not available on the selected node",
-              });
+            const selectedLocation = locations.find(
+              (entry) => entry.id.toString() === selectedNode.locationId?.toString(),
+            );
+
+            if (!selectedLocation || !selectedLocation.enabled) {
+              return res.status(400).json({ error: "This node location is not available" });
             }
 
-            cargoInfo = {
-              cargoId: Number(dbEgg.skyportCargoId ?? dbEgg.pterodactylEggId),
-              minimum: dbEgg.minimum,
-              maximum: dbEgg.maximum,
-              dockerImage: dbEgg.dockerImage || undefined,
-              environment: dbEgg.environment || {},
-              featureLimits: dbEgg.featureLimits || {
-                databases: 0,
-                backups: 0,
-                allocations: 0,
-              },
-            };
+            if (selectedLocation.full) {
+              return res.status(400).json({ error: "This location is currently full" });
+            }
+
+            if (Array.isArray(selectedLocation.packages) && selectedLocation.packages.length > 0) {
+              const activePackage = packageName || settings.api.client.packages.default;
+              if (!selectedLocation.packages.includes(activePackage)) {
+                return res.status(400).json({ error: "This node is not available for your package" });
+              }
+            }
+
+            skyportNodeId = Number(selectedNode.skyportNodeId || selectedNode.id);
+            selectedNodeIdForCount = String(selectedNode.id);
+
+            if (selectedNode.maxServers !== null && selectedNode.maxServers !== undefined) {
+              let currentServers = Number(selectedNode.serverCount || 0);
+              try {
+                const nodeDetails = await skyport.application.nodes.get(skyportNodeId);
+                if (nodeDetails?.attributes?.servers_count !== undefined) {
+                  currentServers = Number(nodeDetails.attributes.servers_count) || 0;
+                  await db.nodeConfig
+                    .update({
+                      where: { id: selectedNode.id },
+                      data: { serverCount: currentServers },
+                    })
+                    .catch(() => {});
+                }
+              } catch {
+                // Fall back to cached serverCount if live node lookup fails
+              }
+
+              if (currentServers >= selectedNode.maxServers) {
+                return res.status(400).json({
+                  error: `This node has reached its maximum server limit (${currentServers}/${selectedNode.maxServers})`,
+                });
+              }
+            }
+
+            const availableAllocation = await getAvailableNodeAllocation(skyportNodeId);
+
+            if (!availableAllocation) {
+              return res.status(400).json({ error: "No allocation is available on this node" });
+            }
+
+            availableAllocationId = availableAllocation.attributes.id;
+          } else {
+            const availableAllocation = await getAvailableNodeAllocation(skyportNodeId);
+            if (!availableAllocation) {
+              return res.status(400).json({ error: "No allocation is available on this node" });
+            }
+            availableAllocationId = availableAllocation.attributes.id;
           }
-        } catch (dbError) {
-          console.log("[CARGO] DB cargo lookup failed:", dbError.message);
-        }
-      }
 
-      if (!cargoInfo || !Number.isInteger(cargoInfo.cargoId)) {
-        return res.status(400).json({ error: "Invalid software template specified" });
-      }
-
-      let skyportNodeId = Number(nodeId);
-      let selectedNodeIdForCount = String(nodeId);
-      let availableAllocationId = null;
-
-      if (getLocationsFromDB && getNodesFromDB) {
-        let [locations, nodes] = await Promise.all([getLocationsFromDB(db), getNodesFromDB(db)]);
-
-        if (locations.length === 0 && syncLocationsAndNodes) {
-          await syncLocationsAndNodes(db);
-          [locations, nodes] = await Promise.all([getLocationsFromDB(db), getNodesFromDB(db)]);
-        }
-
-        const selectedNode = nodes.find((entry) => entry.id.toString() === nodeId.toString());
-
-        if (!selectedNode || !selectedNode.enabled) {
-          return res.status(400).json({ error: "This node is not available" });
-        }
-
-        if (selectedNode.goldOnly) {
-          const hasGodPack = await db.userPack.findFirst({
-            where: {
-              userId: sessionUser.id,
-              type: "god_pack",
-              status: "active",
-              expiresAt: { gt: new Date() },
-            },
-          });
-
-          if (!hasGodPack) {
-            return res.status(403).json({
-              error: "This node is reserved for God Pack subscribers only",
-            });
+          // Validate against cargo minimums
+          if (cargoInfo.minimum) {
+            if (ram < (cargoInfo.minimum.ram || 0)) {
+              return res
+                .status(400)
+                .json({ error: `Minimum RAM required is ${cargoInfo.minimum.ram}MB` });
+            }
+            if (disk < (cargoInfo.minimum.disk || 0)) {
+              return res
+                .status(400)
+                .json({ error: `Minimum disk required is ${cargoInfo.minimum.disk}MB` });
+            }
+            if (cpu < (cargoInfo.minimum.cpu || 0)) {
+              return res
+                .status(400)
+                .json({ error: `Minimum CPU required is ${cargoInfo.minimum.cpu}%` });
+            }
           }
-        }
 
-        const selectedLocation = locations.find(
-          (entry) => entry.id.toString() === selectedNode.locationId?.toString(),
-        );
+          // Validate against cargo maximums
+          if (cargoInfo.maximum) {
+            let maxRam = cargoInfo.maximum.ram;
+            let maxDisk = cargoInfo.maximum.disk;
+            let maxCpu = cargoInfo.maximum.cpu;
 
-        if (!selectedLocation || !selectedLocation.enabled) {
-          return res.status(400).json({ error: "This node location is not available" });
-        }
+            try {
+              const hasPack = await db.userPack.findFirst({
+                where: {
+                  userId: sessionUser.id,
+                  type: { in: ["upgraded_pack", "god_pack"] },
+                  status: "active",
+                  expiresAt: { gt: new Date() },
+                },
+              });
+              if (hasPack) {
+                if (maxRam) maxRam = Math.round(maxRam * 1.5);
+                if (maxDisk) maxDisk = Math.round(maxDisk * 1.5);
+              }
+            } catch {
+              // Non-fatal pack check
+            }
 
-        if (Array.isArray(selectedLocation.packages) && selectedLocation.packages.length > 0) {
-          const activePackage = packageName || settings.api.client.packages.default;
-          if (!selectedLocation.packages.includes(activePackage)) {
-            return res.status(400).json({ error: "This node is not available for your package" });
+            if (maxRam && ram > maxRam) {
+              return res.status(400).json({ error: `Maximum RAM allowed is ${maxRam}MB` });
+            }
+            if (maxDisk && disk > maxDisk) {
+              return res.status(400).json({ error: `Maximum disk allowed is ${maxDisk}MB` });
+            }
+            if (maxCpu && cpu > maxCpu) {
+              return res.status(400).json({ error: `Maximum CPU allowed is ${maxCpu}%` });
+            }
           }
-        }
 
-        skyportNodeId = Number(selectedNode.skyportNodeId || selectedNode.id);
-        selectedNodeIdForCount = String(selectedNode.id);
+          // Build Skyport Application API server creation payload
+          const createPayload = {
+            name,
+            user_id: Number(userRecord.skyportId),
+            node_id: skyportNodeId,
+            cargo_id: cargoInfo.cargoId,
+            allocation_id: Number(availableAllocationId),
+            memory_mib: Number(ram),
+            cpu_limit: Number(cpu),
+            disk_mib: Number(disk),
+            backup_limit: Number(cargoInfo.featureLimits.backups || 0),
+            allocation_limit: Number(cargoInfo.featureLimits.allocations || 0),
+            database_limit: Number(cargoInfo.featureLimits.databases || 0),
+            variables: cargoInfo.environment,
+          };
+          if (cargoInfo.dockerImage) {
+            createPayload.docker_image = cargoInfo.dockerImage;
+          }
 
-        if (selectedNode.maxServers && selectedNode.maxServers > 0) {
-          let currentServers = Number(selectedNode.serverCount || 0);
+          const createdEnvelope = await skyport.application.servers.create(createPayload);
+          const adaptedServer = adaptApplicationServer(createdEnvelope);
+
           try {
-            const nodeDetails = await skyport.application.nodes.get(skyportNodeId);
-            if (nodeDetails?.attributes?.servers_count !== undefined) {
-              currentServers = Number(nodeDetails.attributes.servers_count) || 0;
-              await db.nodeConfig
-                .update({
-                  where: { id: selectedNode.id },
-                  data: { serverCount: currentServers },
-                })
-                .catch(() => {});
+            await db.nodeConfig.updateMany({
+              where: { id: selectedNodeIdForCount },
+              data: { serverCount: { increment: 1 } },
+            });
+          } catch {
+            // Non-fatal cached counter update
+          }
+
+          try {
+            await initializeServerRenewal(db, adaptedServer.attributes, sessionUser.id);
+          } catch (renewalError) {
+            console.error("Failed to initialize server renewal:", renewalError);
+          }
+
+          log(
+            "server_created",
+            `User ${sessionUser.username} created server "${name}" (RAM: ${ram}MB, CPU: ${cpu}%, Disk: ${disk}MB)`,
+          );
+
+          try {
+            const cachedUser = await cache.get(`ptero:user:${sessionUser.id}:servers`);
+            if (cachedUser && cachedUser.attributes?.relationships?.servers?.data) {
+              cachedUser.attributes.relationships.servers.data.push(adaptedServer);
+              await cache.set(`ptero:user:${sessionUser.id}:servers`, cachedUser, 15);
+            } else {
+              await cache.del(`ptero:user:${sessionUser.id}:servers`);
             }
           } catch {
-            // Fall back to cached serverCount if live node lookup fails
+            await cache.del(`ptero:user:${sessionUser.id}:servers`);
           }
 
-          if (currentServers >= selectedNode.maxServers) {
-            return res.status(400).json({
-              error: `This node has reached its maximum server limit (${currentServers}/${selectedNode.maxServers})`,
-            });
-          }
-        }
+          invalidateOwnershipCache(sessionUser.id);
 
-        const availableAllocation = await getAvailableNodeAllocation(skyportNodeId);
-
-        if (!availableAllocation) {
-          return res.status(400).json({ error: "No allocation is available on this node" });
-        }
-
-        availableAllocationId = availableAllocation.attributes.id;
-      } else {
-        const availableAllocation = await getAvailableNodeAllocation(skyportNodeId);
-        if (!availableAllocation) {
-          return res.status(400).json({ error: "No allocation is available on this node" });
-        }
-        availableAllocationId = availableAllocation.attributes.id;
-      }
-
-      // Validate against cargo minimums
-      if (cargoInfo.minimum) {
-        if (ram < (cargoInfo.minimum.ram || 0)) {
-          return res
-            .status(400)
-            .json({ error: `Minimum RAM required is ${cargoInfo.minimum.ram}MB` });
-        }
-        if (disk < (cargoInfo.minimum.disk || 0)) {
-          return res
-            .status(400)
-            .json({ error: `Minimum disk required is ${cargoInfo.minimum.disk}MB` });
-        }
-        if (cpu < (cargoInfo.minimum.cpu || 0)) {
-          return res
-            .status(400)
-            .json({ error: `Minimum CPU required is ${cargoInfo.minimum.cpu}%` });
-        }
-      }
-
-      // Validate against cargo maximums
-      if (cargoInfo.maximum) {
-        let maxRam = cargoInfo.maximum.ram;
-        let maxDisk = cargoInfo.maximum.disk;
-        let maxCpu = cargoInfo.maximum.cpu;
-
-        try {
-          const hasPack = await db.userPack.findFirst({
-            where: {
-              userId: sessionUser.id,
-              type: { in: ["upgraded_pack", "god_pack"] },
-              status: "active",
-              expiresAt: { gt: new Date() },
-            },
-          });
-          if (hasPack) {
-            if (maxRam) maxRam = Math.round(maxRam * 1.5);
-            if (maxDisk) maxDisk = Math.round(maxDisk * 1.5);
-          }
-        } catch {
-          // Non-fatal pack check
-        }
-
-        if (maxRam && ram > maxRam) {
-          return res.status(400).json({ error: `Maximum RAM allowed is ${maxRam}MB` });
-        }
-        if (maxDisk && disk > maxDisk) {
-          return res.status(400).json({ error: `Maximum disk allowed is ${maxDisk}MB` });
-        }
-        if (maxCpu && cpu > maxCpu) {
-          return res.status(400).json({ error: `Maximum CPU allowed is ${maxCpu}%` });
-        }
-      }
-
-      // Build Skyport Application API server creation payload
-      const createPayload = {
-        name,
-        user_id: Number(userRecord.skyportId),
-        node_id: skyportNodeId,
-        cargo_id: cargoInfo.cargoId,
-        allocation_id: Number(availableAllocationId),
-        memory_mib: Number(ram),
-        cpu_limit: Number(cpu),
-        disk_mib: Number(disk),
-        backup_limit: Number(cargoInfo.featureLimits.backups || 0),
-        allocation_limit: Number(cargoInfo.featureLimits.allocations || 0),
-        database_limit: Number(cargoInfo.featureLimits.databases || 0),
-        variables: cargoInfo.environment,
-      };
-      if (cargoInfo.dockerImage) {
-        createPayload.docker_image = cargoInfo.dockerImage;
-      }
-
-      const createdEnvelope = await skyport.application.servers.create(createPayload);
-      const adaptedServer = adaptApplicationServer(createdEnvelope);
-
-      try {
-        await db.nodeConfig.updateMany({
-          where: { id: selectedNodeIdForCount },
-          data: { serverCount: { increment: 1 } },
-        });
-      } catch {
-        // Non-fatal cached counter update
-      }
-
-      try {
-        await initializeServerRenewal(db, adaptedServer.attributes, sessionUser.id);
-      } catch (renewalError) {
-        console.error("Failed to initialize server renewal:", renewalError);
-      }
-
-      log(
-        "server_created",
-        `User ${sessionUser.username} created server "${name}" (RAM: ${ram}MB, CPU: ${cpu}%, Disk: ${disk}MB)`,
+          return res.status(201).json(adaptedServer);
+        }),
       );
-
-      try {
-        const cachedUser = await cache.get(`ptero:user:${sessionUser.id}:servers`);
-        if (cachedUser && cachedUser.attributes?.relationships?.servers?.data) {
-          cachedUser.attributes.relationships.servers.data.push(adaptedServer);
-          await cache.set(`ptero:user:${sessionUser.id}:servers`, cachedUser, 15);
-        } else {
-          await cache.del(`ptero:user:${sessionUser.id}:servers`);
-        }
-      } catch {
-        await cache.del(`ptero:user:${sessionUser.id}:servers`);
-      }
-
-      invalidateOwnershipCache(sessionUser.id);
-
-      res.status(201).json(adaptedServer);
     } catch (error) {
       const extracted = extractSkyportError(error);
       if (extracted.status >= 400 && extracted.status < 500) {
@@ -778,171 +819,179 @@ module.exports.load = async function (app, db) {
   });
 
   // PATCH /api/v5/servers/:idOrIdentifier - Modify server resources
-  router.patch("/servers/:idOrIdentifier", validate(schemas.serverModify), async (req, res) => {
+  router.patch(
+    "/servers/:idOrIdentifier",
+    validateMultiple({ params: schemas.serverIdParam, body: schemas.serverModify }),
+    async (req, res) => {
     try {
       const sessionUser = authz.getSessionUser(req);
       const { ram, disk, cpu } = req.body;
       const idOrIdentifier = String(req.params.idOrIdentifier);
 
-      const user = await getPteroUser(sessionUser.id, db);
-      const userRecord = await db.user.findUnique({
-        where: { id: sessionUser.id },
-        select: {
-          packageName: true,
-          extraRam: true,
-          extraDisk: true,
-          extraCpu: true,
-          extraServers: true,
-        },
-      });
-      const packageName = userRecord?.packageName;
-      const packageConfig =
-        settings.api.client.packages.list[packageName || settings.api.client.packages.default];
-      const extra = userRecord
-        ? {
-            ram: userRecord.extraRam,
-            disk: userRecord.extraDisk,
-            cpu: userRecord.extraCpu,
-            servers: userRecord.extraServers,
-          }
-        : { ram: 0, disk: 0, cpu: 0, servers: 0 };
-
-      const server = user.attributes.relationships.servers.data.find(
-        (s) =>
-          String(s.attributes.id) === idOrIdentifier ||
-          String(s.attributes.identifier) === idOrIdentifier,
-      );
-      const serverId = server?.attributes?.id;
-
-      if (!server || !serverId) {
-        return res.status(404).json({ error: "Server not found or not owned by you" });
-      }
-
-      const usage = user.attributes.relationships.servers.data.reduce(
-        (acc, s) => {
-          if (String(s.attributes.id) !== String(serverId)) {
-            return {
-              ram: acc.ram + (s.attributes.limits?.memory ?? s.attributes.memory_mib ?? 0),
-              disk: acc.disk + (s.attributes.limits?.disk ?? s.attributes.disk_mib ?? 0),
-              cpu: acc.cpu + (s.attributes.limits?.cpu ?? s.attributes.cpu_limit ?? 0),
-            };
-          }
-          return acc;
-        },
-        { ram: 0, disk: 0, cpu: 0 },
-      );
-
-      if (ram === 0 && (server.attributes.limits?.memory ?? 0) !== 0) {
-        return res.status(400).json({ error: "RAM cannot be set to 0 (unlimited)" });
-      }
-      if (disk === 0 && (server.attributes.limits?.disk ?? 0) !== 0) {
-        return res.status(400).json({ error: "Disk space cannot be set to 0 (unlimited)" });
-      }
-      if (cpu === 0 && (server.attributes.limits?.cpu ?? 0) !== 0) {
-        return res.status(400).json({ error: "CPU limit cannot be set to 0 (unlimited)" });
-      }
-
-      if (usage.ram + ram > packageConfig.ram + extra.ram) {
-        return res.status(400).json({
-          error: `Insufficient RAM. Maximum available is ${packageConfig.ram + extra.ram - usage.ram}MB`,
+      return await enqueueServerAction(`user:${sessionUser.id}`, async () => {
+        const user = await getPteroUser(sessionUser.id, db);
+        const userRecord = await db.user.findUnique({
+          where: { id: sessionUser.id },
+          select: {
+            packageName: true,
+            extraRam: true,
+            extraDisk: true,
+            extraCpu: true,
+            extraServers: true,
+          },
         });
-      }
-      if (usage.disk + disk > packageConfig.disk + extra.disk) {
-        return res.status(400).json({
-          error: `Insufficient disk space. Maximum available is ${packageConfig.disk + extra.disk - usage.disk}MB`,
-        });
-      }
-      if (usage.cpu + cpu > packageConfig.cpu + extra.cpu) {
-        return res.status(400).json({
-          error: `Insufficient CPU. Maximum available is ${packageConfig.cpu + extra.cpu - usage.cpu}%`,
-        });
-      }
+        const packageName = userRecord?.packageName;
+        const packageConfig = getPackageConfig(packageName);
+        const extra = userRecord
+          ? {
+              ram: userRecord.extraRam,
+              disk: userRecord.extraDisk,
+              cpu: userRecord.extraCpu,
+              servers: userRecord.extraServers,
+            }
+          : { ram: 0, disk: 0, cpu: 0, servers: 0 };
 
-      let cargoInfo = null;
-      const serverCargoId = Number(server.attributes.cargo_id ?? server.attributes.egg);
-      if (getEggsFromDB) {
-        try {
-          const dbEggs = await getEggsFromDB(db);
-          if (dbEggs) {
-            for (const [, dbEgg] of Object.entries(dbEggs)) {
-              if (Number(dbEgg.skyportCargoId ?? dbEgg.pterodactylEggId) === serverCargoId) {
-                cargoInfo = { minimum: dbEgg.minimum, maximum: dbEgg.maximum };
-                break;
+        const server = user.attributes.relationships.servers.data.find(
+          (s) =>
+            String(s.attributes.id) === idOrIdentifier ||
+            String(s.attributes.identifier) === idOrIdentifier,
+        );
+        const serverId = server?.attributes?.id;
+
+        if (!server || !serverId) {
+          return res.status(404).json({ error: "Server not found or not owned by you" });
+        }
+
+        if (await isServerSuspended(db, serverId)) {
+          return res.status(403).json({ error: "Cannot modify a suspended server" });
+        }
+
+        const usage = user.attributes.relationships.servers.data.reduce(
+          (acc, s) => {
+            if (String(s.attributes.id) !== String(serverId)) {
+              return {
+                ram: acc.ram + (s.attributes.limits?.memory ?? s.attributes.memory_mib ?? 0),
+                disk: acc.disk + (s.attributes.limits?.disk ?? s.attributes.disk_mib ?? 0),
+                cpu: acc.cpu + (s.attributes.limits?.cpu ?? s.attributes.cpu_limit ?? 0),
+              };
+            }
+            return acc;
+          },
+          { ram: 0, disk: 0, cpu: 0 },
+        );
+
+        if (ram === 0 && (server.attributes.limits?.memory ?? 0) !== 0) {
+          return res.status(400).json({ error: "RAM cannot be set to 0 (unlimited)" });
+        }
+        if (disk === 0 && (server.attributes.limits?.disk ?? 0) !== 0) {
+          return res.status(400).json({ error: "Disk space cannot be set to 0 (unlimited)" });
+        }
+        if (cpu === 0 && (server.attributes.limits?.cpu ?? 0) !== 0) {
+          return res.status(400).json({ error: "CPU limit cannot be set to 0 (unlimited)" });
+        }
+
+        if (usage.ram + ram > packageConfig.ram + extra.ram) {
+          return res.status(400).json({
+            error: `Insufficient RAM. Maximum available is ${packageConfig.ram + extra.ram - usage.ram}MB`,
+          });
+        }
+        if (usage.disk + disk > packageConfig.disk + extra.disk) {
+          return res.status(400).json({
+            error: `Insufficient disk space. Maximum available is ${packageConfig.disk + extra.disk - usage.disk}MB`,
+          });
+        }
+        if (usage.cpu + cpu > packageConfig.cpu + extra.cpu) {
+          return res.status(400).json({
+            error: `Insufficient CPU. Maximum available is ${packageConfig.cpu + extra.cpu - usage.cpu}%`,
+          });
+        }
+
+        let cargoInfo = null;
+        const serverCargoId = Number(server.attributes.cargo_id ?? server.attributes.egg);
+        if (getEggsFromDB) {
+          try {
+            const dbEggs = await getEggsFromDB(db);
+            if (dbEggs) {
+              for (const [, dbEgg] of Object.entries(dbEggs)) {
+                if (Number(dbEgg.skyportCargoId ?? dbEgg.pterodactylEggId) === serverCargoId) {
+                  cargoInfo = { minimum: dbEgg.minimum, maximum: dbEgg.maximum };
+                  break;
+                }
               }
             }
+          } catch (dbError) {
+            console.log("[CARGO] DB cargo lookup failed:", dbError.message);
           }
-        } catch (dbError) {
-          console.log("[CARGO] DB cargo lookup failed:", dbError.message);
         }
-      }
 
-      if (cargoInfo?.minimum) {
-        if (ram > 0 && ram < (cargoInfo.minimum.ram || 0)) {
-          return res
-            .status(400)
-            .json({ error: `Minimum RAM required is ${cargoInfo.minimum.ram}MB` });
-        }
-        if (disk > 0 && disk < (cargoInfo.minimum.disk || 0)) {
-          return res
-            .status(400)
-            .json({ error: `Minimum disk required is ${cargoInfo.minimum.disk}MB` });
-        }
-        if (cpu > 0 && cpu < (cargoInfo.minimum.cpu || 0)) {
-          return res
-            .status(400)
-            .json({ error: `Minimum CPU required is ${cargoInfo.minimum.cpu}%` });
-        }
-      }
-
-      if (cargoInfo?.maximum) {
-        let maxRam = cargoInfo.maximum.ram;
-        let maxDisk = cargoInfo.maximum.disk;
-        let maxCpu = cargoInfo.maximum.cpu;
-
-        try {
-          const hasPack = await db.userPack.findFirst({
-            where: {
-              userId: sessionUser.id,
-              type: { in: ["upgraded_pack", "god_pack"] },
-              status: "active",
-              expiresAt: { gt: new Date() },
-            },
-          });
-          if (hasPack) {
-            if (maxRam) maxRam = Math.round(maxRam * 1.5);
-            if (maxDisk) maxDisk = Math.round(maxDisk * 1.5);
+        if (cargoInfo?.minimum) {
+          if (ram > 0 && ram < (cargoInfo.minimum.ram || 0)) {
+            return res
+              .status(400)
+              .json({ error: `Minimum RAM required is ${cargoInfo.minimum.ram}MB` });
           }
-        } catch {
-          // Non-fatal pack check
+          if (disk > 0 && disk < (cargoInfo.minimum.disk || 0)) {
+            return res
+              .status(400)
+              .json({ error: `Minimum disk required is ${cargoInfo.minimum.disk}MB` });
+          }
+          if (cpu > 0 && cpu < (cargoInfo.minimum.cpu || 0)) {
+            return res
+              .status(400)
+              .json({ error: `Minimum CPU required is ${cargoInfo.minimum.cpu}%` });
+          }
         }
 
-        if (maxRam && ram > maxRam) {
-          return res.status(400).json({ error: `Maximum RAM allowed is ${maxRam}MB` });
-        }
-        if (maxDisk && disk > maxDisk) {
-          return res.status(400).json({ error: `Maximum disk allowed is ${maxDisk}MB` });
-        }
-        if (maxCpu && cpu > maxCpu) {
-          return res.status(400).json({ error: `Maximum CPU allowed is ${maxCpu}%` });
-        }
-      }
+        if (cargoInfo?.maximum) {
+          let maxRam = cargoInfo.maximum.ram;
+          let maxDisk = cargoInfo.maximum.disk;
+          let maxCpu = cargoInfo.maximum.cpu;
 
-      const updatedEnvelope = await skyport.application.servers.updateResources(serverId, {
-        memory_mib: Number(ram),
-        disk_mib: Number(disk),
-        cpu_limit: Number(cpu),
+          try {
+            const hasPack = await db.userPack.findFirst({
+              where: {
+                userId: sessionUser.id,
+                type: { in: ["upgraded_pack", "god_pack"] },
+                status: "active",
+                expiresAt: { gt: new Date() },
+              },
+            });
+            if (hasPack) {
+              if (maxRam) maxRam = Math.round(maxRam * 1.5);
+              if (maxDisk) maxDisk = Math.round(maxDisk * 1.5);
+            }
+          } catch {
+            // Non-fatal pack check
+          }
+
+          if (maxRam && ram > maxRam) {
+            return res.status(400).json({ error: `Maximum RAM allowed is ${maxRam}MB` });
+          }
+          if (maxDisk && disk > maxDisk) {
+            return res.status(400).json({ error: `Maximum disk allowed is ${maxDisk}MB` });
+          }
+          if (maxCpu && cpu > maxCpu) {
+            return res.status(400).json({ error: `Maximum CPU allowed is ${maxCpu}%` });
+          }
+        }
+
+        const updatedEnvelope = await skyport.application.servers.updateResources(serverId, {
+          memory_mib: Number(ram),
+          disk_mib: Number(disk),
+          cpu_limit: Number(cpu),
+        });
+        const adapted = adaptApplicationServer(updatedEnvelope);
+
+        await cache.del(`ptero:user:${sessionUser.id}:servers`);
+        invalidateOwnershipCache(sessionUser.id);
+
+        log(
+          "server_modified",
+          `User ${sessionUser.username} modified server "${server.attributes.name}" (RAM: ${ram}MB, CPU: ${cpu}%, Disk: ${disk}MB)`,
+        );
+
+        return res.json(adapted);
       });
-      const adapted = adaptApplicationServer(updatedEnvelope);
-
-      await cache.del(`ptero:user:${sessionUser.id}:servers`);
-      invalidateOwnershipCache(sessionUser.id);
-
-      log(
-        "server_modified",
-        `User ${sessionUser.username} modified server "${server.attributes.name}" (RAM: ${ram}MB, CPU: ${cpu}%, Disk: ${disk}MB)`,
-      );
-
-      res.json(adapted);
     } catch (error) {
       const extracted = extractSkyportError(error);
       if (extracted.status >= 400 && extracted.status < 500) {
@@ -956,8 +1005,8 @@ module.exports.load = async function (app, db) {
   // DELETE /api/v5/servers/:idOrIdentifier - Delete server
   router.delete(
     "/servers/:idOrIdentifier",
-    isServerOwner,
     validate(schemas.serverIdParam, "params"),
+    isServerOwner,
     async (req, res) => {
       try {
         const sessionUser = authz.getSessionUser(req);

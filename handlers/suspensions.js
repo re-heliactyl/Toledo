@@ -26,7 +26,8 @@ async function getSuspendedServerIdSet(db, serverIds) {
       select: { serverId: true },
     });
     return new Set(rows.map((r) => String(r.serverId)));
-  } catch {
+  } catch (error) {
+    console.error("[Suspensions] Failed to query suspended server IDs:", error?.message || error);
     return new Set();
   }
 }
@@ -42,8 +43,9 @@ async function isServerSuspended(db, serverId) {
       select: { id: true },
     });
     return Boolean(row);
-  } catch {
-    return false;
+  } catch (error) {
+    console.error("[Suspensions] Failed to check server suspension (failing closed):", error?.message || error);
+    return true;
   }
 }
 

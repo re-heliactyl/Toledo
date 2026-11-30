@@ -13,7 +13,7 @@ const HeliactylModule = {
   "name": "Store",
   "version": "1.2.0",
   "api_level": 4,
-  "target_platform": "10.0.0",
+  "target_platform": "11.0.0",
   "description": "Core module",
   "author": {
     "name": "Matt James",
@@ -214,7 +214,18 @@ class AFKRewardsManager {
     try {
       const config = await this.getConfig();
       if (!config.enabled) {
+        this.cleanup(userId);
         ws.close(4003, 'AFK disabled');
+        return;
+      }
+
+      const currentUser = await this.db.user.findUnique({
+        where: { id: userId },
+        select: { isBanned: true },
+      });
+      if (currentUser?.isBanned) {
+        this.cleanup(userId);
+        ws.close(AFK_CLOSE_CODES.banned, 'Banned');
         return;
       }
 
@@ -229,48 +240,60 @@ class AFKRewardsManager {
       }
 
       const coinsPerMinute = await this.getCoinsPerMinute(userId);
+      let integerReward = Math.floor(coinsPerMinute);
+      const frac = coinsPerMinute - integerReward;
+      if (frac > 0 && activeSession) {
+        activeSession.rewardCarry = (activeSession.rewardCarry || 0) + frac;
+        if (activeSession.rewardCarry >= 1 - 1e-9) {
+          integerReward += 1;
+          activeSession.rewardCarry -= 1;
+        }
+      }
       const todayTotal = await this.getTodayAfkTotal(userId);
       const remainingToday = Math.max(0, config.dailyCap - todayTotal);
-      const rewardAmount = Math.min(coinsPerMinute, remainingToday);
+      const rewardAmount = Math.min(integerReward, remainingToday);
 
-      if (rewardAmount <= 0) {
+      if (remainingToday <= 0) {
         try { ws.send(JSON.stringify({ type: 'daily_cap_reached', dailyCap: config.dailyCap })); } catch {}
         this.cleanup(userId);
         ws.close(4004, 'Daily cap reached');
         return;
       }
 
-      // Use atomic increment for coins
-      await this.db.$transaction(async (tx) => {
-        await tx.user.update({
-          where: { id: userId },
-          data: { 
-            coins: { increment: rewardAmount },
-            totalCoinsEarned: { increment: rewardAmount }
-          }
+      if (rewardAmount > 0) {
+        // Use atomic increment for coins (rewardAmount is strictly an integer for Prisma Int columns)
+        await this.db.$transaction(async (tx) => {
+          await tx.user.update({
+            where: { id: userId },
+            data: { 
+              coins: { increment: rewardAmount },
+              totalCoinsEarned: { increment: rewardAmount }
+            }
+          });
+
+          const session = this.sessions.get(userId);
+          const sessionMinutes = session ? Math.round((Date.now() - session.startTime) / 60000) : 0;
+
+          await tx.transaction.create({
+            data: {
+              userId,
+              type: 'afk',
+              amount: rewardAmount,
+              description: 'AFK Rewards',
+              details: JSON.stringify({ sessionDuration: sessionMinutes })
+            }
+          });
         });
 
         const session = this.sessions.get(userId);
-        const sessionMinutes = session ? Math.round((Date.now() - session.startTime) / 60000) : 0;
-
-        await tx.transaction.create({
-          data: {
-            userId,
-            type: 'afk',
-            amount: rewardAmount,
-            description: 'AFK Rewards',
-            details: JSON.stringify({ sessionDuration: sessionMinutes })
-          }
-        });
-      });
-
-      const session = this.sessions.get(userId);
-      if (session) session.coinsEarned += rewardAmount;
+        if (session) session.coinsEarned += rewardAmount;
+      }
       this.updateSession(userId);
       this.sendState(userId, ws);
       this.scheduleNextReward(userId, ws);
     } catch (error) {
       console.error(`[ERROR] Failed to process reward for ${userId}:`, error);
+      this.cleanup(userId);
       ws.close(4000, 'Failed to process reward');
     }
   }
@@ -475,6 +498,23 @@ module.exports.load = function (app, db) {
       }
 
       afkManager.createSession(userId, clusterId, ws, { source, requiresPack: isApp });
+
+      ws.on('close', () => {
+        const session = afkManager.sessions.get(userId);
+        // A rejected or replaced socket must not tear down another live session.
+        if (!session || session.ws !== ws) return;
+
+        const duration = Math.round((Date.now() - session.startTime) / 60000);
+        const earned = session.coinsEarned;
+
+        // Only log if user actually spent time in AFK
+        if (duration > 0 && earned > 0) {
+          log('afk_disconnect', `**${sessionUser.username}** ended AFK session (${source})\nDuration: **${duration} min**\nCoins earned: **${earned}**`);
+        }
+
+        afkManager.cleanup(userId);
+      });
+
       afkManager.scheduleNextReward(userId, ws);
       afkManager.startStateUpdates(userId, ws);
 
@@ -501,22 +541,6 @@ module.exports.load = function (app, db) {
 
       const clientIp = getClientIp(req);
       log('afk_connect', `**${sessionUser.username}** started an AFK session (${source})\nEmail: \`${user.email || 'unknown'}\`\nDiscord: \`${user.discordId || 'none'}\`\nIP: \`${clientIp || 'unknown'}\``);
-
-      ws.on('close', () => {
-        const session = afkManager.sessions.get(userId);
-        // A rejected or replaced socket must not tear down another live session.
-        if (!session || session.ws !== ws) return;
-
-        const duration = Math.round((Date.now() - session.startTime) / 60000);
-        const earned = session.coinsEarned;
-
-        // Only log if user actually spent time in AFK
-        if (duration > 0 && earned > 0) {
-          log('afk_disconnect', `**${sessionUser.username}** ended AFK session (${source})\nDuration: **${duration} min**\nCoins earned: **${earned}**`);
-        }
-
-        afkManager.cleanup(userId);
-      });
 
     } catch (error) {
       console.error(`[ERROR] Failed to setup AFK session for ${userId}:`, error);
@@ -643,7 +667,7 @@ module.exports.load = function (app, db) {
     }
   });
 
-  app.post('/api/admin/afk/config', validate(schemas.emptyPayload), async (req, res) => {
+  app.post('/api/admin/afk/config', validate(schemas.afkConfigUpdate), async (req, res) => {
     if (!await authz.getAdminStatus(req)) {
       return res.status(403).json({ error: 'Forbidden' });
     }
@@ -692,36 +716,45 @@ module.exports.load = function (app, db) {
       const fieldMap = { ram: 'extraRam', disk: 'extraDisk', cpu: 'extraCpu', servers: 'extraServers' };
       const field = fieldMap[resourceType];
       const actualAmount = amount * RESOURCE_MULTIPLIERS[resourceType];
-
-      // Pre-check balance and resource limits
-      const user = await db.user.findUnique({ where: { id: userId }, select: { coins: true, [field]: true } });
-      const userCoins = user?.coins ?? 0;
-
-      if (userCoins < cost) {
-        return res.status(402).json({
-          error: 'Insufficient funds',
-          required: cost,
-          balance: userCoins
-        });
-      }
-
-      const currentResource = user?.[field] ?? 0;
       const maxLimit = MAX_RESOURCE_LIMITS[resourceType] * RESOURCE_MULTIPLIERS[resourceType];
-      if (currentResource + actualAmount > maxLimit) {
-        return res.status(400).json({ error: 'Resource limit exceeded', code: 'RESOURCE_LIMIT_EXCEEDED' });
+
+      const txResult = await db.$transaction(async (tx) => {
+        const updated = await tx.user.updateMany({
+          where: {
+            id: userId,
+            coins: { gte: cost },
+            [field]: { lte: maxLimit - actualAmount }
+          },
+          data: {
+            coins: { decrement: cost },
+            [field]: { increment: actualAmount }
+          }
+        });
+
+        if (updated.count === 1) {
+          const updatedUser = await tx.user.findUnique({
+            where: { id: userId },
+            select: { coins: true, extraRam: true, extraDisk: true, extraCpu: true, extraServers: true }
+          });
+          return { ok: true, updatedUser };
+        }
+
+        const current = await tx.user.findUnique({
+          where: { id: userId },
+          select: { coins: true, [field]: true }
+        });
+        const userCoins = current?.coins ?? 0;
+        if (userCoins < cost) {
+          return { ok: false, status: 402, body: { error: 'Insufficient funds', required: cost, balance: userCoins } };
+        }
+        return { ok: false, status: 400, body: { error: 'Resource limit exceeded', code: 'RESOURCE_LIMIT_EXCEEDED' } };
+      });
+
+      if (!txResult.ok) {
+        return res.status(txResult.status).json(txResult.body);
       }
 
-      // Atomic transaction: deduct coins + increment resource
-      const [updatedUser] = await db.$transaction([
-        db.user.update({
-          where: { id: userId },
-          data: { coins: { decrement: cost } }
-        }),
-        db.user.update({
-          where: { id: userId },
-          data: { [field]: { increment: actualAmount } }
-        })
-      ]);
+      const updatedUser = txResult.updatedUser;
 
       const purchase = await store.logPurchase(userId, resourceType, amount, cost);
 

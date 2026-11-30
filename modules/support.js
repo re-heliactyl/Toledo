@@ -50,7 +50,7 @@ const HeliactylModule = {
   name: "Support Tickets",
   version: "1.2.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "Support ticket system integrated with Skyport Panel v1",
   "author": {
     "name": "Matt James",
@@ -365,7 +365,7 @@ module.exports.load = async function (app, db) {
   });
 
   // Get specific ticket
-  app.get("/api/tickets/:id", validate(schemas.idParam, 'params'), async (req, res) => {
+  app.get("/api/tickets/:id", validate(schemas.stringIdParam, 'params'), async (req, res) => {
     if (!authz.hasUserSession(req)) return res.status(401).json({ error: "Unauthorized" });
     const sessionUser = authz.getSessionUser(req);
 
@@ -626,7 +626,7 @@ module.exports.load = async function (app, db) {
   });
 
   // Archive a ticket
-  app.post("/api/tickets/:id/archive", validate(schemas.idParam, 'params'), async (req, res) => {
+  app.post("/api/tickets/:id/archive", validate(schemas.stringIdParam, 'params'), async (req, res) => {
     if (!await checkAdmin(req, res, settings, db)) {
       return res.status(403).json({ error: "Unauthorized" });
     }

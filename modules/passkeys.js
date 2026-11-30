@@ -1,6 +1,7 @@
 const loadConfig = require("../handlers/config.js");
 const settings = loadConfig("./config.toml");
 const { validate, schemas } = require("../handlers/validate");
+const { loginRateLimit } = require("../handlers/rateLimit");
 const createAuthz = require("../handlers/authz");
 const { getClientIp } = require("../handlers/antiVpnAllowlist");
 const { skyport, adaptUser, adaptApplicationServer } = require("../handlers/skyportRuntime");
@@ -9,7 +10,7 @@ const HeliactylModule = {
   name: "Passkeys",
   version: "1.2.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "Core module",
   author: {
     name: "Matt James",
@@ -195,12 +196,12 @@ module.exports.load = async function (app, db) {
       });
     } catch (error) {
       console.error('Error verifying passkey registration:', error);
-      res.status(500).json({ error: 'Failed to verify passkey registration: ' + error.message });
+      res.status(500).json({ error: 'Failed to verify passkey registration' });
     }
   });
 
   // Remove a passkey
-  app.delete('/api/passkey/:id', validate(schemas.idParam, 'params'), authz.requireSession, async (req, res) => {
+  app.delete('/api/passkey/:id', validate(schemas.stringIdParam, 'params'), authz.requireSession, async (req, res) => {
     try {
       const userId = authz.getSessionUser(req).id;
       const passkeyId = req.params.id;
@@ -268,12 +269,14 @@ module.exports.load = async function (app, db) {
   });
 
   // Verify passkey authentication (for login)
-  app.post('/auth/passkey/verify', validate(schemas.passkeyAuthVerify), async (req, res) => {
+  app.post('/auth/passkey/verify', loginRateLimit, validate(schemas.passkeyAuthVerify), async (req, res) => {
     try {
       // Verify we have an authentication challenge
-      if (!req.session.passkeyAuthenticationChallenge) {
+      const expectedChallenge = req.session.passkeyAuthenticationChallenge;
+      if (!expectedChallenge) {
         return res.status(400).json({ error: 'No passkey authentication in progress' });
       }
+      delete req.session.passkeyAuthenticationChallenge;
 
       // Extract credential ID from base64url
       const credentialIDBuffer = Buffer.from(req.body.rawId, 'base64url');
@@ -294,7 +297,7 @@ module.exports.load = async function (app, db) {
       // Verify the authentication response (v10+ API uses 'credential' not 'authenticator')
       const verification = await verifyAuthenticationResponse({
         response: req.body,
-        expectedChallenge: req.session.passkeyAuthenticationChallenge,
+        expectedChallenge,
         expectedOrigin,
         expectedRPID: rpID,
         requireUserVerification: false,
@@ -315,9 +318,6 @@ module.exports.load = async function (app, db) {
         where: { id: passkey.id },
         data: { counter: verification.authenticationInfo.newCounter }
       });
-
-      // Clean up session
-      delete req.session.passkeyAuthenticationChallenge;
 
       // Set session
       req.session.userinfo = {
@@ -355,7 +355,7 @@ module.exports.load = async function (app, db) {
       res.json({ success: true });
     } catch (error) {
       console.error('Error verifying passkey authentication:', error);
-      res.status(500).json({ error: 'Failed to verify passkey authentication: ' + error.message });
+      res.status(500).json({ error: 'Failed to verify passkey authentication' });
     }
   });
 };

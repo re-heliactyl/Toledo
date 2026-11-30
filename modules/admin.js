@@ -32,7 +32,7 @@ const HeliactylModule = {
   name: "Admin",
   version: "1.2.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "Administrative API module integrated with Skyport Panel v1",
   author: {
     name: "Matt James",
@@ -153,7 +153,8 @@ module.exports.load = async function (app, db) {
       const parsedConfig = TOML.parse(configContent);
 
       // Update name
-      parsedConfig.name = name;
+      parsedConfig.website = parsedConfig.website || {};
+      parsedConfig.website.name = name;
 
       // Convert back to TOML and write
       const updatedConfigContent = TOML.stringify(parsedConfig);
@@ -194,7 +195,8 @@ module.exports.load = async function (app, db) {
       const parsedConfig = TOML.parse(configContent);
 
       // Update logo
-      parsedConfig.logo = logo;
+      parsedConfig.website = parsedConfig.website || {};
+      parsedConfig.website.logo = logo;
 
       // Convert back to TOML and write
       const updatedConfigContent = TOML.stringify(parsedConfig);
@@ -340,17 +342,23 @@ module.exports.load = async function (app, db) {
 
   // Get specific backup
   app.get("/api/config/backups/:file", validate(schemas.fileParam, "params"), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const fileName = req.params.file.replace(/[^a-zA-Z0-9\-\.]/g, ''); // Basic sanitization
+      const fileName = path.basename(String(req.params.file || ''));
+      if (!/^config-\d+\.toml$/.test(fileName)) {
+        return res.status(400).json({ error: "Invalid backup filename" });
+      }
       const backupPath = path.join(process.cwd(), 'backups', fileName);
 
       const content = await fs.readFile(backupPath, 'utf8');
       res.type('text/plain').send(content);
     } catch (error) {
+      if (error?.code === 'ENOENT') {
+        return res.status(404).json({ error: "Backup file not found" });
+      }
       console.error("Error reading backup:", error);
       res.status(500).json({ error: "Internal server error" });
     }
@@ -358,12 +366,15 @@ module.exports.load = async function (app, db) {
 
   // Restore from backup
   app.post("/api/config/backups/:file/restore", validate(schemas.fileParam, 'params'), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const fileName = req.params.file.replace(/[^a-zA-Z0-9\-\.]/g, ''); // Basic sanitization
+      const fileName = path.basename(String(req.params.file || ''));
+      if (!/^config-\d+\.toml$/.test(fileName)) {
+        return res.status(400).json({ error: "Invalid backup filename" });
+      }
       const backupPath = path.join(process.cwd(), 'backups', fileName);
       const configPath = path.join(process.cwd(), 'config.toml');
 
@@ -396,6 +407,9 @@ module.exports.load = async function (app, db) {
         newBackup: newBackupPath
       });
     } catch (error) {
+      if (error?.code === 'ENOENT') {
+        return res.status(404).json({ error: "Backup file not found" });
+      }
       console.error("Error restoring backup:", error);
       res.status(500).json({ error: "Internal server error" });
     }
@@ -403,12 +417,15 @@ module.exports.load = async function (app, db) {
 
   // Delete backup
   app.delete("/api/config/backups/:file", validate(schemas.fileParam, 'params'), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const fileName = req.params.file.replace(/[^a-zA-Z0-9\-\.]/g, ''); // Basic sanitization
+      const fileName = path.basename(String(req.params.file || ''));
+      if (!/^config-\d+\.toml$/.test(fileName)) {
+        return res.status(400).json({ error: "Invalid backup filename" });
+      }
       const backupPath = path.join(process.cwd(), 'backups', fileName);
 
       // Verify backup exists
@@ -438,7 +455,7 @@ module.exports.load = async function (app, db) {
 
   // Check if reboot is needed
   app.get("/api/reboot/status", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -454,7 +471,7 @@ module.exports.load = async function (app, db) {
 
   // Improved reboot endpoint
   app.post("/api/reboot", validate(schemas.emptyPayload), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -548,7 +565,7 @@ module.exports.load = async function (app, db) {
   });
 
   // Get specific radar node
-  app.get("/api/radar/nodes/:id", validate(schemas.idParam, "params"), async (req, res) => {
+  app.get("/api/radar/nodes/:id", validate(schemas.stringIdParam, "params"), async (req, res) => {
     if (!await checkAdmin(req)) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -620,7 +637,10 @@ module.exports.load = async function (app, db) {
   });
 
   // Update radar node
-  app.patch("/api/radar/nodes/:id", validate(schemas.nodeUpdate), async (req, res) => {
+  app.patch(
+    "/api/radar/nodes/:id",
+    validateMultiple({ params: schemas.stringIdParam, body: schemas.nodeUpdate }),
+    async (req, res) => {
     if (!await checkAdmin(req)) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -654,7 +674,7 @@ module.exports.load = async function (app, db) {
   });
 
   // Delete radar node
-  app.delete("/api/radar/nodes/:id", validate(schemas.idParam, 'params'), async (req, res) => {
+  app.delete("/api/radar/nodes/:id", validate(schemas.stringIdParam, 'params'), async (req, res) => {
     if (!await checkAdmin(req)) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -741,7 +761,7 @@ module.exports.load = async function (app, db) {
   });
 
   // Get detections from a specific node
-  app.get("/api/radar/nodes/:id/detections", validate(schemas.idParam, "params"), async (req, res) => {
+  app.get("/api/radar/nodes/:id/detections", validate(schemas.stringIdParam, "params"), async (req, res) => {
     if (!await checkAdmin(req)) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -827,13 +847,17 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  app.post("/api/servers/:id/suspend", validate(schemas.serverIdParam, "params"), async (req, res) => {
+  app.post(
+    "/api/servers/:id/suspend",
+    validateMultiple({ params: schemas.serverIdParam, body: schemas.serverSuspend }),
+    async (req, res) => {
     if (!(await checkAdmin(req, "admin.servers.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const serverId = String(req.params.id);
+      const server = await skyport.application.servers.get(req.params.id);
+      const serverId = String(server.attributes.id);
       const actor = authz.getSessionUser(req);
       await markServerSuspended(db, serverId, {
         reason: req.body?.reason || "Suspended by administrator",
@@ -845,6 +869,9 @@ module.exports.load = async function (app, db) {
 
       res.json({ success: true });
     } catch (error) {
+      if (extractSkyportError(error).status === 404) {
+        return res.status(404).json({ error: "Server not found" });
+      }
       console.error("Error suspending server:", error);
       res.status(500).json({ error: "Internal server error" });
     }
@@ -856,7 +883,18 @@ module.exports.load = async function (app, db) {
     }
 
     try {
-      await clearServerSuspension(db, String(req.params.id));
+      let serverId = String(req.params.id);
+      try {
+        const server = await skyport.application.servers.get(serverId);
+        serverId = String(server.attributes.id);
+      } catch (err) {
+        if (extractSkyportError(err).status === 404) {
+          await clearServerSuspension(db, serverId);
+          return res.json({ success: true });
+        }
+        throw err;
+      }
+      await clearServerSuspension(db, serverId);
       res.json({ success: true });
     } catch (error) {
       console.error("Error unsuspending server:", error);
@@ -870,7 +908,16 @@ module.exports.load = async function (app, db) {
     }
 
     try {
-      const serverId = String(req.params.id);
+      let serverId = String(req.params.id);
+      let skyportOwnerId = null;
+      try {
+        const srv = await skyport.application.servers.get(serverId);
+        serverId = String(srv.attributes.id);
+        skyportOwnerId = srv.attributes.user_id ?? null;
+      } catch {
+        // Proceed with delete attempt if pre-lookup fails
+      }
+
       await skyport.application.servers.delete(serverId);
       await clearServerSuspension(db, serverId).catch(() => {});
 
@@ -880,8 +927,25 @@ module.exports.load = async function (app, db) {
         console.error("Failed to remove server subdomains:", subdomainError);
       }
 
+      await db.serverRenewal.deleteMany({ where: { serverIdentifier: serverId } }).catch(() => {});
+      await db.installedPlugin.deleteMany({ where: { serverId } }).catch(() => {});
+      await db.boost.deleteMany({ where: { serverId } }).catch(() => {});
+
+      if (skyportOwnerId) {
+        const localOwner = await db.user.findUnique({
+          where: { skyportId: Number(skyportOwnerId) },
+          select: { id: true },
+        }).catch(() => null);
+        if (localOwner) {
+          await cache.del(`ptero:user:${localOwner.id}:servers`).catch(() => {});
+        }
+      }
+
       res.json({ success: true });
     } catch (error) {
+      if (extractSkyportError(error).status === 404) {
+        return res.status(404).json({ error: "Server not found" });
+      }
       console.error("Error deleting server:", error);
       res.status(500).json({ error: "Internal server error" });
     }
@@ -1076,13 +1140,17 @@ module.exports.load = async function (app, db) {
       if (composedName) payload.name = composedName;
       if (email) payload.email = email;
       if (password) payload.password = password;
-      if (typeof is_admin === "boolean") {
-        payload.is_admin = is_admin;
-      } else if (typeof root_admin === "boolean") {
-        payload.is_admin = root_admin;
+      if (typeof is_admin === "boolean" || typeof root_admin === "boolean") {
+        if (!(await authz.getAdminStatus(req))) {
+          return res.status(403).json({ error: "Only root admins may modify platform admin status" });
+        }
+        payload.is_admin = typeof is_admin === "boolean" ? is_admin : root_admin;
       }
 
       const updated = await skyport.application.users.update(req.params.id, payload);
+      if (typeof payload.is_admin === "boolean" && req.session?.adminStatusCache) {
+        delete req.session.adminStatusCache;
+      }
       res.json(adaptUser(updated));
     } catch (error) {
       const err = extractSkyportError(error);
@@ -1119,7 +1187,7 @@ module.exports.load = async function (app, db) {
   });
 
   app.get("/api/users/:id/anti-vpn-allowlist", validate(schemas.userIdParam, "params"), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, "admin.settings.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -1159,8 +1227,12 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  app.post("/api/users/:id/anti-vpn-allowlist", adminWriteRateLimit, validate(schemas.adminAntiVpnAllowlistCreate), async (req, res) => {
-    if (!await checkAdmin(req)) {
+  app.post(
+    "/api/users/:id/anti-vpn-allowlist",
+    adminWriteRateLimit,
+    validateMultiple({ params: schemas.userIdParam, body: schemas.adminAntiVpnAllowlistCreate }),
+    async (req, res) => {
+    if (!(await checkAdmin(req, "admin.settings.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -1265,7 +1337,7 @@ module.exports.load = async function (app, db) {
   });
 
   app.delete("/api/users/:id/anti-vpn-allowlist/:entryId", validate(schemas.userAllowlistParam, 'params'), adminWriteRateLimit, async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, "admin.settings.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -1562,7 +1634,11 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  app.post("/api/users/:id/ban", adminWriteRateLimit, validate(schemas.adminBanUser), async (req, res) => {
+  app.post(
+    "/api/users/:id/ban",
+    adminWriteRateLimit,
+    validateMultiple({ params: schemas.userIdParam, body: schemas.adminBanUser }),
+    async (req, res) => {
     if (!(await authz.hasPermission(req, "admin.users.ban"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -1771,7 +1847,7 @@ module.exports.load = async function (app, db) {
 
         const updatedUser = await db.user.update({
           where: { id: user.id },
-          data: { coins: user.coins + coinsToAdd },
+          data: { coins: { increment: coinsToAdd } },
         });
 
         res.json({ success: true, coins: updatedUser.coins });
@@ -1786,7 +1862,7 @@ module.exports.load = async function (app, db) {
   app.patch(
     "/api/users/:id/coins",
     adminWriteRateLimit,
-    validate(schemas.adminSetCoins),
+    validateMultiple({ params: schemas.userIdParam, body: schemas.adminSetCoins }),
     async (req, res) => {
       if (!(await authz.hasPermission(req, "admin.users.manage"))) {
         return res.status(403).json({ error: "Unauthorized" });
@@ -1828,7 +1904,7 @@ module.exports.load = async function (app, db) {
   app.patch(
     "/api/users/:id/resources",
     adminWriteRateLimit,
-    validate(schemas.adminSetResources),
+    validateMultiple({ params: schemas.userIdParam, body: schemas.adminSetResources }),
     async (req, res) => {
       if (!(await authz.hasPermission(req, "admin.users.manage"))) {
         return res.status(403).json({ error: "Unauthorized" });

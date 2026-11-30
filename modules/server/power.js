@@ -9,6 +9,7 @@ const {
   isAuthenticated,
   ownsServer,
   requireServerPermission,
+  expandPermissions,
   sendCommandAndGetResponse,
 } = require("./core.js");
 const { validate, schemas } = require("../../handlers/validate");
@@ -56,6 +57,7 @@ module.exports.load = async function (app, db) {
    */
   router.post(
     "/server/:id/power",
+    validate(schemas.serverIdParam, "params"),
     isAuthenticated,
     ownsServer,
     validate(schemas.serverPower),
@@ -71,13 +73,14 @@ module.exports.load = async function (app, db) {
           kill: ["control.kill", "control.stop"],
         };
         const requiredPerms = signalPerms[signal] || [];
+        const expandedPerms = expandPermissions(req.serverPermissions || []);
 
         if (
           !req.isOwner &&
           requiredPerms.length > 0 &&
-          !req.serverPermissions?.includes("*") &&
-          !req.serverPermissions?.includes("admin") &&
-          !requiredPerms.some((perm) => req.serverPermissions?.includes(perm))
+          !expandedPerms.has("*") &&
+          !expandedPerms.has("admin") &&
+          !requiredPerms.some((perm) => expandedPerms.has(perm))
         ) {
           return res.status(403).json({
             error: "You do not have permission to perform this power action",
@@ -107,6 +110,7 @@ module.exports.load = async function (app, db) {
    */
   router.post(
     "/server/:id/command",
+    validate(schemas.serverIdParam, "params"),
     isAuthenticated,
     requireServerPermission("control.console"),
     validate(schemas.serverCommand),
@@ -119,7 +123,7 @@ module.exports.load = async function (app, db) {
           return res.status(403).json({ error: "Server is suspended" });
         }
 
-        await sendCommandAndGetResponse(serverId, command);
+        await sendCommandAndGetResponse(serverId, command, 250);
         await recordServerActivity(db, req, serverId, "server.command", { command });
 
         res.json({ success: true, message: "Command sent successfully" });

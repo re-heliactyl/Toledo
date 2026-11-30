@@ -21,7 +21,7 @@ const HeliactylModule = {
   name: "Bundles",
   version: "1.3.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "Bundle subscriptions (Auto Renew, Upgraded Pack, God Pack)",
   author: {
     name: "aachul123",
@@ -376,9 +376,12 @@ class BundleManager {
     return null;
   }
 
-  async verifyCheckoutSession(sessionId) {
+  async verifyCheckoutSession(sessionId, expectedUserId = null) {
     const session = await getStripe().checkout.sessions.retrieve(sessionId, { expand: ['subscription', 'total_details.breakdown'] });
     if (session.mode !== 'subscription') throw new BundleError('Not a subscription', 'INVALID_SESSION');
+    if (expectedUserId && session.metadata?.userId !== expectedUserId) {
+      throw new BundleError('Session does not belong to current user', 'FORBIDDEN');
+    }
     if (session.payment_status !== 'paid' && session.payment_status !== 'no_payment_required') throw new BundleError('Payment not completed', 'PAYMENT_NOT_COMPLETE');
     const discountId = session.metadata.discountId || await this.findStripeCheckoutDiscountId(session);
     const result = await this.activatePack(session.metadata.userId, session.metadata.bundleType, session.subscription?.id || null, session.customer?.toString() || null, {
@@ -852,10 +855,11 @@ module.exports.load = function (app, db) {
       if (!authz.hasUserSession(req)) return res.status(401).json({ error: 'Unauthorized' });
       const { session_id } = req.query;
       if (!session_id) return res.status(400).json({ error: 'Missing session_id' });
-      const r = await mgr.verifyCheckoutSession(session_id);
+      const userId = authz.getSessionUser(req).id;
+      const r = await mgr.verifyCheckoutSession(session_id, userId);
       res.json({ success: true, type: r.type, expiresAt: r.expiresAt });
     } catch (e) {
-      if (e.name === 'BundleError') return res.status(400).json({ error: e.message, code: e.code });
+      if (e.name === 'BundleError') return res.status(e.code === 'FORBIDDEN' ? 403 : 400).json({ error: e.message, code: e.code });
       console.error('[BUNDLES] Verify error:', e);
       res.status(500).json({ error: 'Failed to verify checkout' });
     }

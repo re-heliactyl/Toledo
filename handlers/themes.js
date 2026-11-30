@@ -102,14 +102,19 @@ function createThemeService(db, options = {}) {
 
     // Coalesce concurrent cache misses into a single DB read.
     if (!pendingSettingsRead) {
-      pendingSettingsRead = readSettingsFromDb()
+      const readPromise = readSettingsFromDb()
         .then((value) => {
-          settingsCache.set("settings", value);
+          if (pendingSettingsRead === readPromise) {
+            settingsCache.set("settings", value);
+          }
           return value;
         })
         .finally(() => {
-          pendingSettingsRead = null;
+          if (pendingSettingsRead === readPromise) {
+            pendingSettingsRead = null;
+          }
         });
+      pendingSettingsRead = readPromise;
     }
 
     return pendingSettingsRead;
@@ -126,6 +131,7 @@ function createThemeService(db, options = {}) {
       update: { value },
     });
 
+    pendingSettingsRead = null;
     settingsCache.set("settings", next);
     return next;
   }

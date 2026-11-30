@@ -14,7 +14,7 @@ const HeliactylModule = {
   name: "Extras",
   version: "1.2.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "Panel password & redirect utilities integrated with Skyport Panel v1",
   author: {
     name: "Matt James",

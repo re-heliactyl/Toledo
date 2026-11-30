@@ -8,11 +8,27 @@ const express = require("express");
 const { isAuthenticated, requireServerPermission } = require("./core.js");
 const { validate, schemas } = require("../../handlers/validate");
 const { recordServerActivity } = require("../../handlers/activityLog");
+const { isServerSuspended } = require("../../handlers/suspensions");
 const {
   skyport,
   adaptCargoVariables,
   extractSkyportError,
 } = require("../../handlers/skyportRuntime");
+
+const serverVariableQueues = new Map();
+
+function enqueueServerVariableUpdate(serverId, fn) {
+  const key = String(serverId);
+  const previous = serverVariableQueues.get(key) || Promise.resolve();
+  const next = previous.catch(() => {}).then(fn);
+  const cleanup = next.finally(() => {
+    if (serverVariableQueues.get(key) === cleanup) {
+      serverVariableQueues.delete(key);
+    }
+  });
+  serverVariableQueues.set(key, cleanup);
+  return next;
+}
 
 function respondWithUpstreamError(res, error, fallbackMessage) {
   const extracted = extractSkyportError(error);
@@ -131,28 +147,42 @@ module.exports.load = async function (app, db) {
         const serverId = req.serverIdentifier || req.params.id;
         const { key, value } = req.body;
 
-        const serverEnvelope = await skyport.application.servers.get(serverId);
-        const serverAttrs = serverEnvelope.attributes;
-        const cargoEnvelope = await skyport.application.cargo.get(serverAttrs.cargo_id);
-        const cargoVariables = cargoEnvelope.attributes.variables || [];
-
-        const variableDef = cargoVariables.find((v) => v.env_variable === key);
-        if (!variableDef) {
-          return res.status(404).json({ error: `Variable "${key}" is not defined on this Cargo` });
+        if (await isServerSuspended(db, serverId)) {
+          return res.status(403).json({ error: "Server is suspended" });
         }
 
-        if (variableDef.user_editable === false) {
-          return res.status(403).json({ error: `Variable "${key}" cannot be edited` });
-        }
+        const outcome = await enqueueServerVariableUpdate(serverId, async () => {
+          const serverEnvelope = await skyport.application.servers.get(serverId);
+          const serverAttrs = serverEnvelope.attributes;
+          const cargoEnvelope = await skyport.application.cargo.get(serverAttrs.cargo_id);
+          const cargoVariables = cargoEnvelope.attributes.variables || [];
 
-        const mergedVariables = {
-          ...(serverAttrs.variables || {}),
-          [key]: String(value),
-        };
+          const variableDef = cargoVariables.find((v) => v.env_variable === key);
+          if (!variableDef) {
+            return { status: 404, body: { error: `Variable "${key}" is not defined on this Cargo` } };
+          }
 
-        const updatedEnvelope = await skyport.application.servers.updateStartup(serverId, {
-          variables: mergedVariables,
+          if (variableDef.user_editable === false) {
+            return { status: 403, body: { error: `Variable "${key}" cannot be edited` } };
+          }
+
+          const mergedVariables = {
+            ...(serverAttrs.variables || {}),
+            [key]: String(value),
+          };
+
+          const updatedEnvelope = await skyport.application.servers.updateStartup(serverId, {
+            variables: mergedVariables,
+          });
+
+          return { status: 200, variableDef, mergedVariables, updatedEnvelope };
         });
+
+        if (outcome.status !== 200) {
+          return res.status(outcome.status).json(outcome.body);
+        }
+
+        const { variableDef, mergedVariables, updatedEnvelope } = outcome;
 
         await recordServerActivity(db, req, serverId, "settings.variable", { key, value });
 

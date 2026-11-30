@@ -177,17 +177,11 @@ async function fetchServerSubusers(serverId) {
 async function fetchSubuserPermissions(panelUser, serverId) {
   const subusers = await fetchServerSubusers(serverId);
   const panelEmail = panelUser?.email ? String(panelUser.email).trim().toLowerCase() : "";
-  const panelUsername = panelUser?.username ? String(panelUser.username).trim().toLowerCase() : "";
 
   const matched = subusers.find((u) => {
     const attr = u.attributes || {};
     const attrEmail = attr.email ? String(attr.email).trim().toLowerCase() : "";
-    const attrUsername = attr.username ? String(attr.username).trim().toLowerCase() : "";
-
-    return (
-      (panelEmail && attrEmail && attrEmail === panelEmail) ||
-      (panelUsername && attrUsername && attrUsername === panelUsername)
-    );
+    return Boolean(panelEmail && attrEmail && attrEmail === panelEmail);
   });
 
   if (matched) {
@@ -260,12 +254,13 @@ const ownsServer = async (req, res, next) => {
     // FORCE CHECK
     try {
       const forced = await db.subuserServer.findFirst({
-        where: { serverId: String(serverId), source: "forced" },
+        where: { serverId: String(serverId), userId: sessionUser.id, source: "forced" },
       });
-      if (forced && forced.userId === sessionUser.id) {
+      if (forced) {
         req.isOwner = true;
         req.serverPermissions = ["*"];
-        req.serverIdentifier = String(serverId);
+        const normalizedId = /^\d+$/.test(String(serverId)) ? String(Number(serverId)) : String(serverId);
+        req.serverIdentifier = normalizedId;
         return next();
       }
     } catch (error) {
@@ -277,7 +272,8 @@ const ownsServer = async (req, res, next) => {
     if (subuserResult.isSubuser) {
       req.isOwner = false;
       req.serverPermissions = subuserResult.permissions;
-      const canonicalIdentifier = subuserResult.serverIdentifier || String(serverId);
+      const rawId = subuserResult.serverIdentifier || String(serverId);
+      const canonicalIdentifier = /^\d+$/.test(String(rawId)) ? String(Number(rawId)) : String(rawId);
       req.serverIdentifier = canonicalIdentifier;
       if (req.params) {
         if (req.params.id) req.params.id = canonicalIdentifier;
@@ -289,14 +285,10 @@ const ownsServer = async (req, res, next) => {
     // FALLBACK DATABASE CHECK: Check if registered in local db
     let dbSubuser = false;
     try {
-      const panelUsername = panelUser.username || panelUser.name;
       const userId = sessionUser.id;
       const orConditions = [{ userId }];
-      if (panelUsername) {
-        orConditions.push({ user: { panelUsername } });
-      }
       if (panelUser.email) {
-        orConditions.push({ user: { email: panelUser.email } });
+        orConditions.push({ user: { email: String(panelUser.email).trim().toLowerCase() } });
       }
 
       const exists = await db.subuserServer.findFirst({
@@ -316,7 +308,8 @@ const ownsServer = async (req, res, next) => {
     if (dbSubuser) {
       req.isOwner = false;
       req.serverPermissions = subuserResult.permissions || [];
-      const canonicalIdentifier = subuserResult.serverIdentifier || String(serverId);
+      const rawId = subuserResult.serverIdentifier || String(serverId);
+      const canonicalIdentifier = /^\d+$/.test(String(rawId)) ? String(Number(rawId)) : String(rawId);
       req.serverIdentifier = canonicalIdentifier;
       if (req.params) {
         if (req.params.id) req.params.id = canonicalIdentifier;
@@ -540,6 +533,7 @@ async function withServerWebSocket(serverId, callback, retries = 2) {
       });
     } catch (error) {
       if (attempt < retries) {
+        invalidateWebSocketCredentials(serverId);
         console.warn(
           `WebSocket attempt ${attempt + 1}/${retries + 1} failed for server ${serverId}, retrying...`,
         );
@@ -587,6 +581,7 @@ module.exports = {
   isAuthenticated,
   ownsServer,
   isServerOwner,
+  expandPermissions,
   requireServerPermission,
   fetchServerSubusers,
   fetchSubuserPermissions,

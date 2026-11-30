@@ -4,7 +4,7 @@ Rules governing all backend communication between Toledo and Skyport Panel v1 (`
 
 ## When this applies
 
-- Modifying or adding any route, handler, or background job in `Toledo/handlers/` or `Toledo/modules/` that communicates with the game server panel.
+- Modifying or adding any route, handler, or background job in `handlers/` or `modules/` that communicates with the game server panel.
 - Updating Prisma models synced with Skyport (`User`, `EggConfig`, `LocationConfig`, `NodeConfig`, `ServerSuspension`).
 
 ## Rules

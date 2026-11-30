@@ -34,6 +34,9 @@ function computeCacheTtlMs(expiresAtIso) {
     const parsedExpiry = Date.parse(expiresAtIso);
     if (Number.isFinite(parsedExpiry)) {
       const remaining = parsedExpiry - Date.now() - EXPIRY_SAFETY_BUFFER_MS;
+      if (remaining <= 0) {
+        return 0;
+      }
       if (remaining > MIN_WEBSOCKET_CREDENTIAL_TTL_MS) {
         return Math.min(MAX_WEBSOCKET_CREDENTIAL_TTL_MS, remaining);
       }
@@ -94,10 +97,12 @@ async function fetchWebSocketCredentials({ serverId }) {
       };
 
       const ttlMs = computeCacheTtlMs(attrs.expires_at);
-      websocketCredentialCache.set(key, {
-        data: payload,
-        expiresAt: Date.now() + ttlMs,
-      });
+      if (ttlMs > 0) {
+        websocketCredentialCache.set(key, {
+          data: payload,
+          expiresAt: Date.now() + ttlMs,
+        });
+      }
 
       return payload;
     })

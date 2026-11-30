@@ -8,7 +8,7 @@ const HeliactylModule = {
   name: "Themes",
   version: "1.0.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "Dashboard UI themes: operator default theme and God Pack personal theme selection",
   author: {
     name: "aachul123",

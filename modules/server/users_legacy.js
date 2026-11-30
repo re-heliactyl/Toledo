@@ -25,6 +25,13 @@ const HeliactylModule = {
     email: "me@ether.pizza",
     url: "https://ether.pizza",
   },
+  contributors: [
+    {
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
+  ],
   dependencies: [{ name: "server/core", optional: false }],
   permissions: [],
   routes: [],

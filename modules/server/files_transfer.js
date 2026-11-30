@@ -5,12 +5,15 @@
 /* --------------------------------------------- */
 
 const express = require("express");
+const fs = require("fs");
+const os = require("os");
 const multer = require("multer");
 const path = require("path");
 const { isAuthenticated, requireServerPermission } = require("./core.js");
 const { validate, schemas } = require("../../handlers/validate");
 const cache = require("../../handlers/cache");
 const { recordServerActivity } = require("../../handlers/activityLog");
+const { isServerSuspended } = require("../../handlers/suspensions");
 const {
   skyport,
   normalizeSkyportPath,
@@ -21,8 +24,22 @@ const {
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB (Skyport Panel limit)
 
+function buildExternalUrl(req, relativePath) {
+  const host = req.get("host");
+  if (host) {
+    return `${req.protocol}://${host}${relativePath}`;
+  }
+  return relativePath;
+}
+
 const upload = multer({
-  storage: multer.memoryStorage(),
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, os.tmpdir()),
+    filename: (_req, file, cb) => {
+      const safeBase = path.posix.basename(String(file.originalname || "upload")).replace(/[^a-zA-Z0-9._-]/g, "_");
+      cb(null, `toledo-up-${Date.now()}-${Math.random().toString(36).slice(2, 10)}-${safeBase}`);
+    },
+  }),
   limits: {
     fileSize: MAX_UPLOAD_BYTES,
     files: 20,
@@ -83,6 +100,7 @@ module.exports.load = async function (app, db) {
   router.get(
     "/server/:id/files/upload",
     validate(schemas.serverIdParam, "params"),
+    validate(schemas.directoryQuery, "query"),
     isAuthenticated,
     requireServerPermission("file.create"),
     async (req, res) => {
@@ -90,17 +108,19 @@ module.exports.load = async function (app, db) {
         const serverId = req.serverIdentifier || req.params.id;
         const directory = normalizeSkyportPath(String(req.query.directory || req.query.path || ""));
         const query = directory ? `?directory=${encodeURIComponent(directory)}` : "";
+        const relativeUrl = `/api/server/${encodeURIComponent(String(serverId))}/files/upload${query}`;
 
         res.json({
           object: "signed_url",
           attributes: {
-            url: `/api/server/${encodeURIComponent(String(serverId))}/files/upload${query}`,
+            url: buildExternalUrl(req, relativeUrl),
           },
         });
       } catch (error) {
         const extracted = extractSkyportError(error);
         console.error("Error getting upload URL:", extracted.message);
-        res.status(500).json({ error: "Internal server error" });
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
       }
     },
   );
@@ -109,9 +129,14 @@ module.exports.load = async function (app, db) {
   router.post(
     "/server/:id/files/upload",
     validate(schemas.serverIdParam, "params"),
+    validate(schemas.directoryQuery, "query"),
     isAuthenticated,
     requireServerPermission("file.create"),
-    (req, res, next) => {
+    async (req, res, next) => {
+      const serverId = req.serverIdentifier || req.params.id;
+      if (await isServerSuspended(db, serverId)) {
+        return res.status(403).json({ error: "Server is suspended" });
+      }
       upload.fields([
         { name: "file", maxCount: 20 },
         { name: "files", maxCount: 20 },
@@ -124,16 +149,16 @@ module.exports.load = async function (app, db) {
       });
     },
     async (req, res) => {
+      const uploadedFiles = [
+        ...((req.files && req.files.file) || []),
+        ...((req.files && req.files.files) || []),
+      ];
+
       try {
         const serverId = req.serverIdentifier || req.params.id;
         const dirPath = normalizeSkyportPath(
           String(req.query.directory || req.body?.path || req.body?.directory || ""),
         );
-
-        const uploadedFiles = [
-          ...((req.files && req.files.file) || []),
-          ...((req.files && req.files.files) || []),
-        ];
 
         if (uploadedFiles.length === 0) {
           return res.status(400).json({ error: "At least one file is required" });
@@ -141,14 +166,23 @@ module.exports.load = async function (app, db) {
 
         const uploadedNames = [];
         for (const file of uploadedFiles) {
-          await skyport.client.files.upload(
-            serverId,
-            dirPath,
-            file.buffer,
-            file.originalname,
-            file.mimetype || "application/octet-stream",
-          );
-          uploadedNames.push(file.originalname);
+          const safeName = path.posix.basename(String(file.originalname || "file")).replace(/\0/g, "");
+          if (!safeName || safeName === "." || safeName === "..") {
+            return res.status(400).json({ error: "Invalid uploaded filename" });
+          }
+          const stream = fs.createReadStream(file.path);
+          try {
+            await skyport.client.files.upload(
+              serverId,
+              dirPath,
+              stream,
+              safeName,
+              file.mimetype || "application/octet-stream",
+            );
+          } finally {
+            stream.destroy();
+          }
+          uploadedNames.push(safeName);
         }
 
         await invalidateFolderSizeCache(serverId);
@@ -166,6 +200,10 @@ module.exports.load = async function (app, db) {
         console.error("Error uploading files:", extracted.message);
         const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
         res.status(status).json({ error: extracted.message || "Internal server error" });
+      } finally {
+        await Promise.all(
+          uploadedFiles.map((f) => (f?.path ? fs.promises.unlink(f.path).catch(() => {}) : Promise.resolve())),
+        );
       }
     },
   );

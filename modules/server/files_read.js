@@ -49,6 +49,14 @@ function sanitizeDownloadFilename(filePath) {
   return base.replace(/["\\\r\n]/g, "_") || "download";
 }
 
+function buildExternalUrl(req, relativePath) {
+  const host = req.get("host");
+  if (host) {
+    return `${req.protocol}://${host}${relativePath}`;
+  }
+  return relativePath;
+}
+
 module.exports.HeliactylModule = HeliactylModule;
 module.exports.load = async function (app) {
   const router = express.Router();
@@ -57,6 +65,7 @@ module.exports.load = async function (app) {
   router.get(
     "/server/:id/files/contents",
     validate(schemas.serverIdParam, "params"),
+    validate(schemas.filePathQuery, "query"),
     isAuthenticated,
     requireServerPermission("file.read"),
     async (req, res) => {
@@ -89,6 +98,7 @@ module.exports.load = async function (app) {
   router.get(
     "/server/:id/files/download/raw",
     validate(schemas.serverIdParam, "params"),
+    validate(schemas.filePathQuery, "query"),
     isAuthenticated,
     requireServerPermission("file.read"),
     async (req, res) => {
@@ -124,6 +134,7 @@ module.exports.load = async function (app) {
   router.get(
     "/server/:id/files/download",
     validate(schemas.serverIdParam, "params"),
+    validate(schemas.filePathQuery, "query"),
     isAuthenticated,
     requireServerPermission("file.read"),
     async (req, res) => {
@@ -139,11 +150,11 @@ module.exports.load = async function (app) {
           return res.status(400).json({ error: "Invalid file path" });
         }
 
-        const downloadUrl = `/api/server/${encodeURIComponent(String(serverId))}/files/download/raw?file=${encodeURIComponent(normalizedFile)}`;
+        const relativeUrl = `/api/server/${encodeURIComponent(String(serverId))}/files/download/raw?file=${encodeURIComponent(normalizedFile)}`;
         res.json({
           object: "signed_url",
           attributes: {
-            url: downloadUrl,
+            url: buildExternalUrl(req, relativeUrl),
           },
         });
       } catch (error) {

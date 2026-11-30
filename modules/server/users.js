@@ -7,7 +7,7 @@
 const express = require("express");
 const {
   isAuthenticated,
-  ownsServer,
+  isServerOwner,
   requireServerPermission,
   invalidateServerAccessCache,
 } = require("./core.js");
@@ -84,11 +84,7 @@ async function updateSubuserInfo(serverId, serverOwnerId) {
       if (!user) {
         const orFilters = [];
         if (attrs.email) {
-          orFilters.push({ email: attrs.email });
-        }
-        if (attrs.username) {
-          orFilters.push({ panelUsername: attrs.username });
-          orFilters.push({ username: attrs.username });
+          orFilters.push({ email: attrs.email.toLowerCase() });
         }
         if (orFilters.length > 0) {
           user = await db.user.findFirst({ where: { OR: orFilters } });
@@ -143,7 +139,9 @@ module.exports.load = async function (app, _db) {
         const rawSubusers = await skyport.client.subusers.listAll(serverId);
         const adapted = rawSubusers.map((entry) => adaptSubuser(entry));
 
-        await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
+        if (req.isOwner) {
+          await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
+        }
 
         res.json({
           object: "list",
@@ -158,12 +156,12 @@ module.exports.load = async function (app, _db) {
     },
   );
 
-  // POST /api/server/:id/users - Add subuser
+  // POST /api/server/:id/users - Add subuser (owner only)
   router.post(
     "/server/:id/users",
     validate(schemas.serverIdParam, "params"),
     isAuthenticated,
-    ownsServer,
+    isServerOwner,
     validate(schemas.subuserCreate),
     async (req, res) => {
       try {
@@ -186,7 +184,9 @@ module.exports.load = async function (app, _db) {
         );
         const adapted = adaptSubuser(created);
 
-        await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
+        if (req.isOwner) {
+          await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
+        }
         await recordServerActivity(db, req, serverId, "user.create", {
           email,
           username: adapted.attributes.username,
@@ -202,12 +202,12 @@ module.exports.load = async function (app, _db) {
     },
   );
 
-  // PATCH /api/server/:id/users/:userId - Update subuser permissions
+  // PATCH /api/server/:id/users/:userId - Update subuser permissions (owner only)
   router.patch(
     "/server/:id/users/:userId",
     validate(schemas.subuserIdParam, "params"),
     isAuthenticated,
-    ownsServer,
+    isServerOwner,
     validate(schemas.subuserUpdate),
     async (req, res) => {
       try {
@@ -234,12 +234,12 @@ module.exports.load = async function (app, _db) {
     },
   );
 
-  // DELETE /api/server/:id/users/:userId - Remove subuser
+  // DELETE /api/server/:id/users/:userId - Remove subuser (owner only)
   router.delete(
     "/server/:id/users/:userId",
     validate(schemas.subuserIdParam, "params"),
     isAuthenticated,
-    ownsServer,
+    isServerOwner,
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
@@ -250,7 +250,9 @@ module.exports.load = async function (app, _db) {
         await db.subuserServer.deleteMany({
           where: { serverId: String(serverId), source: "subuser" },
         });
-        await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
+        if (req.isOwner) {
+          await updateSubuserInfo(serverId, authz.getSessionUser(req).id);
+        }
 
         invalidateServerAccessCache(serverId);
         await recordServerActivity(db, req, serverId, "user.delete", { userId });

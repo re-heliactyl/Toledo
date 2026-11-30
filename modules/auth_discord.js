@@ -33,7 +33,7 @@ const HeliactylModule = {
   name: "Discord OAuth2",
   version: "1.3.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "Discord OAuth2 authentication integrated with Skyport Panel v1",
   author: {
     name: "Matt James",
@@ -259,7 +259,7 @@ module.exports.load = async function (app, db) {
         return redirectAuthError("discord_missing_code");
       }
 
-      if (state !== req.session.oauthState) {
+      if (!state || !req.session.oauthState || state !== req.session.oauthState) {
         return redirectAuthError("discord_session_expired");
       }
 
@@ -294,7 +294,7 @@ module.exports.load = async function (app, db) {
 
         const userData = userResponse.data;
 
-        if (!userData.email) {
+        if (!userData.email || userData.verified !== true) {
           return redirectAuthError("discord_email_unavailable");
         }
 

@@ -2,9 +2,10 @@
 
 const express = require("express");
 const axios = require("axios");
-const { isAuthenticated, ownsServer } = require("./core.js");
+const { isAuthenticated, requireServerPermission } = require("./core.js");
 const { validate, schemas } = require("../../handlers/validate");
 const { recordServerActivity } = require("../../handlers/activityLog");
+const { isServerSuspended } = require("../../handlers/suspensions");
 const {
   skyport,
   adaptFileEntry,
@@ -25,6 +26,13 @@ const HeliactylModule = {
     email: "me@ether.pizza",
     url: "https://ether.pizza",
   },
+  contributors: [
+    {
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
+  ],
   dependencies: [{ name: "server/core", optional: false }],
   permissions: [],
   routes: [],
@@ -100,11 +108,20 @@ module.exports.load = async function (app, db) {
     external_url: getInstalledPluginExternalUrl(plugin.pluginId, plugin.platform),
   });
 
+  const MAX_CACHE_ENTRIES = 200;
   const cache = {
     plugins: {},
     categories: {},
     platforms: ["spigot", "bukkit", "modrinth"],
     ttl: 15 * 60 * 1000,
+  };
+
+  const setBoundedCache = (key, data) => {
+    const keys = Object.keys(cache).filter((k) => k !== "plugins" && k !== "categories" && k !== "platforms" && k !== "ttl");
+    if (keys.length >= MAX_CACHE_ENTRIES) {
+      delete cache[keys[0]];
+    }
+    cache[key] = { timestamp: Date.now(), data };
   };
 
   const isCacheValid = (key) => {
@@ -269,10 +286,7 @@ module.exports.load = async function (app, db) {
         }));
       }
 
-      cache[cacheKey] = {
-        timestamp: Date.now(),
-        data: plugins,
-      };
+      setBoundedCache(cacheKey, plugins);
 
       res.json(plugins);
     } catch (error) {
@@ -366,10 +380,7 @@ module.exports.load = async function (app, db) {
         }));
       }
 
-      cache[cacheKey] = {
-        timestamp: Date.now(),
-        data: plugins,
-      };
+      setBoundedCache(cacheKey, plugins);
 
       res.json(plugins);
     } catch (error) {
@@ -475,10 +486,7 @@ module.exports.load = async function (app, db) {
           };
         }
 
-        cache[cacheKey] = {
-          timestamp: Date.now(),
-          data: pluginDetails,
-        };
+        setBoundedCache(cacheKey, pluginDetails);
 
         res.json(pluginDetails);
       } catch (error) {
@@ -493,7 +501,7 @@ module.exports.load = async function (app, db) {
     "/plugins/scan/:serverId",
     validate(schemas.serverIdParam, "params"),
     isAuthenticated,
-    ownsServer,
+    requireServerPermission("file.read"),
     async (req, res) => {
       const serverId = req.serverIdentifier || req.params.serverId || req.params.id;
 
@@ -566,24 +574,32 @@ module.exports.load = async function (app, db) {
     "/plugins/install/:serverId",
     validate(schemas.serverIdParam, "params"),
     isAuthenticated,
-    ownsServer,
+    requireServerPermission(["file.create", "file.update"]),
     validate(schemas.pluginInstall),
     async (req, res) => {
       const serverId = req.serverIdentifier || req.params.serverId || req.params.id;
       const { pluginId, platform = "spigot" } = req.body;
+
+      if (!/^[a-zA-Z0-9_-]+$/.test(String(pluginId))) {
+        return res.status(400).json({ error: "Invalid plugin ID format" });
+      }
+
+      if (await isServerSuspended(db, serverId)) {
+        return res.status(403).json({ error: "Server is suspended" });
+      }
 
       try {
         let downloadUrl;
         let pluginName;
 
         if (platform === "spigot") {
-          const pluginDetails = await axios.get(`${SPIGOT_API_BASE}/resources/${pluginId}`);
+          const pluginDetails = await axios.get(`${SPIGOT_API_BASE}/resources/${pluginId}`, { timeout: 15_000 });
           pluginName = pluginDetails.data.name.replace(/[^a-zA-Z0-9-_]/g, "_");
           downloadUrl = `https://api.spiget.org/v2/resources/${pluginId}/download`;
         } else if (platform === "modrinth") {
           const [pluginDetails, versions] = await Promise.all([
-            axios.get(`${MODRINTH_API_BASE}/project/${pluginId}`),
-            axios.get(`${MODRINTH_API_BASE}/project/${pluginId}/version`),
+            axios.get(`${MODRINTH_API_BASE}/project/${pluginId}`, { timeout: 15_000 }),
+            axios.get(`${MODRINTH_API_BASE}/project/${pluginId}/version`, { timeout: 15_000 }),
           ]);
 
           if (versions.data.length === 0) {
@@ -597,12 +613,18 @@ module.exports.load = async function (app, db) {
           }
 
           downloadUrl = latestVersion.files[0].url;
+          const parsedDl = new URL(downloadUrl);
+          if (parsedDl.protocol !== "https:" || parsedDl.hostname !== "cdn.modrinth.com") {
+            return res.status(400).json({ error: "Untrusted plugin download host" });
+          }
         } else {
           return res.status(400).json({ error: "Platform not supported for installation" });
         }
 
         const pluginResponse = await axios.get(downloadUrl, {
           responseType: "arraybuffer",
+          timeout: 60_000,
+          maxContentLength: 100 * 1024 * 1024,
         });
         const pluginBuffer = Buffer.from(pluginResponse.data);
 
@@ -704,7 +726,7 @@ module.exports.load = async function (app, db) {
     "/plugins/untrack/:serverId",
     validate(schemas.serverIdParam, "params"),
     isAuthenticated,
-    ownsServer,
+    requireServerPermission(["file.create", "file.update"]),
     validate(schemas.pluginUntrack),
     async (req, res) => {
       const serverId = req.serverIdentifier || req.params.serverId || req.params.id;

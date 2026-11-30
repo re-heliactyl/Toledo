@@ -358,11 +358,15 @@ async function runTests() {
     assert.ok(normalizedPerms.includes("backup.restore"));
     assert.ok(!normalizedPerms.includes("websocket.connect"));
     assert.ok(!normalizedPerms.includes("invalid.permission.foo"));
-    console.log("PASS 9: Subuser permission normalization verified");
+    assert.throws(() => normalizeSkyportSubuserPermissions(["invalid.only"]), /No valid Skyport subuser permissions/i);
+    assert.throws(() => normalizeSkyportSubuserPermissions([]), /At least one subuser permission/i);
+    console.log("PASS 9: Subuser permission normalization & fail-closed validation verified");
 
-    // 10. Path utilities
+    // 10. Path utilities & traversal rejection
     assert.strictEqual(normalizeSkyportPath("/plugins//config/"), "plugins/config");
     assert.strictEqual(normalizeSkyportPath("/"), "");
+    assert.throws(() => normalizeSkyportPath("../../etc/passwd"), /Path traversal/i);
+    assert.throws(() => normalizeSkyportPath("plugins/\0evil"), /null bytes/i);
     assert.strictEqual(joinSkyportPath("/plugins/", "/WorldEdit.jar"), "plugins/WorldEdit.jar");
     assert.deepStrictEqual(splitSkyportParentAndName("plugins/a/b.yml"), {
       parent: "plugins/a",

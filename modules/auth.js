@@ -36,7 +36,7 @@ const HeliactylModule = {
   name: "Authentication",
   version: "1.2.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "Core authentication module integrated with Skyport Panel v1",
   author: {
     name: "Matt James",
@@ -87,21 +87,10 @@ async function createSkyportAccount(username, email, attempt = 0) {
     };
   } catch (error) {
     const err = extractSkyportError(error);
-    if (err.status === 422) {
-      // Check if user already exists in Skyport with this exact email
-      const existing = await skyport.application.users.findByEmail(normalizedEmail).catch(() => null);
-      if (existing) {
-        return {
-          id: existing.attributes.id,
-          password: null,
-        };
-      }
-
-      if (attempt < 3 && normalizedEmail.includes("@")) {
-        const suffix = crypto.randomBytes(2).toString("hex");
-        const [localPart, domainPart] = normalizedEmail.split("@");
-        return createSkyportAccount(displayName, `${localPart}+${suffix}@${domainPart}`, attempt + 1);
-      }
+    if (err.status === 422 && attempt < 3 && normalizedEmail.includes("@")) {
+      const suffix = crypto.randomBytes(2).toString("hex");
+      const [localPart, domainPart] = normalizedEmail.split("@");
+      return createSkyportAccount(displayName, `${localPart}+${suffix}@${domainPart}`, attempt + 1);
     }
     console.error("[Skyport] Failed to create account:", err.message);
     throw error;
@@ -571,15 +560,31 @@ module.exports.load = async function (app, db) {
 
       try {
         let skyportId = user.skyportId;
-        if (!skyportId) {
+        let panelUser = null;
+
+        if (skyportId) {
+          try {
+            panelUser = await loadAdaptedPanelUser(skyportId);
+          } catch (err) {
+            if (extractSkyportError(err).status !== 404) {
+              throw err;
+            }
+          }
+        }
+
+        if (!panelUser) {
           const account = await createSkyportAccount(user.username, user.email);
           skyportId = account.id;
           await db.user.update({
             where: { id: user.id },
-            data: { skyportId },
+            data: {
+              skyportId,
+              ...(account.password ? { sftpPassword: account.password } : {}),
+            },
           });
+          panelUser = await loadAdaptedPanelUser(skyportId);
         }
-        const panelUser = await loadAdaptedPanelUser(skyportId);
+
         setPanelSession(req, panelUser.attributes);
       } catch (err) {
         console.error("[Skyport] Failed to load panel user during magic login:", err);

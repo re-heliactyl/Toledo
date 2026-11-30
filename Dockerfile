@@ -14,7 +14,7 @@ ENV PUPPETEER_SKIP_DOWNLOAD=true
 RUN npm install -g pnpm@9 && pnpm install --frozen-lockfile || npm install
 # Prebuilt sqlite3 binaries need a newer glibc than node:20-slim ships: compile every copy from source
 RUN for dir in /app/node_modules/.pnpm/sqlite3@*/node_modules/sqlite3 /app/node_modules/sqlite3; do \
-      [ -d "$dir" ] && (cd "$dir" && npm run rebuild); \
+      if [ -d "$dir" ]; then (cd "$dir" && npm run rebuild) || exit 1; fi; \
     done
 
 # Copy only backend source files (avoids copying host node_modules and sessions.db)

@@ -496,7 +496,8 @@
           "ids": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             },
             "minItems": 1
           },
@@ -638,7 +639,9 @@
             "enum": [
               "performance",
               "cpu",
-              "memory"
+              "memory",
+              "storage",
+              "extreme"
             ]
           },
           "duration": {
@@ -727,7 +730,9 @@
             "enum": [
               "performance",
               "cpu",
-              "memory"
+              "memory",
+              "storage",
+              "extreme"
             ]
           },
           "duration": {
@@ -980,7 +985,8 @@
           "files": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             },
             "minItems": 1
           }
@@ -998,13 +1004,15 @@
           "files": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             },
             "minItems": 1
           },
           "name": {
             "type": "string",
-            "maxLength": 255
+            "maxLength": 255,
+            "pattern": "^[^/\\\\]+$"
           }
         },
         "required": [
@@ -1133,7 +1141,8 @@
           "permissions": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             },
             "minItems": 1
           }
@@ -1148,7 +1157,8 @@
           "permissions": {
             "type": "array",
             "items": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1
             },
             "minItems": 1
           }
@@ -1187,7 +1197,9 @@
           },
           "password": {
             "type": "string",
-            "minLength": 12
+            "minLength": 12,
+            "maxLength": 128,
+            "pattern": "[A-Z]"
           }
         },
         "required": [
@@ -1224,7 +1236,9 @@
           },
           "password": {
             "type": "string",
-            "minLength": 12
+            "minLength": 12,
+            "maxLength": 128,
+            "pattern": "[A-Z]"
           }
         }
       },
@@ -1402,15 +1416,78 @@
             "minLength": 1
           },
           "amount": {
-            "type": "number",
+            "type": "integer",
             "exclusiveMinimum": 0,
-            "minimum": 0.01
+            "minimum": 1
           }
         },
         "required": [
           "planId",
           "amount"
         ]
+      },
+      "stakeIdParam": {
+        "type": "object",
+        "properties": {
+          "stakeId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "stakeId"
+        ]
+      },
+      "stakingCalcQuery": {
+        "type": "object",
+        "properties": {
+          "planId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "amount": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": {}
+      },
+      "boostHistoryQuery": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          }
+        },
+        "additionalProperties": {}
+      },
+      "serverSuspend": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500
+          }
+        },
+        "default": {}
+      },
+      "afkConfigUpdate": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "dailyCap": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 10000
+          }
+        }
       },
       "passkeyRegistration": {
         "type": "object",
@@ -1745,7 +1822,7 @@
           },
           "userId": {
             "type": "string",
-            "minLength": 1
+            "pattern": "^\\d+$"
           }
         },
         "required": [
@@ -1924,7 +2001,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "minLength": 1
+            "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
           },
           "subdomainId": {
             "type": "integer",
@@ -3018,7 +3095,7 @@
         }
       }
     },
-    "/auth/reset/request": {
+    "/auth/reset-password-request": {
       "post": {
         "summary": "Request password reset token",
         "tags": [
@@ -3077,7 +3154,7 @@
         }
       }
     },
-    "/auth/reset": {
+    "/auth/reset-password": {
       "post": {
         "summary": "Reset password with token",
         "tags": [
@@ -3103,6 +3180,65 @@
                 "required": [
                   "token",
                   "password"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/auth/magic-link": {
+      "post": {
+        "summary": "Send a magic login link via email",
+        "tags": [
+          "Auth"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  }
+                },
+                "required": [
+                  "email"
                 ]
               }
             }
@@ -4215,8 +4351,8 @@
         "parameters": [
           {
             "schema": {
-              "type": "integer",
-              "exclusiveMinimum": 0
+              "type": "string",
+              "minLength": 1
             },
             "required": true,
             "name": "id",
@@ -4258,7 +4394,7 @@
         }
       }
     },
-    "/api/servers": {
+    "/api/v5/servers": {
       "get": {
         "summary": "List user servers",
         "tags": [
@@ -4302,9 +4438,7 @@
             "description": "Internal server error"
           }
         }
-      }
-    },
-    "/api/servers/create": {
+      },
       "post": {
         "summary": "Create a new game server",
         "tags": [
@@ -4395,7 +4529,7 @@
         }
       }
     },
-    "/api/server/{id}": {
+    "/api/v5/server/{id}": {
       "get": {
         "summary": "Get server details",
         "tags": [
@@ -4433,6 +4567,190 @@
             "required": false,
             "name": "idOrIdentifier",
             "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/v5/eggs": {
+      "get": {
+        "summary": "List available server software eggs",
+        "tags": [
+          "Servers"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/v5/locations": {
+      "get": {
+        "summary": "List available deployment locations",
+        "tags": [
+          "Servers"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/v5/nodes": {
+      "get": {
+        "summary": "List available deployment nodes",
+        "tags": [
+          "Servers"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/v5/resources": {
+      "get": {
+        "summary": "Get current user resource balance and usage",
+        "tags": [
+          "Servers"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
           }
         ],
         "responses": {
@@ -5021,8 +5339,8 @@
         }
       }
     },
-    "/api/server/{id}/modify": {
-      "post": {
+    "/api/v5/servers/{idOrIdentifier}": {
+      "patch": {
         "summary": "Modify allocated server resources",
         "tags": [
           "Servers"
@@ -5128,9 +5446,7 @@
             "description": "Internal server error"
           }
         }
-      }
-    },
-    "/api/servers/{idOrIdentifier}": {
+      },
       "delete": {
         "summary": "Delete game server",
         "tags": [
@@ -5145,10 +5461,28 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
             },
-            "required": true,
+            "required": false,
             "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
             "in": "path"
           }
         ],
@@ -5187,7 +5521,7 @@
         }
       }
     },
-    "/api/server/{id}/minecraft-status": {
+    "/api/v5/server/{id}/minecraft-status": {
       "get": {
         "summary": "Check live Minecraft server status",
         "tags": [
@@ -5803,7 +6137,8 @@
                   "permissions": {
                     "type": "array",
                     "items": {
-                      "type": "string"
+                      "type": "string",
+                      "minLength": 1
                     },
                     "minItems": 1
                   }
@@ -5867,26 +6202,17 @@
               "type": "string",
               "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
             },
-            "required": false,
+            "required": true,
             "name": "id",
             "in": "path"
           },
           {
             "schema": {
               "type": "string",
-              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+              "pattern": "^\\d+$"
             },
-            "required": false,
-            "name": "serverId",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
-            },
-            "required": false,
-            "name": "idOrIdentifier",
+            "required": true,
+            "name": "userId",
             "in": "path"
           }
         ],
@@ -5899,7 +6225,8 @@
                   "permissions": {
                     "type": "array",
                     "items": {
-                      "type": "string"
+                      "type": "string",
+                      "minLength": 1
                     },
                     "minItems": 1
                   }
@@ -5961,26 +6288,17 @@
               "type": "string",
               "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
             },
-            "required": false,
+            "required": true,
             "name": "id",
             "in": "path"
           },
           {
             "schema": {
               "type": "string",
-              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+              "pattern": "^\\d+$"
             },
-            "required": false,
-            "name": "serverId",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
-            },
-            "required": false,
-            "name": "idOrIdentifier",
+            "required": true,
+            "name": "userId",
             "in": "path"
           }
         ],
@@ -6676,7 +6994,8 @@
                   "files": {
                     "type": "array",
                     "items": {
-                      "type": "string"
+                      "type": "string",
+                      "minLength": 1
                     },
                     "minItems": 1
                   }
@@ -6775,13 +7094,15 @@
                   "files": {
                     "type": "array",
                     "items": {
-                      "type": "string"
+                      "type": "string",
+                      "minLength": 1
                     },
                     "minItems": 1
                   },
                   "name": {
                     "type": "string",
-                    "maxLength": 255
+                    "maxLength": 255,
+                    "pattern": "^[^/\\\\]+$"
                   }
                 },
                 "required": [
@@ -7935,26 +8256,17 @@
               "type": "string",
               "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
             },
-            "required": false,
+            "required": true,
             "name": "id",
             "in": "path"
           },
           {
             "schema": {
-              "type": "string",
-              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+              "type": "integer",
+              "exclusiveMinimum": 0
             },
-            "required": false,
-            "name": "serverId",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
-            },
-            "required": false,
-            "name": "idOrIdentifier",
+            "required": true,
+            "name": "allocationId",
             "in": "path"
           }
         ],
@@ -8010,26 +8322,17 @@
               "type": "string",
               "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
             },
-            "required": false,
+            "required": true,
             "name": "id",
             "in": "path"
           },
           {
             "schema": {
-              "type": "string",
-              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+              "type": "integer",
+              "exclusiveMinimum": 0
             },
-            "required": false,
-            "name": "serverId",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
-            },
-            "required": false,
-            "name": "idOrIdentifier",
+            "required": true,
+            "name": "allocationId",
             "in": "path"
           }
         ],
@@ -8085,26 +8388,17 @@
               "type": "string",
               "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
             },
-            "required": false,
+            "required": true,
             "name": "id",
             "in": "path"
           },
           {
             "schema": {
-              "type": "string",
-              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+              "type": "integer",
+              "exclusiveMinimum": 0
             },
-            "required": false,
-            "name": "serverId",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
-            },
-            "required": false,
-            "name": "idOrIdentifier",
+            "required": true,
+            "name": "allocationId",
             "in": "path"
           }
         ],
@@ -8440,7 +8734,7 @@
         }
       }
     },
-    "/api/subdomains/domains": {
+    "/api/v5/subdomains/domains": {
       "get": {
         "summary": "List allowed parent domains for subdomains",
         "tags": [
@@ -8486,7 +8780,7 @@
         }
       }
     },
-    "/api/server/{id}/subdomains": {
+    "/api/v5/server/{id}/subdomains": {
       "get": {
         "summary": "List subdomains for server",
         "tags": [
@@ -8658,7 +8952,7 @@
         }
       }
     },
-    "/api/server/{id}/subdomains/{subdomainId}": {
+    "/api/v5/server/{id}/subdomains/{subdomainId}": {
       "delete": {
         "summary": "Delete custom DNS subdomain",
         "tags": [
@@ -8673,7 +8967,7 @@
           {
             "schema": {
               "type": "string",
-              "minLength": 1
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
             },
             "required": true,
             "name": "id",
@@ -9582,7 +9876,7 @@
         }
       }
     },
-    "/api/admin/depot/{key}/install": {
+    "/api/admin/depot/{id}/install": {
       "post": {
         "summary": "Install a Cargo template from Skyport Depot",
         "tags": [
@@ -9591,6 +9885,17 @@
         "security": [
           {
             "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
           }
         ],
         "responses": {
@@ -9637,6 +9942,136 @@
         "security": [
           {
             "sessionAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/servers/{id}/suspend": {
+      "post": {
+        "summary": "Suspend a server",
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 500
+                  }
+                },
+                "default": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/servers/{id}/unsuspend": {
+      "post": {
+        "summary": "Unsuspend a server",
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
           }
         ],
         "responses": {
@@ -10105,6 +10540,81 @@
         }
       }
     },
+    "/api/plugins/scan/{serverId}": {
+      "get": {
+        "summary": "Scan remote plugins directory on server",
+        "tags": [
+          "Plugins"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "serverId",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": false,
+            "name": "idOrIdentifier",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
     "/api/plugins/install/{serverId}": {
       "post": {
         "summary": "Install plugin on server",
@@ -10207,7 +10717,7 @@
       }
     },
     "/api/plugins/untrack/{serverId}": {
-      "post": {
+      "delete": {
         "summary": "Untrack plugin from server",
         "tags": [
           "Plugins"
@@ -11433,7 +11943,7 @@
         }
       }
     },
-    "/api/billing/transactions": {
+    "/api/v5/billing/transactions": {
       "get": {
         "summary": "Get billing payment history",
         "tags": [
@@ -11479,7 +11989,7 @@
         }
       }
     },
-    "/api/billing/invoices": {
+    "/api/v5/billing/invoices": {
       "get": {
         "summary": "List generated PDF invoices",
         "tags": [
@@ -11525,7 +12035,7 @@
         }
       }
     },
-    "/api/billing/invoices/{transactionId}/download": {
+    "/api/v5/billing/invoices/{transactionId}/download": {
       "get": {
         "summary": "Download invoice PDF",
         "tags": [
@@ -12010,9 +12520,7 @@
             "description": "Internal server error"
           }
         }
-      }
-    },
-    "/api/tickets/create": {
+      },
       "post": {
         "summary": "Create new support ticket",
         "tags": [
@@ -12117,8 +12625,8 @@
         "parameters": [
           {
             "schema": {
-              "type": "integer",
-              "exclusiveMinimum": 0
+              "type": "string",
+              "minLength": 1
             },
             "required": true,
             "name": "id",
@@ -12160,7 +12668,7 @@
         }
       }
     },
-    "/api/tickets/{id}/reply": {
+    "/api/tickets/{id}/messages": {
       "post": {
         "summary": "Reply to support ticket",
         "tags": [
@@ -12174,8 +12682,8 @@
         "parameters": [
           {
             "schema": {
-              "type": "integer",
-              "exclusiveMinimum": 0
+              "type": "string",
+              "minLength": 1
             },
             "required": true,
             "name": "id",
@@ -12250,8 +12758,8 @@
         "parameters": [
           {
             "schema": {
-              "type": "integer",
-              "exclusiveMinimum": 0
+              "type": "string",
+              "minLength": 1
             },
             "required": true,
             "name": "id",

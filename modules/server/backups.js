@@ -8,11 +8,20 @@ const express = require("express");
 const { validate, schemas } = require("../../handlers/validate");
 const { isAuthenticated, requireServerPermission } = require("./core.js");
 const { recordServerActivity } = require("../../handlers/activityLog");
+const { isServerSuspended } = require("../../handlers/suspensions");
 const {
   skyport,
   adaptBackup,
   extractSkyportError,
 } = require("../../handlers/skyportRuntime");
+
+function buildExternalUrl(req, relativePath) {
+  const host = req.get("host");
+  if (host) {
+    return `${req.protocol}://${host}${relativePath}`;
+  }
+  return relativePath;
+}
 
 /* --------------------------------------------- */
 /* Heliactyl Next Module                         */
@@ -118,6 +127,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, serverId)) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const requestedName = typeof req.body?.name === "string" ? req.body.name.trim() : "";
         const backupName =
           requestedName || `Backup ${new Date().toISOString().replace("T", " ").slice(0, 19)}`;
@@ -157,9 +169,11 @@ module.exports.load = async function (app, db) {
 
         const upstream = await skyport.client.backups.downloadStream(serverId, resolvedBackupId);
         const contentType = upstream.headers?.["content-type"] || "application/gzip";
-        const contentDisposition =
-          upstream.headers?.["content-disposition"] ||
-          `attachment; filename="${sanitizeHeaderFilename(`backup-${serverId}-${resolvedBackupId}.tar.gz`)}"`;
+        const fallbackFilename = sanitizeHeaderFilename(`backup-${serverId}-${resolvedBackupId}.tar.gz`);
+        const rawDisposition = String(upstream.headers?.["content-disposition"] || "");
+        const filenameMatch = rawDisposition.match(/filename\*?=(?:UTF-8''|")?([^";\r\n"]+)/i);
+        const safeFilename = filenameMatch ? sanitizeHeaderFilename(filenameMatch[1]) : fallbackFilename;
+        const contentDisposition = `attachment; filename="${safeFilename || fallbackFilename}"`;
         const contentLength = upstream.headers?.["content-length"];
 
         res.setHeader("Content-Type", contentType);
@@ -168,8 +182,17 @@ module.exports.load = async function (app, db) {
           res.setHeader("Content-Length", contentLength);
         }
 
+        const destroyUpstream = () => {
+          if (upstream.data && !upstream.data.destroyed) {
+            upstream.data.destroy();
+          }
+        };
+
+        res.on("close", destroyUpstream);
+
         upstream.data.on("error", (streamErr) => {
           console.error("Backup download stream error:", streamErr.message);
+          destroyUpstream();
           if (!res.headersSent) {
             res.status(502).json({ error: "Failed to stream backup archive" });
           } else {
@@ -207,11 +230,11 @@ module.exports.load = async function (app, db) {
           backupId: resolvedBackupId,
         });
 
-        const downloadUrl = `/api/server/${encodeURIComponent(String(serverId))}/backups/${encodeURIComponent(String(resolvedBackupId))}/download/stream`;
+        const relativeUrl = `/api/server/${encodeURIComponent(String(serverId))}/backups/${encodeURIComponent(String(resolvedBackupId))}/download/stream`;
         res.json({
           object: "signed_url",
           attributes: {
-            url: downloadUrl,
+            url: buildExternalUrl(req, relativeUrl),
           },
         });
       } catch (error) {

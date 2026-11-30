@@ -166,7 +166,7 @@ const HeliactylModule = {
   "name": "API v5",
   "version": "1.4.0",
   "api_level": 4,
-  "target_platform": "10.0.0",
+  "target_platform": "11.0.0",
   "description": "Core API v5 module integrated with Skyport Panel v1",
   "author": {
     "name": "Matt James",
@@ -907,11 +907,16 @@ module.exports.load = async function (app, db) {
       if (!rawServer) return res.status(404).json({ error: "Server not found" });
 
       const resolvedIdentifier = String(rawServer.attributes.id);
+      if ((action === "start" || action === "restart") && (await isServerSuspended(db, resolvedIdentifier))) {
+        return res.status(403).json({ error: "Server is suspended" });
+      }
+
       await skyport.client.servers.power(resolvedIdentifier, action);
 
+      const mod = moderator || "API Client";
       log(
         "server_modified",
-        `${moderator} sent power signal **${action}** to server \`${resolvedIdentifier}\`${reason ? ` - Reason: ${reason}` : ""}`,
+        `${mod} sent power signal **${action}** to server \`${resolvedIdentifier}\`${reason ? ` - Reason: ${reason}` : ""}`,
       );
 
       res.json({ success: true, identifier: resolvedIdentifier });

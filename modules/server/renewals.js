@@ -4,10 +4,10 @@ const express = require("express");
 const { validate, schemas } = require("../../handlers/validate");
 const loadConfig = require("../../handlers/config");
 const cache = require("../../handlers/cache");
-const { isAuthenticated, ownsServer, isServerOwner } = require("./core.js");
+const { isAuthenticated, ownsServer, isServerOwner, invalidateOwnershipCache } = require("./core.js");
 const { removeServerSubdomains } = require("./subdomains.js");
 const { skyport, adaptApplicationServer } = require("../../handlers/skyportRuntime");
-const { clearServerSuspension } = require("../../handlers/suspensions");
+const { clearServerSuspension, isServerSuspended } = require("../../handlers/suspensions");
 
 const settings = loadConfig("./config.toml");
 
@@ -528,6 +528,7 @@ async function handleExpiredRecord(db, record, config) {
 
     if (record.userId) {
       await cache.del(`ptero:user:${record.userId}:servers`);
+      invalidateOwnershipCache(record.userId);
     }
 
     return;
@@ -634,24 +635,31 @@ async function runRenewalMaintenance() {
 
     const records = await readAllRenewalRecords(maintenanceDb);
     for (const record of records) {
-      const refreshedRecord = await initializeServerRenewal(
-        maintenanceDb,
-        {
-          identifier: record.serverIdentifier,
-          id: record.panelId,
-        },
-        record.userId,
-        { allowCreate: false },
-      );
+      try {
+        const refreshedRecord = await initializeServerRenewal(
+          maintenanceDb,
+          {
+            identifier: record.serverIdentifier,
+            id: record.panelId,
+          },
+          record.userId,
+          { allowCreate: false },
+        );
 
-      if (!refreshedRecord) {
-        continue;
-      }
+        if (!refreshedRecord) {
+          continue;
+        }
 
-      await handleExpiredRecord(maintenanceDb, refreshedRecord, config);
+        await handleExpiredRecord(maintenanceDb, refreshedRecord, config);
 
-      if (config.apiDelayMs > 0) {
-        await delay(config.apiDelayMs);
+        if (config.apiDelayMs > 0) {
+          await delay(config.apiDelayMs);
+        }
+      } catch (recordError) {
+        console.error(
+          `[Renewal] Error processing record ${record?.serverIdentifier}:`,
+          recordError?.message || recordError,
+        );
       }
     }
   } catch (error) {
@@ -777,11 +785,14 @@ module.exports.load = async function (app, db) {
 
         let restarted = false;
         if (currentRecord.isActive === false) {
-          try {
-            await startServer(currentRecord.serverIdentifier);
-            restarted = true;
-          } catch (error) {
-            console.error("[Renewal] Failed to restart renewed server:", error.message);
+          const suspended = await isServerSuspended(db, currentRecord.serverIdentifier);
+          if (!suspended) {
+            try {
+              await startServer(currentRecord.serverIdentifier);
+              restarted = true;
+            } catch (error) {
+              console.error("[Renewal] Failed to restart renewed server:", error.message);
+            }
           }
         }
 

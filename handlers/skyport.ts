@@ -583,8 +583,16 @@ const LEGACY_PERMISSION_ALIASES: Record<string, readonly string[]> = {
 };
 
 export function normalizeSkyportSubuserPermissions(permissions?: readonly string[]): string[] {
-  if (!permissions || permissions.length === 0) {
+  if (permissions === undefined) {
     return [...SKYPORT_SUBUSER_PERMISSIONS];
+  }
+
+  if (permissions.length === 0) {
+    throw new SkyportApiError({
+      status: 400,
+      code: "InvalidPermissions",
+      message: "At least one subuser permission is required.",
+    });
   }
 
   const normalized = new Set<string>();
@@ -601,7 +609,15 @@ export function normalizeSkyportSubuserPermissions(permissions?: readonly string
     }
   }
 
-  return normalized.size > 0 ? Array.from(normalized) : [...SKYPORT_SUBUSER_PERMISSIONS];
+  if (normalized.size === 0) {
+    throw new SkyportApiError({
+      status: 400,
+      code: "InvalidPermissions",
+      message: "No valid Skyport subuser permissions provided.",
+    });
+  }
+
+  return Array.from(normalized);
 }
 
 // ---------------------------------------------------------------------------
@@ -842,9 +858,60 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isReadableStream(value: unknown): value is Readable {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { destroy?: unknown }).destroy === "function" &&
+    typeof (value as { pipe?: unknown }).pipe === "function"
+  );
+}
+
+async function readStreamErrorBody(stream: Readable, maxBytes = 16384): Promise<SkyportErrorBody | null> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+
+    const finish = (result: SkyportErrorBody | null) => {
+      if (settled) return;
+      settled = true;
+      stream.destroy();
+      resolve(result);
+    };
+
+    stream.on("data", (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (total + buf.length <= maxBytes) {
+        chunks.push(buf);
+        total += buf.length;
+      } else {
+        finish(null);
+      }
+    });
+    stream.on("end", () => {
+      try {
+        const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (typeof parsed === "object" && parsed !== null) {
+          finish(parsed as SkyportErrorBody);
+          return;
+        }
+      } catch {
+        // Non-JSON upstream stream error body
+      }
+      finish(null);
+    });
+    stream.on("error", () => finish(null));
+  });
+}
+
 function toSkyportApiError(error: AxiosError<SkyportErrorBody>): SkyportApiError {
   const status = error.response?.status ?? 502;
-  const body = error.response?.data;
+  const rawData = error.response?.data as unknown;
+  if (isReadableStream(rawData)) {
+    rawData.destroy();
+  }
+  const body = !isReadableStream(rawData) ? (rawData as SkyportErrorBody | undefined) : undefined;
   const errors = Array.isArray(body?.errors) ? body.errors : [];
   const first = errors[0];
   const rawRetry = error.response?.headers?.["retry-after"];
@@ -938,6 +1005,9 @@ function createScopedAxios(scope: "application" | "client" | "public"): AxiosIns
       const retryCount = reqConfig?.__retryCount ?? 0;
 
       if (reqConfig && isSafeMethod && (isRetryableStatus || isRetryableNetwork) && retryCount < cfg.maxRetries) {
+        if (isReadableStream(error.response?.data)) {
+          error.response.data.destroy();
+        }
         reqConfig.__retryCount = retryCount + 1;
         const retryHeader = error.response?.headers?.["retry-after"];
         const retrySec = retryHeader !== undefined ? Number.parseInt(String(retryHeader), 10) : NaN;
@@ -947,6 +1017,13 @@ function createScopedAxios(scope: "application" | "client" | "public"): AxiosIns
 
         await delay(waitMs);
         return instance.request(reqConfig);
+      }
+
+      if (isReadableStream(error.response?.data)) {
+        const parsed = await readStreamErrorBody(error.response.data);
+        if (parsed && error.response) {
+          error.response.data = parsed;
+        }
       }
 
       throw toSkyportApiError(error);
@@ -1007,7 +1084,13 @@ export async function paginateCursor<T>(
     const pagination = res.data?.meta?.pagination;
     pageCount += 1;
 
-    if (pagination && pagination.mode === "cursor" && pagination.next_cursor) {
+    if (
+      pagination &&
+      pagination.mode === "cursor" &&
+      pagination.has_more_pages !== false &&
+      pagination.next_cursor &&
+      pagination.next_cursor !== cursor
+    ) {
       cursor = pagination.next_cursor;
     } else {
       break;
@@ -1025,12 +1108,28 @@ export function normalizeSkyportPath(rawPath: string | undefined | null): string
   if (!rawPath) {
     return "";
   }
-  const normalized = String(rawPath).replace(/\\/g, "/").replace(/\/+/g, "/").trim();
+  const raw = String(rawPath);
+  if (raw.includes("\0")) {
+    throw new SkyportApiError({
+      status: 400,
+      code: "InvalidPath",
+      message: "Invalid path: null bytes are not allowed.",
+    });
+  }
+  const normalized = raw.replace(/\\/g, "/").replace(/\/+/g, "/").trim();
   const stripped = normalized.replace(/^\/+/, "").replace(/\/+$/, "");
   if (stripped === "." || stripped === "/") {
     return "";
   }
-  return stripped;
+  const segments = stripped.split("/").filter(Boolean);
+  if (segments.some((seg) => seg === "..")) {
+    throw new SkyportApiError({
+      status: 400,
+      code: "InvalidPath",
+      message: "Path traversal segments are not allowed.",
+    });
+  }
+  return segments.filter((seg) => seg !== ".").join("/");
 }
 
 export function joinSkyportPath(root: string | undefined | null, entry: string): string {
@@ -1265,8 +1364,16 @@ export const skyport = {
         userId: number | string,
         include = "node,cargo,allocation",
       ): Promise<Array<SkyportResourceEnvelope<SkyportApplicationServerAttributes>>> {
+        const numericId = Number(userId);
+        if (!Number.isInteger(numericId) || numericId <= 0) {
+          throw new SkyportApiError({
+            status: 400,
+            code: "InvalidUserId",
+            message: "Valid positive numeric Skyport user ID is required.",
+          });
+        }
         return paginateCursor<SkyportApplicationServerAttributes>(appHttp, "/servers", {
-          params: { user_id: Number(userId), include },
+          params: { user_id: numericId, include },
         });
       },
 

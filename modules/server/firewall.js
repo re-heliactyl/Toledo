@@ -17,9 +17,9 @@ const HeliactylModule = {
   target_platform: "11.0.0",
   description: "Server firewall rule management via Skyport Client API",
   author: {
-    name: "Toledo Team",
-    email: "dev@overnode.fr",
-    url: "https://overnode.fr",
+    name: "aachul123",
+    email: "ludo@overnode.fr",
+    url: "https://achul123.pages.dev/",
   },
   dependencies: [{ name: "server/core", optional: false }],
   permissions: [],

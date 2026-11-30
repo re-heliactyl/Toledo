@@ -17,12 +17,14 @@ const {
 } = require("../../handlers/skyportRuntime");
 
 const FOLDER_SIZE_CACHE_TTL = 120;
+const MAX_FOLDER_SIZE_DEPTH = 12;
+const MAX_FOLDER_SIZE_DIRS = 200;
 
-async function computeFolderSize(serverId, directory, visited = new Set(), options = {}) {
+async function computeFolderSize(serverId, directory, visited = new Set(), options = {}, depth = 0) {
   const normalizedDirectory = normalizeSkyportPath(directory);
   const { bypassCache = false } = options;
 
-  if (visited.has(normalizedDirectory)) {
+  if (depth > MAX_FOLDER_SIZE_DEPTH || visited.size >= MAX_FOLDER_SIZE_DIRS || visited.has(normalizedDirectory)) {
     return 0;
   }
 
@@ -47,7 +49,7 @@ async function computeFolderSize(serverId, directory, visited = new Set(), optio
     }
 
     const childDirectory = entry.path || joinSkyportPath(normalizedDirectory, entry.name || "");
-    totalSize += await computeFolderSize(serverId, childDirectory, visited, options);
+    totalSize += await computeFolderSize(serverId, childDirectory, visited, options, depth + 1);
   }
 
   await cache.set(cacheKey, totalSize, FOLDER_SIZE_CACHE_TTL);
@@ -85,6 +87,7 @@ module.exports.load = async function (app) {
   router.get(
     "/server/:id/files/list",
     validate(schemas.serverIdParam, "params"),
+    validate(schemas.directoryQuery, "query"),
     isAuthenticated,
     requireServerPermission("file.read"),
     async (req, res) => {
@@ -147,6 +150,7 @@ module.exports.load = async function (app) {
   router.get(
     "/server/:id/files/folder-size",
     validate(schemas.serverIdParam, "params"),
+    validate(schemas.directoryQuery, "query"),
     isAuthenticated,
     requireServerPermission("file.read"),
     async (req, res) => {

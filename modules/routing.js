@@ -8,9 +8,9 @@ const settings = loadConfig('./config.toml');
 
 const HeliactylModule = {
   "name": "Routing",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "api_level": 4,
-  "target_platform": "10.0.0",
+  "target_platform": "11.0.0",
   "description": "Core module",
   "author": {
     "name": "Matt James",

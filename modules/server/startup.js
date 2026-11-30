@@ -8,6 +8,7 @@ const express = require("express");
 const { isAuthenticated, isServerOwner } = require("./core.js");
 const { validate, schemas } = require("../../handlers/validate");
 const { recordServerActivity } = require("../../handlers/activityLog");
+const { isServerSuspended } = require("../../handlers/suspensions");
 const {
   skyport,
   adaptApplicationServer,
@@ -52,6 +53,7 @@ module.exports.load = async function (app, db) {
   // Strictly binds startup command and Docker image to server defaults; arbitrary overrides are rejected by schema.
   router.put(
     "/server/:serverId/startup",
+    validate(schemas.serverIdParam, "params"),
     isAuthenticated,
     isServerOwner,
     validate(schemas.serverStartup),
@@ -60,8 +62,29 @@ module.exports.load = async function (app, db) {
         const serverId = req.serverIdentifier || req.params.serverId;
         const { environment, skip_scripts } = req.body;
 
+        if (await isServerSuspended(db, serverId)) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
+
         const currentServer = await skyport.application.servers.get(serverId);
         const existingVars = currentServer.attributes?.variables || {};
+
+        if (environment && Object.keys(environment).length > 0) {
+          const cargoEnvelope = await skyport.application.cargo.get(currentServer.attributes.cargo_id);
+          const cargoVars = cargoEnvelope.attributes?.variables || [];
+          const byKey = new Map(cargoVars.map((v) => [v.env_variable, v]));
+
+          for (const key of Object.keys(environment)) {
+            const def = byKey.get(key);
+            if (!def) {
+              return res.status(404).json({ error: `Variable "${key}" is not defined on this Cargo` });
+            }
+            if (def.user_editable === false) {
+              return res.status(403).json({ error: `Variable "${key}" cannot be edited` });
+            }
+          }
+        }
+
         const mergedVariables = environment
           ? { ...existingVars, ...environment }
           : existingVars;

@@ -12,7 +12,7 @@ function createAuthz(db) {
   }
 
   function hasUserSession(req) {
-    return Boolean(getSessionUser(req));
+    return Boolean(getSessionUser(req)?.id);
   }
 
   function hasPanelSession(req) {

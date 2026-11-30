@@ -12,7 +12,7 @@ const HeliactylModule = {
   name: "Boosts",
   version: "1.1.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "Server resource boosts integrated with Skyport Panel v1",
   author: {
     name: "Matt James",
@@ -252,7 +252,8 @@ class BoostManager {
     return userBoosts;
   }
 
-  async applyBoost(userId, serverId, serverAttributes, boostType, duration) {
+  async applyBoost(userId, serverId, serverAttributes, boostType, duration, options = {}) {
+    const skipCharge = options?.skipCharge === true;
     try {
       // Validate boost type
       const boostConfig = this.BOOST_TYPES[boostType];
@@ -265,16 +266,19 @@ class BoostManager {
         throw new BoostError('Invalid duration', 'INVALID_DURATION');
       }
 
-      // Check user has enough coins
-      const user = await this.db.user.findUnique({
-        where: { id: userId },
-        select: { coins: true }
-      });
-      const userCoins = user?.coins ?? 0;
-      const boostPrice = boostConfig.prices[duration];
+      const boostPrice = skipCharge ? 0 : boostConfig.prices[duration];
 
-      if (userCoins < boostPrice) {
-        throw new BoostError('Insufficient coins', 'INSUFFICIENT_COINS');
+      // Check user has enough coins
+      if (boostPrice > 0) {
+        const user = await this.db.user.findUnique({
+          where: { id: userId },
+          select: { coins: true }
+        });
+        const userCoins = user?.coins ?? 0;
+
+        if (userCoins < boostPrice) {
+          throw new BoostError('Insufficient coins', 'INSUFFICIENT_COINS');
+        }
       }
 
       // Check if server already has this type of boost active
@@ -309,19 +313,18 @@ class BoostManager {
         disk: initialLimits.disk + appliedChange.disk
       };
 
-      const success = await this.updateServerResources(serverId, newLimits);
-
-      if (!success) {
-        throw new BoostError('Failed to update server resources', 'UPDATE_FAILED');
-      }
-
-      // Deduct coins from user and create boost record in a transaction
-      const [updatedUser, boost] = await this.db.$transaction([
-        this.db.user.update({
-          where: { id: userId },
-          data: { coins: { decrement: boostPrice } }
-        }),
-        this.db.boost.create({
+      const { nextUser: updatedUser, createdBoost: boost } = await this.db.$transaction(async (tx) => {
+        if (boostPrice > 0) {
+          const debited = await tx.user.updateMany({
+            where: { id: userId, coins: { gte: boostPrice } },
+            data: { coins: { decrement: boostPrice } }
+          });
+          if (debited.count !== 1) {
+            throw new BoostError('Insufficient coins', 'INSUFFICIENT_COINS');
+          }
+        }
+        const nextUser = await tx.user.findUnique({ where: { id: userId }, select: { coins: true } });
+        const createdBoost = await tx.boost.create({
           data: {
             userId,
             serverId,
@@ -329,7 +332,7 @@ class BoostManager {
             boostType,
             duration,
             durationMs,
-            price: boostPrice,
+            price: boostConfig.prices[duration],
             status: 'active',
             appliedAt: new Date(),
             expiresAt: new Date(Date.now() + durationMs),
@@ -338,8 +341,21 @@ class BoostManager {
             diskDelta: appliedChange.disk,
             initialLimits: JSON.stringify(initialLimits)
           }
-        })
-      ]);
+        });
+        return { nextUser, createdBoost };
+      });
+
+      const success = await this.updateServerResources(serverId, newLimits);
+
+      if (!success) {
+        await this.db.$transaction([
+          ...(boostPrice > 0
+            ? [this.db.user.update({ where: { id: userId }, data: { coins: { increment: boostPrice } } })]
+            : []),
+          this.db.boost.update({ where: { id: boost.id }, data: { status: 'failed' } })
+        ]);
+        throw new BoostError('Failed to update server resources', 'UPDATE_FAILED');
+      }
 
       const formattedBoost = {
         ...boost,
@@ -398,21 +414,24 @@ class BoostManager {
       const refundPercent = (remaining / total) * 0.5;
       const refundAmount = Math.floor(boost.price * refundPercent);
 
+      // Atomically claim cancellation before refunding/reverting so concurrent calls cannot double-refund
+      const updatedUser = await this.db.$transaction(async (tx) => {
+        const claimed = await tx.boost.updateMany({
+          where: { id: boostId, userId, status: 'active' },
+          data: { status: 'cancelled' }
+        });
+        if (claimed.count !== 1) {
+          throw new BoostError('Boost already cancelled or expired', 'BOOST_NOT_FOUND');
+        }
+        return tx.user.update({
+          where: { id: userId },
+          data: { coins: { increment: refundAmount } }
+        });
+      });
+
       // Revert server resources
       const initialResources = JSON.parse(boost.initialLimits);
       await this.revertServerResources(serverId, initialResources);
-
-      // Update boost status and user balance in transaction
-      const [updatedUser] = await this.db.$transaction([
-        this.db.user.update({
-          where: { id: userId },
-          data: { coins: { increment: refundAmount } }
-        }),
-        this.db.boost.update({
-          where: { id: boostId },
-          data: { status: 'cancelled' }
-        })
-      ]);
 
       // Log cancellation
       await this.logBoostActivity(userId, serverId, 'cancelled', {
@@ -562,12 +581,16 @@ class BoostManager {
       const durationInHours = parseInt(duration.replace('h', ''));
       const durationMs = durationInHours * 60 * 60 * 1000;
 
-      const [updatedUser, boost] = await this.db.$transaction([
-        this.db.user.update({
-          where: { id: userId },
+      const { updatedUser, boost } = await this.db.$transaction(async (tx) => {
+        const debited = await tx.user.updateMany({
+          where: { id: userId, coins: { gte: boostPrice } },
           data: { coins: { decrement: boostPrice } }
-        }),
-        this.db.boost.create({
+        });
+        if (debited.count !== 1) {
+          throw new BoostError('Insufficient coins', 'INSUFFICIENT_COINS');
+        }
+        const nextUser = await tx.user.findUnique({ where: { id: userId }, select: { coins: true } });
+        const createdBoost = await tx.boost.create({
           data: {
             userId,
             serverId,
@@ -580,8 +603,9 @@ class BoostManager {
             scheduledFor: new Date(scheduledTime),
             initialLimits: JSON.stringify(serverAttributes.limits)
           }
-        })
-      ]);
+        });
+        return { updatedUser: nextUser, boost: createdBoost };
+      });
 
       const formattedBoost = {
         ...boost,
@@ -639,17 +663,20 @@ class BoostManager {
         throw new BoostError('Scheduled boost not found', 'BOOST_NOT_FOUND');
       }
 
-      // Refund full amount and update status in transaction
-      const [updatedUser] = await this.db.$transaction([
-        this.db.user.update({
+      // Atomically claim scheduled cancellation before refunding
+      const updatedUser = await this.db.$transaction(async (tx) => {
+        const claimed = await tx.boost.updateMany({
+          where: { id: scheduledBoostId, userId, status: 'scheduled' },
+          data: { status: 'cancelled' }
+        });
+        if (claimed.count !== 1) {
+          throw new BoostError('Scheduled boost already cancelled or applied', 'BOOST_NOT_FOUND');
+        }
+        return tx.user.update({
           where: { id: userId },
           data: { coins: { increment: boost.price } }
-        }),
-        this.db.boost.update({
-          where: { id: scheduledBoostId },
-          data: { status: 'cancelled' }
-        })
-      ]);
+        });
+      });
 
       // Log cancellation
       await this.logBoostActivity(userId, boost.serverId, 'scheduled_cancelled', {
@@ -851,12 +878,12 @@ module.exports.load = function (app, db) {
   });
 
   // Get boost history
-  app.get('/api/boosts/history', validate(schemas.emptyPayload, 'query'), boostsEnabled, async (req, res) => {
+  app.get('/api/boosts/history', validate(schemas.boostHistoryQuery, 'query'), boostsEnabled, async (req, res) => {
     try {
       if (!authz.hasUserSession(req)) return res.status(401).json({ error: 'Unauthorized' });
 
       const userId = authz.getSessionUser(req).id;
-      const limit = req.query.limit ? parseInt(req.query.limit) : 20;
+      const limit = req.query.limit ? Number(req.query.limit) : 20;
 
       const history = await boostManager.getBoostHistory(userId, limit);
 
@@ -1063,13 +1090,14 @@ module.exports.load = function (app, db) {
             const rawServer = await skyport.application.servers.get(boost.serverId);
             const serverInfo = adaptApplicationServer(rawServer);
 
-            // Apply the boost
+            // Apply the boost without charging a second time (paid at schedule time)
             await boostManager.applyBoost(
               boost.userId,
               boost.serverId,
               serverInfo.attributes,
               boost.boostType,
               boost.duration,
+              { skipCharge: true },
             );
 
             //update original scheduled boost record to avoid double-processing (applyBoost creates a NEW active boost record)

@@ -2,7 +2,7 @@
 
 const express = require("express");
 const log = require("../handlers/log.js");
-const { validate, schemas } = require("../handlers/validate");
+const { validate, validateMultiple, schemas } = require("../handlers/validate");
 const createAuthz = require("../handlers/authz");
 const { skyport, extractSkyportError } = require("../handlers/skyportRuntime");
 
@@ -12,7 +12,7 @@ const HeliactylModule = {
   name: "Locations & Nodes",
   version: "1.2.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "Dynamic location and node management synced with Skyport Panel v1",
   author: {
     name: "aachul123",
@@ -235,20 +235,24 @@ async function syncLocationsAndNodes(db) {
         create: node,
       }),
     ),
-    db.nodeConfig.deleteMany({
-      where: {
-        id: {
-          notIn: nodeRows.map((node) => node.id),
-        },
-      },
-    }),
-    db.locationConfig.deleteMany({
-      where: {
-        id: {
-          notIn: locationRows.map((location) => location.id),
-        },
-      },
-    }),
+    ...(locationRows.length > 0
+      ? [
+          db.nodeConfig.deleteMany({
+            where: {
+              id: {
+                notIn: nodeRows.map((node) => node.id),
+              },
+            },
+          }),
+          db.locationConfig.deleteMany({
+            where: {
+              id: {
+                notIn: locationRows.map((location) => location.id),
+              },
+            },
+          }),
+        ]
+      : []),
     db.heliactyl.upsert({
       where: { key: LAST_SYNC_KEY },
       update: { value: JSON.stringify(syncedAt.toISOString()) },
@@ -345,7 +349,10 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  router.patch("/admin/locations/:id", validate(schemas.locationConfigUpdate), async (req, res) => {
+  router.patch(
+    "/admin/locations/:id",
+    validateMultiple({ params: schemas.stringIdParam, body: schemas.locationConfigUpdate }),
+    async (req, res) => {
     if (!(await checkAdminStatus(req, res, db, "admin.nodes.edit"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -424,7 +431,10 @@ module.exports.load = async function (app, db) {
     },
   );
 
-  router.patch("/admin/nodes/:id", validate(schemas.nodeConfigUpdate), async (req, res) => {
+  router.patch(
+    "/admin/nodes/:id",
+    validateMultiple({ params: schemas.stringIdParam, body: schemas.nodeConfigUpdate }),
+    async (req, res) => {
     if (!(await checkAdminStatus(req, res, db, "admin.nodes.edit"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -442,9 +452,7 @@ module.exports.load = async function (app, db) {
       if (req.body.goldOnly !== undefined) updates.goldOnly = req.body.goldOnly;
       if (req.body.maxServers !== undefined) {
         updates.maxServers =
-          req.body.maxServers === null || Number(req.body.maxServers) <= 0
-            ? null
-            : Number(req.body.maxServers);
+          req.body.maxServers === null ? null : Math.max(0, Number(req.body.maxServers));
       }
 
       const node = await db.nodeConfig.update({

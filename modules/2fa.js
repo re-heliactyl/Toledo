@@ -6,6 +6,7 @@ const speakeasy = require("speakeasy");
 const qrcode = require("qrcode");
 const { getClientIp } = require("../handlers/antiVpnAllowlist");
 const { validate, schemas } = require("../handlers/validate");
+const { loginRateLimit } = require("../handlers/rateLimit");
 const createAuthz = require("../handlers/authz");
 const { skyport, adaptUser, adaptApplicationServer } = require("../handlers/skyportRuntime");
 
@@ -13,7 +14,7 @@ const HeliactylModule = {
   name: "Two-factor authentication",
   version: "1.2.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "Two-factor authentication module for Heliactyl Next",
   author: {
     name: "Matt James",
@@ -183,6 +184,7 @@ module.exports.load = async function (app, db) {
 
   app.post(
     "/api/2fa/disable",
+    loginRateLimit,
     isAuthenticated,
     validate(schemas.twoFactorDisable),
     async (req, res) => {
@@ -272,7 +274,7 @@ module.exports.load = async function (app, db) {
     },
   );
 
-  app.post("/auth/2fa/verify", validate(schemas.auth2FALoginVerify), async (req, res) => {
+  app.post("/auth/2fa/verify", loginRateLimit, validate(schemas.auth2FALoginVerify), async (req, res) => {
     try {
       const { code } = req.body;
 
@@ -298,9 +300,18 @@ module.exports.load = async function (app, db) {
         return res.status(400).json({ error: "2FA is not enabled" });
       }
 
-      const backupCodes = JSON.parse(user.backupCodes || "[]");
+      let backupCodes = [];
+      try {
+        const parsed = JSON.parse(user.backupCodes || "[]");
+        backupCodes = Array.isArray(parsed) ? parsed : [];
+      } catch {
+        backupCodes = [];
+      }
 
       if (backupCodes.includes(code)) {
+        delete req.session.twoFactorPending;
+        delete req.session.twoFactorUserId;
+
         const newBackupCodes = backupCodes.filter((c) => c !== code);
         await db.user.update({
           where: { id: userId },
@@ -308,9 +319,6 @@ module.exports.load = async function (app, db) {
             backupCodes: JSON.stringify(newBackupCodes),
           },
         });
-
-        delete req.session.twoFactorPending;
-        delete req.session.twoFactorUserId;
 
         req.session.userinfo = {
           id: user.id,

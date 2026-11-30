@@ -17,7 +17,7 @@ const HeliactylModule = {
   name: "Eggs",
   version: "1.2.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "Dynamic Cargo / software template management synced with Skyport Panel v1",
   author: {
     name: "aachul123",
@@ -501,7 +501,10 @@ module.exports.load = async function (app, db) {
     },
   );
 
-  router.patch("/admin/eggs/:id", validate(schemas.eggUpdate), async (req, res) => {
+  router.patch(
+    "/admin/eggs/:id",
+    validateMultiple({ params: schemas.stringIdParam, body: schemas.eggUpdate }),
+    async (req, res) => {
     if (!(await checkAdminStatus(req, res, db, "admin.eggs.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -651,11 +654,32 @@ module.exports.load = async function (app, db) {
     try {
       const { action, ids, data } = req.body;
       const eggs = await getEggsFromDB(db);
+      const validIds = ids.filter((id) => Boolean(eggs[id]));
+
+      if (action === "delete") {
+        const result = await db.eggConfig.deleteMany({
+          where: { id: { in: validIds } },
+        });
+        log(
+          "eggs batch deleted",
+          `${req.session.userinfo.username} batch delete on ${result.count} cargos`,
+        );
+        return res.json({
+          success: true,
+          updatedCount: result.count,
+        });
+      }
+
+      if (action === "setCategory" && data?.category) {
+        const cat = await db.eggCategory.findUnique({ where: { id: String(data.category) } });
+        if (!cat) {
+          return res.status(400).json({ error: "Invalid category ID" });
+        }
+      }
+
       let updatedCount = 0;
 
-      for (const eggId of ids) {
-        if (!eggs[eggId]) continue;
-
+      for (const eggId of validIds) {
         switch (action) {
           case "enable":
             eggs[eggId].enabled = true;
@@ -664,10 +688,10 @@ module.exports.load = async function (app, db) {
             eggs[eggId].enabled = false;
             break;
           case "setCategory":
-            if (data?.category) eggs[eggId].category = data.category;
+            if (data?.category) eggs[eggId].category = String(data.category);
             break;
           case "setMinimum":
-            if (data?.minimum) eggs[eggId].minimum = data.minimum;
+            if (data?.minimum && typeof data.minimum === "object") eggs[eggId].minimum = data.minimum;
             break;
         }
 
@@ -676,19 +700,17 @@ module.exports.load = async function (app, db) {
       }
 
       await db.$transaction(
-        ids
-          .filter((id) => eggs[id])
-          .map((id) => {
-            const egg = eggs[id];
-            return db.eggConfig.update({
-              where: { id },
-              data: {
-                enabled: egg.enabled,
-                categoryId: egg.category,
-                minimum: JSON.stringify(egg.minimum || {}),
-              },
-            });
-          }),
+        validIds.map((id) => {
+          const egg = eggs[id];
+          return db.eggConfig.update({
+            where: { id },
+            data: {
+              enabled: egg.enabled,
+              categoryId: egg.category,
+              minimum: JSON.stringify(egg.minimum || {}),
+            },
+          });
+        }),
       );
 
       log(

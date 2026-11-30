@@ -59,6 +59,7 @@ module.exports.load = async function (app, db) {
   router.post(
     "/server/:id/files/write",
     validate(schemas.serverIdParam, "params"),
+    validate(schemas.filePathQuery, "query"),
     isAuthenticated,
     requireServerPermission(["file.create", "file.update"]),
     express.text({ limit: "50mb", type: "*/*" }),
@@ -76,7 +77,9 @@ module.exports.load = async function (app, db) {
         }
 
         let content = req.body;
-        if (content === undefined || content === null) {
+        if (typeof content !== "string" && Buffer.isBuffer(req.rawBody)) {
+          content = req.rawBody.toString("utf8");
+        } else if (content === undefined || content === null) {
           content = "";
         } else if (typeof content !== "string") {
           content =

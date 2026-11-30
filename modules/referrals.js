@@ -3,9 +3,9 @@ const createAuthz = require('../handlers/authz');
 
 const HeliactylModule = {
   "name": "Referrals",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "api_level": 4,
-  "target_platform": "10.0.0",
+  "target_platform": "11.0.0",
   "description": "Core module",
   "author": {
     "name": "Matt James",
@@ -143,7 +143,18 @@ module.exports.load = async function (app, db) {
           return { error: "This referral code is no longer valid" };
         }
 
-        // Award the referral bonus atomically
+        // Mark code as claimed atomically first so concurrent requests cannot double-claim
+        const claimed = await tx.referral.updateMany({
+          where: { id: referral.id, claimedById: null },
+          data: {
+            claimedById: sessionUser.id,
+            claimedAt: new Date()
+          }
+        });
+        if (claimed.count !== 1) {
+          return { error: "This referral code has already been used by someone else" };
+        }
+
         // Award the owner
         await tx.user.update({
           where: { id: referral.userId },
@@ -171,15 +182,6 @@ module.exports.load = async function (app, db) {
             type: 'earn',
             amount: 250,
             description: `Claimed referral code: ${referralCode}`
-          }
-        });
-
-        // Mark code as claimed
-        await tx.referral.update({
-          where: { id: referral.id },
-          data: {
-            claimedById: sessionUser.id,
-            claimedAt: new Date()
           }
         });
 

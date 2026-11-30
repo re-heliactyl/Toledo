@@ -9,14 +9,23 @@
  * lapsed or cancelled pack loses its perks immediately.
  */
 
+const path = require("path");
 const loadConfig = require("./config");
-const settings = loadConfig("./config.toml");
+
+function readDefaultConfig() {
+  try {
+    return loadConfig(path.resolve(__dirname, "..", "config.toml"));
+  } catch {
+    return {};
+  }
+}
 
 const PACKS_WITH_VPN_ACCESS = Object.freeze(["god_pack"]);
 const PACKS_WITH_APP_AFK = Object.freeze(["upgraded_pack", "god_pack"]);
 
-function getPerkFlags(config = settings) {
-  const bundles = config?.api?.client?.bundles || {};
+function getPerkFlags(config) {
+  const resolved = config !== undefined ? config : readDefaultConfig();
+  const bundles = resolved?.api?.client?.bundles || {};
   return {
     godPackVpnAccess: bundles.god_pack_vpn_access === true,
     appAfkAccess: bundles.app_afk_access === true,
@@ -24,7 +33,7 @@ function getPerkFlags(config = settings) {
 }
 
 async function hasAnyActivePack(db, userId, packTypes, now = new Date()) {
-  if (!userId || !Array.isArray(packTypes) || packTypes.length === 0) {
+  if (!db?.userPack || !userId || !Array.isArray(packTypes) || packTypes.length === 0) {
     return false;
   }
 

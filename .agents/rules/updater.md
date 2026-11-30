@@ -4,7 +4,7 @@ Ensure reliable repository, database, and process upgrades across Toledo install
 
 ## When this applies
 
-- Modifying `update.sh` or `server-toledo/modules/updater.js`.
+- Modifying `update.sh` or `modules/updater.js`.
 - Adding new persistent state files, database migrations, or build steps that must survive updates.
 - Performing manual or automated updates on production or local installations.
 
@@ -23,8 +23,8 @@ Ensure reliable repository, database, and process upgrades across Toledo install
 - Every update (automated or via `update.sh`) must execute the complete update chain:
   1. Pull Git updates (fast-forward only).
   2. Install backend dependencies (`pnpm` preferred, fallback to `npm`).
-  3. Run Prisma client generation (`npm run prisma:generate`) and schema push (`prisma:push:sqlite` or `prisma:push:mysql`).
-  4. Build frontend production assets (`pnpm build` in `frontend/`).
+  3. Run Prisma client generation (`pnpm run prisma:generate`) and schema push (`prisma:push:sqlite` or `prisma:push:mysql`).
+  4. Build frontend production assets (`pnpm build` in `../frontend/`).
   5. Gracefully reload application processes via PM2 or system runner.
 
 ### 3. Fail-safe & Rollback safety
