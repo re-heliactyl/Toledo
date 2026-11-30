@@ -90,6 +90,7 @@ model User {
   roles           UserRole[]
   serverRenewals  ServerRenewal[]
   discountRedemptions DiscountRedemption[]
+  adventOpenings  AdventCalendarOpening[]
 }
 
 model AntiVpnAllowlist {
@@ -577,5 +578,29 @@ model DiscountRedemption {
   user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([discountId, userId])
+  @@index([userId])
+}
+
+// ──────────────────────────────────────────────
+// Seasonal events
+// ──────────────────────────────────────────────
+
+model AdventCalendarOpening {
+  id          String   @id @default(cuid())
+  userId      String
+  year        Int
+  day         Int // 1-24, in the calendar's configured timezone
+  rewardId    String
+  rewardType  String // nothing, coins, ram, disk, cpu, servers, auto_renew, upgraded_pack, god_pack
+  rewardLabel String
+  amount      Int      @default(0) // coins, MB, CPU %, slots or pack days depending on rewardType
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, year, day])
+  @@index([year, day])
   @@index([userId])
 }

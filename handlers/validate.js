@@ -12,6 +12,7 @@ const { extendZodWithOpenApi } = require('@asteasolutions/zod-to-openapi');
 extendZodWithOpenApi(z);
 const net = require('net');
 const { THEME_IDS } = require('./themes');
+const { REWARD_TYPES: ADVENT_REWARD_TYPES, PACK_TYPES: ADVENT_PACK_TYPES, CALENDAR_DAYS: ADVENT_DAYS, DISCORD_WEBHOOK_PATTERN } = require('./adventCalendar');
 
 /**
  * Apply parsed/coerced data back onto the Express request object
@@ -103,6 +104,11 @@ const discountCodeField = z.string()
   .min(3, 'Promo code must be at least 3 characters')
   .max(32, 'Promo code must be at most 32 characters')
   .regex(/^[A-Za-z0-9_-]+$/, 'Promo code may only contain letters, digits, - and _');
+
+const adventWebhookField = z.string().trim().max(300)
+  .refine((v) => v === '' || DISCORD_WEBHOOK_PATTERN.test(v), {
+    message: 'Must be a Discord webhook URL (https://discord.com/api/webhooks/...)'
+  });
 
 const isoDateField = z.string().refine((v) => !Number.isNaN(Date.parse(v)), {
   message: 'Must be a valid ISO 8601 date'
@@ -1048,6 +1054,39 @@ const schemas = {
   discountIdParam: z.object({
     id: z.string().min(1).max(64)
   }),
+
+  // --- Advent calendar ---
+  adventOpen: z.object({
+    day: z.number().int().min(1).max(ADVENT_DAYS)
+  }),
+
+  adventConfigUpdate: z.object({
+    webhookUrl: adventWebhookField,
+    rewards: z.array(z.object({
+      id: z.string().regex(/^[a-z0-9_-]{1,40}$/i, 'Reward ids may only contain letters, numbers, - and _'),
+      label: z.string().trim().min(1, 'Label is required').max(120),
+      type: z.enum(ADVENT_REWARD_TYPES),
+      amount: z.number().int().min(0).max(1000000),
+      weight: z.number().int().min(0).max(1000000),
+      coinValue: z.number().int().min(0).max(100000000).default(0)
+    }).refine((r) => r.type === 'nothing' || r.amount > 0, {
+      message: 'Amount must be greater than 0',
+      path: ['amount']
+    }).refine((r) => !ADVENT_PACK_TYPES.includes(r.type) || r.amount <= 365, {
+      message: 'Pack rewards last at most 365 days',
+      path: ['amount']
+    })).min(1, 'Add at least one reward').max(50)
+  }).refine((d) => d.rewards.some((r) => r.weight > 0), {
+    message: 'At least one reward needs a weight above 0',
+    path: ['rewards']
+  }).refine((d) => new Set(d.rewards.map((r) => r.id)).size === d.rewards.length, {
+    message: 'Reward ids must be unique',
+    path: ['rewards']
+  }),
+
+  adventWebhookTest: z.object({
+    webhookUrl: adventWebhookField.optional()
+  }).optional(),
 
   adminInvoicesQuery: z.object({
     page: z.coerce.number().int().min(1).default(1),

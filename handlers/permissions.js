@@ -68,6 +68,15 @@ const PERMISSION_CATEGORIES = {
       { key: 'admin.billing.manage', name: 'Manage Discounts', description: 'Create, edit, disable and delete discounts and promo codes' },
     ]
   },
+  events: {
+    id: 'events',
+    name: 'Seasonal Events',
+    description: 'Permissions to manage seasonal events such as the advent calendar',
+    permissions: [
+      { key: 'admin.events.view', name: 'View Events', description: 'View advent calendar rewards and opening statistics' },
+      { key: 'admin.events.manage', name: 'Manage Events', description: 'Edit advent calendar rewards, odds and Discord webhook' },
+    ]
+  },
   roles: {
     id: 'roles',
     name: 'Roles & Permissions',

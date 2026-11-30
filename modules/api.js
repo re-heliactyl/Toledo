@@ -151,6 +151,7 @@ function getPublicSettings() {
       boosts: settings.api?.client?.coins?.boosts?.enabled ?? true,
       desktopApp: isDesktopAppEnabled,
       christmasEffects: settings.seasonal?.christmas_effects === true,
+      adventCalendar: settings.advent_calendar?.enabled === true,
       godPackVpnAccess: getPerkFlags().godPackVpnAccess,
     },
     desktopApp: {
@@ -164,7 +165,7 @@ function getPublicSettings() {
 
 const HeliactylModule = {
   "name": "API v5",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "api_level": 4,
   "target_platform": "11.0.0",
   "description": "Core API v5 module integrated with Skyport Panel v1",
@@ -178,6 +179,11 @@ const HeliactylModule = {
       "name": "aachul123",
       "email": "ludo@overnode.fr",
       "url": "https://achul123.pages.dev/"
+    },
+    {
+      "name": "Pandev22",
+      "email": "matheus@overnode.fr",
+      "url": "https://github.com/Pandev22"
     }
   ],
   "dependencies": [],

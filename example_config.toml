@@ -242,3 +242,10 @@ updater_url = "url-updater-overnode" # Official updater service URL
 # ---------------------------------
 [seasonal]
 christmas_effects = false # Set to true to show light snowfall and festive decorations across the dashboard (users can hide them)
+
+# ---------------------------------
+# Advent Calendar (December 1-24)
+# ---------------------------------
+[advent_calendar]
+enabled = false # Set to true to show the advent calendar page (one box per day, Dec 1-24). Rewards, odds and the Discord webhook are edited in Admin -> Advent Calendar
+timezone = "Europe/Paris" # IANA timezone deciding when a new box unlocks (local midnight)
