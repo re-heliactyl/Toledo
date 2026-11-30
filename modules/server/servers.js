@@ -921,7 +921,7 @@ module.exports.load = async function (app, db) {
   router.delete(
     "/servers/:idOrIdentifier",
     isServerOwner,
-    validate(schemas.stringIdParam, "params"),
+    validate(schemas.serverIdParam, "params"),
     async (req, res) => {
       try {
         const sessionUser = authz.getSessionUser(req);

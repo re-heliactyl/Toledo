@@ -71,7 +71,8 @@ function createAdapter(provider, rawDatabaseUrl) {
   if (provider === "mysql") {
     const { PrismaMariaDb } = require("@prisma/adapter-mariadb");
     const connectionUrl = adjustUrlForDocker(rawDatabaseUrl);
-    return new PrismaMariaDb({ url: connectionUrl });
+    // PrismaMariaDb expects a connection string or pool config; { url } is ignored.
+    return new PrismaMariaDb(connectionUrl);
   }
 
   const { PrismaBetterSqlite3 } = require("@prisma/adapter-better-sqlite3");

@@ -189,8 +189,11 @@ const schemas = {
       .optional(),
     serverId: z.string()
       .regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format')
+      .optional(),
+    idOrIdentifier: z.string()
+      .regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format')
       .optional()
-  }).refine(data => Boolean(data.id || data.serverId), {
+  }).refine(data => Boolean(data.id || data.serverId || data.idOrIdentifier), {
     message: 'Server ID is required'
   }),
 
