@@ -4,12 +4,13 @@ const loadConfig = require("../handlers/config.js");
 const settings = loadConfig("./config.toml");
 const log = require("../handlers/log.js");
 const createAuthz = require("../handlers/authz");
+const { getPerkFlags } = require('../handlers/packPerks');
 const Stripe = require("stripe");
 const { skyport, extractSkyportError } = require("../handlers/skyportRuntime");
 
 const HeliactylModule = {
   name: "Bundles",
-  version: "1.2.0",
+  version: "1.3.0",
   api_level: 4,
   target_platform: "10.0.0",
   description: "Bundle subscriptions (Auto Renew, Upgraded Pack, God Pack)",
@@ -52,11 +53,20 @@ function getBundleConfig() {
   };
 }
 
-const BUNDLE_PRODUCTS = {
-  auto_renew: { name: 'Auto Renew', description: 'Automatic server renewal for 30 days' },
-  upgraded_pack: { name: 'Upgraded Pack', description: '1.5x AFK coins and resource limits for 30 days' },
-  god_pack: { name: 'God Pack', description: 'Everything in Auto Renew + Upgraded Pack + exclusive custom games (FiveM, PocketMine-MP, GMod, etc.) + dedicated high-performance nodes & network + Discord role + priority support + Overnode App customization' }
-};
+// Product descriptions reflect the perks enabled in config.toml.
+function getBundleProducts() {
+  const perks = getPerkFlags();
+  const upgradedExtras = perks.appAfkAccess ? ' + AFK from client apps' : '';
+  const godExtras = [
+    'custom dashboard themes',
+    perks.godPackVpnAccess ? 'VPN sign-in' : null,
+  ].filter(Boolean).join(' + ');
+  return {
+    auto_renew: { name: 'Auto Renew', description: 'Automatic server renewal for 30 days' },
+    upgraded_pack: { name: 'Upgraded Pack', description: `1.5x AFK coins and resource limits${upgradedExtras} for 30 days` },
+    god_pack: { name: 'God Pack', description: `Everything in Auto Renew + Upgraded Pack + exclusive custom games (FiveM, PocketMine-MP, GMod, etc.) + dedicated high-performance nodes & network + Discord role + priority support + Overnode App customization + ${godExtras}` }
+  };
+}
 
 class BundleError extends Error {
   constructor(msg, code) { super(msg); this.name = 'BundleError'; this.code = code; }
@@ -76,7 +86,7 @@ class BundleManager {
       const cfg = getBundleConfig();
       const pm = { auto_renew: null, upgraded_pack: null, god_pack: null };
       const existing = await getStripe().products.list({ active: true, limit: 100 });
-      for (const [key, info] of Object.entries(BUNDLE_PRODUCTS)) {
+      for (const [key, info] of Object.entries(getBundleProducts())) {
         const match = existing.data.find(p => p.name === info.name);
         const pk = key === 'auto_renew' ? 'autoRenewPrice' : key === 'upgraded_pack' ? 'upgradedPackPrice' : 'godPackPrice';
         const targetAmount = Math.round(cfg[pk] * 100);
@@ -661,7 +671,7 @@ module.exports.load = function (app, db) {
       const pk = {};
       for (const p of active) pk[p.type] = { id: p.id, type: p.type, status: p.status, startedAt: p.startedAt.toISOString(), expiresAt: p.expiresAt.toISOString(), daysRemaining: Math.max(0, Math.ceil((new Date(p.expiresAt).getTime() - Date.now()) / DAY_MS)) };
       const cfg = getBundleConfig();
-      res.json({ prices: mgr.getPrices(), activePacks: pk, hasAutoRenew: !!pk.auto_renew || !!pk.god_pack, hasUpgradedPack: !!pk.upgraded_pack || !!pk.god_pack, hasGodPack: !!pk.god_pack, mantleBundleCard: cfg.mantleBundleCard !== false });
+      res.json({ prices: mgr.getPrices(), activePacks: pk, hasAutoRenew: !!pk.auto_renew || !!pk.god_pack, hasUpgradedPack: !!pk.upgraded_pack || !!pk.god_pack, hasGodPack: !!pk.god_pack, mantleBundleCard: cfg.mantleBundleCard !== false, perks: getPerkFlags() });
     } catch (e) { res.status(500).json({ error: 'Internal server error' }); }
   });
 

@@ -11572,6 +11572,52 @@
         }
       }
     },
+    "/api/v5/afk/app": {
+      "get": {
+        "summary": "App AFK eligibility and connection details. Eligible clients open the /ws/app/afk WebSocket (session cookie auth, Upgraded Pack or God Pack) and send {\"type\":\"ping\"} every heartbeatIntervalSeconds",
+        "tags": [
+          "AFK"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
     "/api/v5/theme": {
       "get": {
         "summary": "Resolve installed themes, operator default and the effective theme for the current visitor",

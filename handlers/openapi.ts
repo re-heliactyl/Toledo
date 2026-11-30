@@ -199,6 +199,9 @@
    { method: 'post', path: '/api/v5/server/delete', tag: 'API v5', summary: 'Delete server through API', body: schemas.apiV5ServerInfo, security: 'apiKeyAuth' },
    { method: 'get', path: '/api/v5/state', tag: 'API v5', summary: 'Get Toledo platform state and health' },
 
+   // --- AFK for client apps ---
+   { method: 'get', path: '/api/v5/afk/app', tag: 'AFK', summary: 'App AFK eligibility and connection details. Eligible clients open the /ws/app/afk WebSocket (session cookie auth, Upgraded Pack or God Pack) and send {"type":"ping"} every heartbeatIntervalSeconds', security: 'sessionAuth' },
+
    // --- Themes ---
    { method: 'get', path: '/api/v5/theme', tag: 'Themes', summary: 'Resolve installed themes, operator default and the effective theme for the current visitor' },
    { method: 'put', path: '/api/v5/account/theme', tag: 'Themes', summary: 'Set the personal dashboard theme (requires an active God Pack; null follows the default)', body: schemas.userThemeUpdate, security: 'sessionAuth' },

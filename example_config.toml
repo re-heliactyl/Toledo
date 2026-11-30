@@ -8,7 +8,7 @@
 # Heliactyl Release Information
 # ---------------------------------
 platform_codename = "Toledo"
-platform_level = 444 # channel: development - 30-11-2026 (Toledo)
+platform_level = 445 # channel: development - 30-11-2026 (Toledo)
 version = "11.0.0"
 
 # ---------------------------------
@@ -115,6 +115,8 @@ god_pack_price = 5.49
 god_pack_role_id = "000000000000000000"
 subscription_days = 30
 mantle_bundle_card = true
+god_pack_vpn_access = true # God Pack members may sign in through a VPN/proxy (new accounts stay blocked, VPN IPs are not recorded for anti-alt)
+app_afk_access = true # Upgraded Pack and God Pack members may run AFK sessions from client apps via /ws/app/afk
 
 # ---------------------------------
 # Cargo / Egg Configuration
@@ -166,6 +168,7 @@ ticket_webhook = "" # Optional: separate webhook for ticket notifications. Leave
 "auth_discord" = true
 "afk_connect" = true
 "afk_disconnect" = true
+"vpn_bypass" = true
 "ticket_created" = true
 "ticket_reply" = true
 

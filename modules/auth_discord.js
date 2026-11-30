@@ -20,6 +20,7 @@ const log = require("../handlers/log.js");
 const createAuthz = require("../handlers/authz");
 const createIpCheck = require("../handlers/ipCheck");
 const { getClientIp, isUserAllowlisted } = require("../handlers/antiVpnAllowlist");
+const { canBypassVpn } = require("../handlers/packPerks");
 const {
   skyport,
   adaptUser,
@@ -30,7 +31,7 @@ const {
 
 const HeliactylModule = {
   name: "Discord OAuth2",
-  version: "1.2.0",
+  version: "1.3.0",
   api_level: 4,
   target_platform: "10.0.0",
   description: "Discord OAuth2 authentication integrated with Skyport Panel v1",
@@ -312,6 +313,11 @@ module.exports.load = async function (app, db) {
           }
         }
 
+        // Set when an existing God Pack member signs in from a detected VPN/proxy.
+        // Such shared exit IPs must not feed the anti-alt IP history, otherwise
+        // unrelated users of the same VPN would be auto-banned (and vice versa).
+        let vpnAllowedByPack = false;
+
         if (clientIp) {
           const bypassIds = (settings.api?.client?.discord?.vpn_bypass_ids || []).map(String);
           const isBypassed = bypassIds.includes(userData.id) && user?.twoFactorEnabled === true;
@@ -321,7 +327,12 @@ module.exports.load = async function (app, db) {
             if (!allowlisted) {
               const vpnResult = await vpnCheck(null, db, clientIp);
               if (vpnResult.blocked) {
-                return res.redirect("/auth?error=vpn");
+                // New accounts can never hold a pack, so sign-ups through a VPN stay blocked.
+                if (isNewUser || !(await canBypassVpn(db, user.id))) {
+                  return res.redirect("/auth?error=vpn");
+                }
+                vpnAllowedByPack = true;
+                log("vpn_bypass", `**${user.username}** signed in through a VPN/proxy (God Pack perk)\nDiscord: \`${userData.id}\`\nIP: \`${vpnResult.ip || clientIp}\``);
               }
             }
           }
@@ -388,7 +399,7 @@ module.exports.load = async function (app, db) {
           });
         }
 
-        if (clientIp) {
+        if (clientIp && !vpnAllowedByPack) {
           const bypassIds = (settings.api?.client?.discord?.vpn_bypass_ids || []).map(String);
           const isBypassed = bypassIds.includes(userData.id) && user?.twoFactorEnabled === true;
 

@@ -10,6 +10,7 @@ const cache = require("../handlers/cache");
 const axios = require("axios");
 const LRU = require("lru-cache");
 const createAuthz = require("../handlers/authz");
+const { getPerkFlags } = require("../handlers/packPerks");
 const log = require("../handlers/log.js");
 const { suspend: suspendIfNeeded } = require("./admin.js");
 const {
@@ -131,6 +132,7 @@ function getPublicSettings() {
       boosts: settings.api?.client?.coins?.boosts?.enabled ?? true,
       desktopApp: isDesktopAppEnabled,
       christmasEffects: settings.seasonal?.christmas_effects === true,
+      godPackVpnAccess: getPerkFlags().godPackVpnAccess,
     },
     desktopApp: {
       enabled: isDesktopAppEnabled,
@@ -143,7 +145,7 @@ function getPublicSettings() {
 
 const HeliactylModule = {
   "name": "API v5",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "api_level": 4,
   "target_platform": "10.0.0",
   "description": "Core API v5 module integrated with Skyport Panel v1",
