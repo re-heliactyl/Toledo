@@ -42,23 +42,16 @@ function logTicket(action, message) {
   }
 }
 
-// Pterodactyl API helper
-const pteroApi = axios.create({
-  baseURL: settings.pterodactyl.domain,
-  headers: {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-    'Authorization': `Bearer ${settings.pterodactyl.key}`
-  }
-});
+const { skyport } = require("../handlers/skyportRuntime");
+const { getSuspendedServerIdSet } = require("../handlers/suspensions");
 
 /* Ensure platform release target is met */
 const HeliactylModule = {
-  "name": "Support Tickets",
-  "version": "1.1.0",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
+  name: "Support Tickets",
+  version: "1.2.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Support ticket system integrated with Skyport Panel v1",
   "author": {
     "name": "Matt James",
     "email": "me@ether.pizza",
@@ -372,7 +365,7 @@ module.exports.load = async function (app, db) {
   });
 
   // Get specific ticket
-  app.get("/api/tickets/:id", validate(schemas.idParam, 'params'), async (req, res) => {
+  app.get("/api/tickets/:id", validate(schemas.stringIdParam, 'params'), async (req, res) => {
     if (!authz.hasUserSession(req)) return res.status(401).json({ error: "Unauthorized" });
     const sessionUser = authz.getSessionUser(req);
 
@@ -396,7 +389,7 @@ module.exports.load = async function (app, db) {
 
       // Add admin-only data if requester is admin
       if (isAdmin) {
-        const adminData = await getAdminTicketData(ticket.userId, db, pteroApi);
+        const adminData = await getAdminTicketData(ticket.userId, db);
         formattedTicket.customer = adminData.customer;
         formattedTicket.ownedServers = adminData.ownedServers;
       }
@@ -633,7 +626,7 @@ module.exports.load = async function (app, db) {
   });
 
   // Archive a ticket
-  app.post("/api/tickets/:id/archive", validate(schemas.idParam, 'params'), async (req, res) => {
+  app.post("/api/tickets/:id/archive", validate(schemas.stringIdParam, 'params'), async (req, res) => {
     if (!await checkAdmin(req, res, settings, db)) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -756,12 +749,13 @@ function getTimeAgo(timestamp) {
 }
 
 // Helper function to get admin ticket data (customer info and owned servers)
-async function getAdminTicketData(userId, db, pteroApi) {
+async function getAdminTicketData(userId, db) {
   const fallbackCustomer = {
     id: userId,
+    skyportId: null,
     pterodactylId: null,
-    username: 'Unknown',
-    email: 'unknown@example.com',
+    username: "Unknown",
+    email: "unknown@example.com",
     firstName: null,
     lastName: null,
     rootAdmin: false,
@@ -779,115 +773,105 @@ async function getAdminTicketData(userId, db, pteroApi) {
     totalRAM: 0,
     totalDisk: 0,
     totalCpu: 0,
-    totalServers: 0
+    totalServers: 0,
   };
 
   const fallbackServers = [];
 
   try {
-    // Fetch user from database (coins, package, extras)
     const dbUser = await db.user.findUnique({
       where: { id: userId },
       select: {
         id: true,
-        pterodactylId: true,
+        username: true,
+        email: true,
+        skyportId: true,
         coins: true,
         packageName: true,
         extraRam: true,
         extraDisk: true,
         extraCpu: true,
         extraServers: true,
-        createdAt: true
-      }
+        createdAt: true,
+      },
     });
 
     if (!dbUser) {
       return { customer: fallbackCustomer, ownedServers: fallbackServers };
     }
 
-    // Get package defaults from settings
-    const defaultPackage = settings.api.client.packages?.default || 'free';
-    const userPackage = settings.api.client.packages?.list?.[dbUser.packageName || defaultPackage] || {};
+    const defaultPackage = settings.api.client.packages?.default || "free";
+    const userPackage =
+      settings.api.client.packages?.list?.[dbUser.packageName || defaultPackage] || {};
     const packageRAM = userPackage.ram || 0;
     const packageDisk = userPackage.disk || 0;
     const packageCpu = userPackage.cpu || 0;
     const packageServers = userPackage.servers || 0;
 
-    let pteroUsername = 'Unknown';
-    let pteroEmail = 'unknown@example.com';
-    let pteroFirstName = null;
-    let pteroLastName = null;
-    let pteroRootAdmin = false;
-    let pteroCreatedAt = dbUser.createdAt;
-
-    // Fetch Pterodactyl panel user info if pterodactylId exists
-    if (dbUser.pterodactylId) {
-      try {
-        const pteroResponse = await pteroApi.get(`/api/application/users/${dbUser.pterodactylId}`);
-        const pteroUser = pteroResponse.data?.attributes;
-        if (pteroUser) {
-          pteroUsername = pteroUser.username || pteroUsername;
-          pteroEmail = pteroUser.email || pteroEmail;
-          pteroFirstName = pteroUser.first_name || null;
-          pteroLastName = pteroUser.last_name || null;
-          pteroRootAdmin = Boolean(pteroUser.root_admin);
-          pteroCreatedAt = pteroUser.created_at || pteroCreatedAt;
-        }
-      } catch (pteroError) {
-        console.warn('Could not fetch Pterodactyl user:', pteroError.message);
-      }
-    }
-
-    // Fetch all servers and filter by this user
+    let panelUsername = dbUser.username || "Unknown";
+    let panelEmail = dbUser.email || "unknown@example.com";
+    let panelFirstName = null;
+    let panelLastName = null;
+    let panelIsAdmin = false;
+    let panelCreatedAt = dbUser.createdAt;
     let ownedServers = [];
-    try {
-      const perPage = 100;
-      const allServers = [];
-      let page = 1;
 
-      while (page <= 100) {
-        const serversResponse = await pteroApi.get(`/api/application/servers?page=${page}&per_page=${perPage}&include=node`);
-        const pageServers = serversResponse.data?.data || [];
+    if (dbUser.skyportId) {
+      try {
+        const [userRes, userServers] = await Promise.all([
+          skyport.application.users.get(dbUser.skyportId),
+          skyport.application.servers.listByUser(dbUser.skyportId, "node,cargo,allocation"),
+        ]);
 
-        allServers.push(...pageServers);
-
-        if (pageServers.length < perPage) {
-          break;
+        const panelUser = userRes?.attributes;
+        if (panelUser) {
+          panelUsername = panelUser.name || panelUsername;
+          panelEmail = panelUser.email || panelEmail;
+          const nameParts = String(panelUser.name || "").trim().split(/\s+/);
+          panelFirstName = nameParts[0] || null;
+          panelLastName = nameParts.slice(1).join(" ") || null;
+          panelIsAdmin = Boolean(panelUser.is_admin);
+          panelCreatedAt = panelUser.created_at || panelCreatedAt;
         }
 
-        page += 1;
-      }
+        const suspendedSet = await getSuspendedServerIdSet(
+          db,
+          userServers.map((s) => String(s.attributes.id)),
+        );
 
-      ownedServers = allServers
-        .filter(server => server.attributes?.user === dbUser.pterodactylId)
-        .map(server => ({
-          id: server.attributes.id,
-          name: server.attributes.name,
-          identifier: server.attributes.identifier,
-          uuid: server.attributes.uuid,
-          suspended: Boolean(server.attributes.suspended),
-          limits: {
-            memory: server.attributes?.limits?.memory || 0,
-            disk: server.attributes?.limits?.disk || 0,
-            cpu: server.attributes?.limits?.cpu || 0
-          },
-          node: server.attributes?.relationships?.node?.data?.attributes?.name || 'Unknown',
-          status: server.attributes.status,
-          internalId: server.attributes.internal_id
-        }));
-    } catch (serversError) {
-      console.warn('Could not fetch servers:', serversError.message);
+        ownedServers = userServers.map((server) => {
+          const attrs = server.attributes;
+          return {
+            id: attrs.id,
+            name: attrs.name,
+            identifier: String(attrs.id),
+            uuid: String(attrs.id),
+            suspended: suspendedSet.has(String(attrs.id)),
+            limits: {
+              memory: attrs.memory_mib || 0,
+              disk: attrs.disk_mib || 0,
+              cpu: attrs.cpu_limit || 0,
+            },
+            node: attrs.node?.name || "Unknown",
+            status: attrs.status,
+            internalId: attrs.id,
+          };
+        });
+      } catch (skyportError) {
+        console.warn("Could not fetch Skyport user or servers:", skyportError.message);
+      }
     }
 
     const customer = {
       id: dbUser.id,
-      pterodactylId: dbUser.pterodactylId,
-      username: pteroUsername,
-      email: pteroEmail,
-      firstName: pteroFirstName,
-      lastName: pteroLastName,
-      rootAdmin: pteroRootAdmin,
-      createdAt: pteroCreatedAt,
+      skyportId: dbUser.skyportId,
+      pterodactylId: dbUser.skyportId,
+      username: panelUsername,
+      email: panelEmail,
+      firstName: panelFirstName,
+      lastName: panelLastName,
+      rootAdmin: panelIsAdmin,
+      createdAt: panelCreatedAt,
       coins: dbUser.coins || 0,
       packageName: dbUser.packageName || defaultPackage,
       packageRAM,
@@ -901,12 +885,12 @@ async function getAdminTicketData(userId, db, pteroApi) {
       totalRAM: packageRAM + (dbUser.extraRam || 0),
       totalDisk: packageDisk + (dbUser.extraDisk || 0),
       totalCpu: packageCpu + (dbUser.extraCpu || 0),
-      totalServers: packageServers + (dbUser.extraServers || 0)
+      totalServers: packageServers + (dbUser.extraServers || 0),
     };
 
     return { customer, ownedServers };
   } catch (error) {
-    console.error('Error fetching admin ticket data:', error);
+    console.error("Error fetching admin ticket data:", error);
     return { customer: fallbackCustomer, ownedServers: fallbackServers };
   }
 }

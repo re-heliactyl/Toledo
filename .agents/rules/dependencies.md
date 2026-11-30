@@ -4,7 +4,7 @@
  
  ## When this applies
  
- - Adding new packages to `frontend/` or `server-toledo/`.
+ - Adding new packages to `../Toledo-Mono/` or this repository root (`handlers/`, `modules/`).
  - Upgrading existing dependencies or resolving peer dependency conflicts.
  - Running package manager commands (`pnpm`, `npm`).
  

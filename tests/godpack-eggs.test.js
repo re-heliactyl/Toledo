@@ -46,15 +46,19 @@ async function runTests() {
   const mockEggConfigs = {
     "1_1": {
       id: "1_1",
-      pterodactylNestId: 1,
-      pterodactylEggId: 1,
+      skyportCargoId: 1,
+      cargoSlug: "paper",
+      author: "Skyport",
+      sourceType: "native",
       nestName: "Minecraft",
       originalName: "Paper",
       displayName: "Paper 1.20",
       description: "Paper Minecraft server",
-      dockerImage: "ghcr.io/pterodactyl/yolks:java_17",
+      dockerImage: "ghcr.io/skyport/java:17",
+      dockerImages: JSON.stringify({ "Java 17": "ghcr.io/skyport/java:17" }),
       startup: "java -jar server.jar",
       environment: "{}",
+      variables: "[]",
       enabled: true,
       goldOnly: true,
       nodeId: "node_1",
@@ -68,15 +72,19 @@ async function runTests() {
     },
     "1_2": {
       id: "1_2",
-      pterodactylNestId: 1,
-      pterodactylEggId: 2,
+      skyportCargoId: 2,
+      cargoSlug: "vanilla",
+      author: "Skyport",
+      sourceType: "native",
       nestName: "Minecraft",
       originalName: "Vanilla",
       displayName: "Vanilla 1.20",
       description: "Vanilla Minecraft server",
-      dockerImage: "ghcr.io/pterodactyl/yolks:java_17",
+      dockerImage: "ghcr.io/skyport/java:17",
+      dockerImages: JSON.stringify({ "Java 17": "ghcr.io/skyport/java:17" }),
       startup: "java -jar server.jar",
       environment: "{}",
+      variables: "[]",
       enabled: true,
       goldOnly: false,
       nodeId: null,
@@ -183,9 +191,9 @@ async function runTests() {
   const mockReqToggle = {
     params: { id: "1_2" },
     session: {
-      pterodactyl: true,
+      skyport: true,
       userinfo: { id: "admin_1", username: "Admin" },
-      adminStatusCache: { isAdmin: true, timestamp: Date.now() }
+      adminStatusCache: { isAdmin: true, source: "skyport", timestamp: Date.now() }
     }
   };
   let toggleResponse = null;
@@ -213,9 +221,9 @@ async function runTests() {
     params: { id: "1_2" },
     body: { goldOnly: true, nodeId: "node_42", displayName: "Vanilla 1.20 (VIP Node 42)" },
     session: {
-      pterodactyl: true,
+      skyport: true,
       userinfo: { id: "admin_1", username: "Admin" },
-      adminStatusCache: { isAdmin: true, timestamp: Date.now() }
+      adminStatusCache: { isAdmin: true, source: "skyport", timestamp: Date.now() }
     }
   };
   let patchResponse = null;

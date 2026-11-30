@@ -1,36 +1,45 @@
-const { validate, schemas } = require('../handlers/validate');
-const express = require('express');
+const { validate, schemas } = require("../handlers/validate");
+const express = require("express");
 const loadConfig = require("../handlers/config.js");
 const settings = loadConfig("./config.toml");
 const log = require("../handlers/log.js");
-const createAuthz = require('../handlers/authz');
-const axios = require('axios');
-const Stripe = require('stripe');
+const createAuthz = require("../handlers/authz");
+const { getPerkFlags } = require('../handlers/packPerks');
+const Stripe = require("stripe");
+const { skyport, extractSkyportError } = require("../handlers/skyportRuntime");
+const {
+  resolveDiscount,
+  applyDiscount,
+  claimRedemption,
+  recordRedemption,
+  getStripeCouponId,
+  syncStripePromotionCode,
+  notifyRedemption,
+} = require("../handlers/discounts");
 
 const HeliactylModule = {
-  "name": "Bundles",
-  "version": "1.1.2",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Bundle subscriptions (Auto Renew, Upgraded Pack, God Pack)",
-  "author": {
-    "name": "aachul123",
-    "email": "ludo@overnode.fr",
-    "url": "https://achul123.pages.dev/"
+  name: "Bundles",
+  version: "1.3.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Bundle subscriptions (Auto Renew, Upgraded Pack, God Pack)",
+  author: {
+    name: "aachul123",
+    email: "ludo@overnode.fr",
+    url: "https://achul123.pages.dev/",
   },
-  "dependencies": [], "permissions": [], "routes": [], "config": {}, "hooks": [],
-  "tags": ['core'], "license": "MIT"
+  dependencies: [],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 module.exports.HeliactylModule = HeliactylModule;
 
 const SUBSCRIPTION_DAYS = settings?.api?.client?.bundles?.subscription_days || 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-// Pterodactyl API
-const pteroApi = axios.create({
-  baseURL: settings.pterodactyl.domain,
-  headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'Authorization': `Bearer ${settings.pterodactyl.key}` }
-});
 
 let stripeKey = settings?.api?.client?.stripe?.secret_key;
 let stripeInstance = new Stripe(stripeKey || 'sk_test_mock_key');
@@ -53,11 +62,20 @@ function getBundleConfig() {
   };
 }
 
-const BUNDLE_PRODUCTS = {
-  auto_renew: { name: 'Auto Renew', description: 'Automatic server renewal for 30 days' },
-  upgraded_pack: { name: 'Upgraded Pack', description: '1.5x AFK coins and resource limits for 30 days' },
-  god_pack: { name: 'God Pack', description: 'Everything in Auto Renew + Upgraded Pack + exclusive custom games (FiveM, PocketMine-MP, GMod, etc.) + dedicated high-performance nodes & network + Discord role + priority support + Overnode App customization' }
-};
+// Product descriptions reflect the perks enabled in config.toml.
+function getBundleProducts() {
+  const perks = getPerkFlags();
+  const upgradedExtras = perks.appAfkAccess ? ' + AFK from client apps' : '';
+  const godExtras = [
+    'custom dashboard themes',
+    perks.godPackVpnAccess ? 'VPN sign-in' : null,
+  ].filter(Boolean).join(' + ');
+  return {
+    auto_renew: { name: 'Auto Renew', description: 'Automatic server renewal for 30 days' },
+    upgraded_pack: { name: 'Upgraded Pack', description: `1.5x AFK coins and resource limits${upgradedExtras} for 30 days` },
+    god_pack: { name: 'God Pack', description: `Everything in Auto Renew + Upgraded Pack + exclusive custom games (FiveM, PocketMine-MP, GMod, etc.) + dedicated high-performance nodes & network + Discord role + priority support + Overnode App customization + ${godExtras}` }
+  };
+}
 
 class BundleError extends Error {
   constructor(msg, code) { super(msg); this.name = 'BundleError'; this.code = code; }
@@ -67,6 +85,7 @@ class BundleManager {
   constructor(db) {
     this.db = db;
     this.stripePrices = {};
+    this.stripeProducts = {};
     this.productsInitialized = false;
     this.initializeExpiryChecker();
   }
@@ -76,8 +95,9 @@ class BundleManager {
     try {
       const cfg = getBundleConfig();
       const pm = { auto_renew: null, upgraded_pack: null, god_pack: null };
+      const products = {};
       const existing = await getStripe().products.list({ active: true, limit: 100 });
-      for (const [key, info] of Object.entries(BUNDLE_PRODUCTS)) {
+      for (const [key, info] of Object.entries(getBundleProducts())) {
         const match = existing.data.find(p => p.name === info.name);
         const pk = key === 'auto_renew' ? 'autoRenewPrice' : key === 'upgraded_pack' ? 'upgradedPackPrice' : 'godPackPrice';
         const targetAmount = Math.round(cfg[pk] * 100);
@@ -104,11 +124,19 @@ class BundleManager {
           pid = pr.id;
         }
         pm[key] = pid;
+        products[key] = prodId;
       }
       this.stripePrices = pm;
+      this.stripeProducts = products;
       this.productsInitialized = true;
       console.log('[BUNDLES] Stripe products ready (EUR)');
     } catch (e) { console.error('[BUNDLES] Stripe setup error:', e.message); }
+  }
+
+  /** Stripe product id per subscription type, used to restrict discount coupons. */
+  async getStripeProductIds() {
+    await this.ensureStripeProducts();
+    return this.stripeProducts;
   }
 
   getPrices() {
@@ -131,13 +159,33 @@ class BundleManager {
     return this.db.userPack.findMany({ where: { userId: uid }, orderBy: { createdAt: 'desc' } });
   }
 
-  async activatePack(uid, type, subId = null, custId = null) {
+  /**
+   * @param {object} [opts]
+   * @param {number} [opts.amountPaidEur] Amount actually charged (after discount).
+   * @param {boolean} [opts.walletCredit] Paid with wallet credit; the invoice was already logged at checkout.
+   * @param {string} [opts.discountId] Discount applied through a Stripe coupon, recorded on activation.
+   */
+  async activatePack(uid, type, subId = null, custId = null, opts = {}) {
     const subscriptionId = typeof subId === 'string' && subId.trim() ? subId.trim() : null;
     const customerId = typeof custId === 'string' && custId.trim() ? custId.trim() : null;
     const cfg = getBundleConfig();
     const prices = this.getPrices();
-    const price = prices[type] || 0;
+    const listPrice = prices[type] || 0;
+    const price = typeof opts.amountPaidEur === 'number' ? opts.amountPaidEur : listPrice;
     const exp = new Date(Date.now() + cfg.subscriptionDays * DAY_MS);
+    const discount = opts.discountId && !opts.walletCredit
+      ? await this.db.discount.findUnique({ where: { id: opts.discountId } })
+      : null;
+    const pricing = discount ? applyDiscount(discount, listPrice) : null;
+
+    if (subscriptionId) {
+      const existingPack = await this.db.userPack.findFirst({
+        where: { stripeSubscriptionId: subscriptionId, userId: uid },
+      });
+      if (existingPack) {
+        return { type: existingPack.type, expiresAt: existingPack.expiresAt.toISOString() };
+      }
+    }
 
     await this.db.$transaction(async (tx) => {
       if (type === 'god_pack') {
@@ -151,6 +199,13 @@ class BundleManager {
       } else {
         await tx.userPack.create({ data: { userId: uid, type, status: 'active', expiresAt: exp, stripeSubscriptionId: subscriptionId, stripeCustomerId: customerId } });
       }
+
+      if (discount) {
+        await recordRedemption(tx, { discount, userId: uid, target: type, pricing });
+      }
+
+      // Wallet-credit purchases were already invoiced when the checkout was created.
+      if (opts.walletCredit) return;
 
       // Create transaction for wallet activity + invoice
       await tx.transaction.create({
@@ -168,7 +223,14 @@ class BundleManager {
             item_type: 'subscription',
             quantity: 1,
             unit_price: price,
-            subscription_days: cfg.subscriptionDays
+            subscription_days: cfg.subscriptionDays,
+            discount: discount ? {
+              id: discount.id,
+              name: discount.name,
+              code: discount.code || null,
+              original_price_eur: listPrice,
+              saved_eur: Math.max(0, Math.round((listPrice - price) * 100) / 100)
+            } : undefined
           })
         }
       });
@@ -179,10 +241,10 @@ class BundleManager {
     return { type, expiresAt: exp.toISOString() };
   }
 
-  async createCheckoutSession(uid, type, email) {
+  async createCheckoutSession(uid, type, email, discountCode = null) {
     const prices = this.getPrices();
-    const price = prices[type];
-    if (!price) throw new BundleError('Invalid type', 'INVALID_TYPE');
+    const listPrice = prices[type];
+    if (!listPrice) throw new BundleError('Invalid type', 'INVALID_TYPE');
     if (type === 'auto_renew' && await this.hasAutoRenew(uid)) throw new BundleError('Already active', 'ALREADY_ACTIVE');
     if (type === 'upgraded_pack' && await this.hasUpgradedPack(uid)) throw new BundleError('Already active', 'ALREADY_ACTIVE');
     if (type === 'god_pack') {
@@ -195,46 +257,162 @@ class BundleManager {
     const priceId = this.stripePrices[type];
     if (!priceId) throw new BundleError('Stripe config error', 'STRIPE_CONFIG_ERROR');
 
+    const discount = await resolveDiscount(this.db, { userId: uid, target: type, code: discountCode, priceEur: listPrice });
+    const pricing = discount ? applyDiscount(discount, listPrice) : null;
+    const price = pricing ? pricing.finalPrice : listPrice;
+    const discountDetails = discount ? {
+      id: discount.id,
+      name: discount.name,
+      code: discount.code || null,
+      original_price_eur: pricing.originalPrice,
+      saved_eur: pricing.savedAmount
+    } : undefined;
+
     const user = await this.db.user.findUnique({ where: { id: uid }, select: { creditUsd: true } });
     const hasCredit = (user?.creditUsd || 0) >= price;
+
+    const metadata = { userId: uid, bundleType: type, usedWalletCredit: hasCredit ? 'true' : 'false', currency: 'EUR' };
+    if (discount) metadata.discountId = discount.id;
 
     const params = {
       mode: 'subscription', customer_email: email,
       line_items: [{ price: priceId, quantity: 1 }],
-      metadata: { userId: uid, bundleType: type, usedWalletCredit: hasCredit ? 'true' : 'false', currency: 'EUR' },
+      metadata,
       success_url: `${settings.website.domain}/billing/subscription-success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${settings.website.domain}/coins/store`
     };
 
     if (hasCredit) {
       params.subscription_data = { trial_period_days: SUBSCRIPTION_DAYS, metadata: { userId: uid, bundleType: type, walletCreditUsed: 'true', currency: 'EUR' } };
-      await this.db.user.update({ where: { id: uid }, data: { creditUsd: { decrement: price } } });
-      await this.db.transaction.create({
-        data: {
-          userId: uid, type: 'purchase', amount: Math.round(price * 100),
-          description: `Bundle: ${type.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}`,
-          details: JSON.stringify({
-            bundle_type: type, bundle: type, price_eur: price,
-            currency: 'EUR',
-            payment_method: 'Wallet Credit (Stripe Trial)',
-            item_type: 'subscription', quantity: 1, unit_price: price,
-            subscription_days: SUBSCRIPTION_DAYS
-          })
+      await this.db.$transaction(async (tx) => {
+        const debited = await tx.user.updateMany({ where: { id: uid, creditUsd: { gte: price } }, data: { creditUsd: { decrement: price } } });
+        if (debited.count === 0) throw new BundleError('Insufficient credit balance', 'INSUFFICIENT_CREDIT');
+        if (discount) {
+          const redemption = await claimRedemption(tx, { discount, userId: uid, target: type, pricing });
+          if (redemption?.id) metadata.redemptionId = redemption.id;
         }
+        const walletTx = await tx.transaction.create({
+          data: {
+            userId: uid, type: 'purchase', amount: Math.round(price * 100),
+            description: `Bundle: ${type.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}`,
+            details: JSON.stringify({
+              bundle_type: type, bundle: type, price_eur: price,
+              currency: 'EUR',
+              payment_method: 'Wallet Credit (Stripe Trial)',
+              item_type: 'subscription', quantity: 1, unit_price: price,
+              subscription_days: SUBSCRIPTION_DAYS,
+              discount: discountDetails
+            })
+          }
+        });
+        metadata.walletTxId = walletTx.id;
+        metadata.walletDebitEur = String(price);
+        if (discount) metadata.discountReserved = 'true';
       });
     } else {
       params.subscription_data = { metadata: { userId: uid, bundleType: type, walletCreditUsed: 'false', currency: 'EUR' } };
+      if (pricing && pricing.savedCents > 0) {
+        const coupon = await getStripeCouponId(getStripe(), this.db, discount, this.stripeProducts);
+        // Reserve the redemption now so the usage cap and one-use-per-customer hold;
+        // it is released if the session expires unpaid.
+        const redemption = await this.db.$transaction((tx) => claimRedemption(tx, { discount, userId: uid, target: type, pricing }));
+        if (redemption?.id) metadata.redemptionId = redemption.id;
+        metadata.discountReserved = 'true';
+        params.discounts = [{ coupon }];
+      } else {
+        // No discount applied yet: let the customer type a promo code on the Stripe page.
+        // Stripe does not allow both `discounts` and `allow_promotion_codes`.
+        params.allow_promotion_codes = true;
+      }
     }
 
-    const session = await getStripe().checkout.sessions.create(params);
+    if (metadata.walletTxId || metadata.discountReserved) {
+      // Allow latency buffer above Stripe's strict 30-minute expires_at minimum.
+      params.expires_at = Math.floor(Date.now() / 1000) + 31 * 60;
+      if (metadata.discountReserved) notifyRedemption(discount);
+    }
+
+    let session;
+    try {
+      session = await getStripe().checkout.sessions.create(params);
+    } catch (e) {
+      await this.releaseCheckoutReservation(metadata);
+      throw e;
+    }
     return { url: session.url, sessionId: session.id };
   }
 
-  async verifyCheckoutSession(sessionId) {
-    const session = await getStripe().checkout.sessions.retrieve(sessionId, { expand: ['subscription'] });
+  /** Returns the wallet credit and promo reservation of a checkout that was never completed. Idempotent. */
+  async releaseCheckoutReservation(meta = {}) {
+    const uid = meta.userId;
+    if (!uid || (!meta.walletTxId && meta.discountReserved !== 'true')) return;
+    let released = false;
+    await this.db.$transaction(async (tx) => {
+      if (meta.walletTxId) {
+        const removed = await tx.transaction.deleteMany({ where: { id: meta.walletTxId, userId: uid } });
+        if (removed.count > 0) {
+          await tx.user.update({ where: { id: uid }, data: { creditUsd: { increment: Number(meta.walletDebitEur) || 0 } } });
+        }
+      }
+      if (meta.discountReserved === 'true' && meta.discountId) {
+        const whereClause = meta.redemptionId
+          ? { id: meta.redemptionId, discountId: meta.discountId, userId: uid }
+          : { discountId: meta.discountId, userId: uid };
+        const removed = await tx.discountRedemption.deleteMany({ where: whereClause });
+        if (removed.count > 0) {
+          await tx.discount.updateMany({ where: { id: meta.discountId, usedCount: { gt: 0 } }, data: { usedCount: { decrement: 1 } } });
+          released = true;
+        }
+      }
+    });
+    if (released) {
+      const discount = await this.db.discount.findUnique({ where: { id: meta.discountId } });
+      notifyRedemption(discount);
+    }
+  }
+
+  /** Finds our discount behind a promo code the customer typed on the Stripe Checkout page. */
+  async findStripeCheckoutDiscountId(session) {
+    for (const entry of session.total_details?.breakdown?.discounts || []) {
+      const d = entry.discount || {};
+      const promoId = typeof d.promotion_code === 'string' ? d.promotion_code : d.promotion_code?.id;
+      if (promoId) {
+        const match = await this.db.discount.findFirst({ where: { stripePromotionCodeId: promoId }, select: { id: true } });
+        if (match) return match.id;
+      }
+      const coupon = d.coupon || d.source?.coupon;
+      const metaId = typeof coupon === 'object' ? coupon?.metadata?.discountId : null;
+      if (metaId) return metaId;
+      const couponId = typeof coupon === 'string' ? coupon : coupon?.id;
+      if (couponId) {
+        const match = await this.db.discount.findFirst({ where: { stripeCouponId: couponId }, select: { id: true } });
+        if (match) return match.id;
+      }
+    }
+    return null;
+  }
+
+  async verifyCheckoutSession(sessionId, expectedUserId = null) {
+    const session = await getStripe().checkout.sessions.retrieve(sessionId, { expand: ['subscription', 'total_details.breakdown'] });
     if (session.mode !== 'subscription') throw new BundleError('Not a subscription', 'INVALID_SESSION');
+    if (expectedUserId && session.metadata?.userId !== expectedUserId) {
+      throw new BundleError('Session does not belong to current user', 'FORBIDDEN');
+    }
     if (session.payment_status !== 'paid' && session.payment_status !== 'no_payment_required') throw new BundleError('Payment not completed', 'PAYMENT_NOT_COMPLETE');
-    return this.activatePack(session.metadata.userId, session.metadata.bundleType, session.subscription?.id || null, session.customer?.toString() || null);
+    const discountId = session.metadata.discountId || await this.findStripeCheckoutDiscountId(session);
+    const result = await this.activatePack(session.metadata.userId, session.metadata.bundleType, session.subscription?.id || null, session.customer?.toString() || null, {
+      amountPaidEur: typeof session.amount_total === 'number' ? session.amount_total / 100 : undefined,
+      walletCredit: session.metadata.usedWalletCredit === 'true',
+      discountId
+    });
+    if (discountId) {
+      // Deactivate the Stripe promo code once the usage limit is reached.
+      try {
+        const discount = await this.db.discount.findUnique({ where: { id: discountId } });
+        if (discount?.stripePromotionCodeId) await syncStripePromotionCode(getStripe(), this.db, discount, this.stripeProducts);
+      } catch (e) { console.error('[BUNDLES] Promo code sync error:', e.message); }
+    }
+    return result;
   }
 
   async handleWebhookEvent(event) {
@@ -285,7 +463,8 @@ class BundleManager {
         const currency = (invoice.currency || "eur").toUpperCase();
         const renewalTxId = "renewal_" + invoice.id;
         const existingTx = await this.db.transaction.findUnique({ where: { externalId: renewalTxId } });
-        if (!existingTx) {
+        // The first invoice is already recorded by activatePack (or the wallet checkout).
+        if (!existingTx && invoice.billing_reason !== 'subscription_create') {
           await this.db.transaction.create({
             data: {
               userId: pack.userId,
@@ -312,6 +491,19 @@ class BundleManager {
         }
 
         console.log("[BUNDLES] Renewal payment succeeded: invoice " + invoice.id + " for user " + pack.userId + ": " + chargedAmount + " " + currency + " - extended to " + periodEnd.toISOString());
+        break;
+      }
+      case 'checkout.session.completed':
+      case 'checkout.session.async_payment_succeeded': {
+        const s = event.data.object;
+        if (s.mode === 'subscription' && s.metadata?.bundleType && ['paid', 'no_payment_required'].includes(s.payment_status)) {
+          await this.verifyCheckoutSession(s.id, s.metadata?.userId || null);
+        }
+        break;
+      }
+      case 'checkout.session.expired': {
+        const s = event.data.object;
+        if (s.mode === 'subscription' && s.metadata?.bundleType) await this.releaseCheckoutReservation(s.metadata);
         break;
       }
       case 'invoice.payment_failed': {
@@ -423,74 +615,69 @@ class BundleManager {
     try {
       const user = await this.db.user.findUnique({
         where: { id: userId },
-        select: { pterodactylId: true, packageName: true }
+        select: { skyportId: true, packageName: true },
       });
-      if (!user?.pterodactylId) return;
+      if (!user?.skyportId) return;
 
-      const response = await pteroApi.get(`/api/application/users/${user.pterodactylId}?include=servers`);
-      const servers = response.data?.attributes?.relationships?.servers?.data || [];
+      const servers = await skyport.application.servers.listByUser(user.skyportId);
 
       for (const server of servers) {
         const attr = server.attributes;
-        const limits = attr.limits;
-        if (!limits) continue;
 
-        // Get the standard egg maximum from the DB
         const eggConfig = await this.db.eggConfig.findFirst({
-          where: { pterodactylEggId: attr.egg }
+          where: { skyportCargoId: attr.cargo_id },
         });
 
-        let maxRam, maxDisk;
+        let maxRam;
+        let maxDisk;
 
         if (eggConfig?.maximum) {
           try {
-            const max = typeof eggConfig.maximum === 'string' ? JSON.parse(eggConfig.maximum) : eggConfig.maximum;
+            const max =
+              typeof eggConfig.maximum === "string"
+                ? JSON.parse(eggConfig.maximum)
+                : eggConfig.maximum;
             maxRam = max.ram;
             maxDisk = max.disk;
           } catch {}
         }
 
-        // Fallback: use package limits as the cap
         if (!maxRam && !maxDisk) {
-          const pkg = settings?.api?.client?.packages?.list?.[user.packageName || settings?.api?.client?.packages?.default];
+          const pkg =
+            settings?.api?.client?.packages?.list?.[
+              user.packageName || settings?.api?.client?.packages?.default
+            ];
           if (pkg) {
             maxRam = pkg.ram || 0;
             maxDisk = pkg.disk || 0;
           }
         }
 
-        // If no reference limit found, skip this server
         if (!maxRam && !maxDisk) continue;
 
-        // Only reduce if current exceeds the standard limit
-        const newRam = maxRam && limits.memory > maxRam ? maxRam : limits.memory;
-        const newDisk = maxDisk && limits.disk > maxDisk ? maxDisk : limits.disk;
-        const newCpu = limits.cpu; // CPU never changes
+        const newRam = maxRam && attr.memory_mib > maxRam ? maxRam : attr.memory_mib;
+        const newDisk = maxDisk && attr.disk_mib > maxDisk ? maxDisk : attr.disk_mib;
 
-        if (newRam === limits.memory && newDisk === limits.disk) continue;
+        if (newRam === attr.memory_mib && newDisk === attr.disk_mib) continue;
 
         try {
-          await pteroApi.patch(`/api/application/servers/${attr.id}/build`, {
-            allocation: attr.allocation,
-            memory: newRam,
-            swap: limits.swap || 0,
-            disk: newDisk,
-            io: limits.io || 500,
-            cpu: newCpu,
-            threads: limits.threads || null,
-            feature_limits: {
-              databases: attr.feature_limits?.databases || 0,
-              allocations: attr.feature_limits?.allocations || 0,
-              backups: attr.feature_limits?.backups || 0
-            }
+          await skyport.application.servers.updateResources(attr.id, {
+            memory_mib: newRam,
+            disk_mib: newDisk,
+            cpu_limit: attr.cpu_limit,
           });
-          console.log(`[BUNDLES] Capped server ${attr.identifier}: RAM ${limits.memory}->${newRam}, Disk ${limits.disk}->${newDisk}`);
+          console.log(
+            `[BUNDLES] Capped server #${attr.id}: RAM ${attr.memory_mib}->${newRam}, Disk ${attr.disk_mib}->${newDisk}`,
+          );
         } catch (err) {
-          console.error(`[BUNDLES] Failed to cap server ${attr.identifier}:`, err.message);
+          console.error(
+            `[BUNDLES] Failed to cap server #${attr.id}:`,
+            extractSkyportError(err).message,
+          );
         }
       }
     } catch (e) {
-      console.error('[BUNDLES] Downgrade resources error:', e);
+      console.error("[BUNDLES] Downgrade resources error:", e);
     }
   }
 
@@ -667,7 +854,7 @@ module.exports.load = function (app, db) {
       const pk = {};
       for (const p of active) pk[p.type] = { id: p.id, type: p.type, status: p.status, startedAt: p.startedAt.toISOString(), expiresAt: p.expiresAt.toISOString(), daysRemaining: Math.max(0, Math.ceil((new Date(p.expiresAt).getTime() - Date.now()) / DAY_MS)) };
       const cfg = getBundleConfig();
-      res.json({ prices: mgr.getPrices(), activePacks: pk, hasAutoRenew: !!pk.auto_renew || !!pk.god_pack, hasUpgradedPack: !!pk.upgraded_pack || !!pk.god_pack, hasGodPack: !!pk.god_pack, mantleBundleCard: cfg.mantleBundleCard !== false });
+      res.json({ prices: mgr.getPrices(), subscriptionDays: cfg.subscriptionDays, activePacks: pk, hasAutoRenew: !!pk.auto_renew || !!pk.god_pack, hasUpgradedPack: !!pk.upgraded_pack || !!pk.god_pack, hasGodPack: !!pk.god_pack, mantleBundleCard: cfg.mantleBundleCard !== false, perks: getPerkFlags() });
     } catch (e) { res.status(500).json({ error: 'Internal server error' }); }
   });
 
@@ -675,12 +862,13 @@ module.exports.load = function (app, db) {
     try {
       if (!authz.hasUserSession(req)) return res.status(401).json({ error: 'Unauthorized' });
       const su = authz.getSessionUser(req);
-      const { type } = req.body;
+      const { type, discount_code } = req.body;
       if (!['auto_renew', 'upgraded_pack', 'god_pack'].includes(type)) return res.status(400).json({ error: 'Invalid type', code: 'INVALID_TYPE' });
-      const r = await mgr.createCheckoutSession(su.id, type, su.email);
+      const r = await mgr.createCheckoutSession(su.id, type, su.email, discount_code || null);
       res.json({ url: r.url, sessionId: r.sessionId });
     } catch (e) {
       if (e.name === 'BundleError') return res.status(400).json({ error: e.message, code: e.code });
+      if (e.name === 'DiscountError') return res.status(e.status).json({ error: e.message, code: e.code });
       console.error('[BUNDLES] Checkout error:', e);
       res.status(500).json({ error: 'Failed to create checkout' });
     }
@@ -691,10 +879,11 @@ module.exports.load = function (app, db) {
       if (!authz.hasUserSession(req)) return res.status(401).json({ error: 'Unauthorized' });
       const { session_id } = req.query;
       if (!session_id) return res.status(400).json({ error: 'Missing session_id' });
-      const r = await mgr.verifyCheckoutSession(session_id);
+      const userId = authz.getSessionUser(req).id;
+      const r = await mgr.verifyCheckoutSession(session_id, userId);
       res.json({ success: true, type: r.type, expiresAt: r.expiresAt });
     } catch (e) {
-      if (e.name === 'BundleError') return res.status(400).json({ error: e.message, code: e.code });
+      if (e.name === 'BundleError') return res.status(e.code === 'FORBIDDEN' ? 403 : 400).json({ error: e.message, code: e.code });
       console.error('[BUNDLES] Verify error:', e);
       res.status(500).json({ error: 'Failed to verify checkout' });
     }

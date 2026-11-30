@@ -6,9 +6,9 @@ const createAuthz = require('../handlers/authz');
 
 const HeliactylModule = {
   "name": "Staking",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "api_level": 4,
-  "target_platform": "10.0.0",
+  "target_platform": "11.0.0",
   "description": "Core module",
   "author": {
     "name": "Matt James",
@@ -158,22 +158,23 @@ class StakingManager {
       throw new StakingError(`Minimum stake amount is ${plan.minAmount} coins`, 'INSUFFICIENT_AMOUNT');
     }
 
-    // Check user balance and create stake in transaction
-    const user = await this.db.user.findUnique({
-      where: { id: userId },
-      select: { coins: true }
-    });
-
-    if (!user || user.coins < amount) {
-      throw new StakingError('Insufficient balance', 'INSUFFICIENT_BALANCE');
-    }
-
-    const [updatedUser, stake] = await this.db.$transaction([
-      this.db.user.update({
-        where: { id: userId },
+    // Check user balance and create stake atomically inside a transaction
+    const { updatedUser, stake } = await this.db.$transaction(async (tx) => {
+      const debited = await tx.user.updateMany({
+        where: { id: userId, coins: { gte: amount } },
         data: { coins: { decrement: amount } }
-      }),
-      this.db.stake.create({
+      });
+
+      if (debited.count !== 1) {
+        throw new StakingError('Insufficient balance', 'INSUFFICIENT_BALANCE');
+      }
+
+      const nextUser = await tx.user.findUnique({
+        where: { id: userId },
+        select: { coins: true }
+      });
+
+      const createdStake = await tx.stake.create({
         data: {
           userId,
           planId,
@@ -182,8 +183,10 @@ class StakingManager {
           lastRewardAt: new Date(),
           endTime: plan.minDuration > 0 ? new Date(Date.now() + plan.minDuration) : null
         }
-      })
-    ]);
+      });
+
+      return { updatedUser: nextUser, stake: createdStake };
+    });
 
     // Log wallet transaction
     await this.logWalletTransaction(userId, 'stake_create', `Staked in ${plan.name}`, -amount, {
@@ -413,7 +416,7 @@ module.exports.load = function (app, db) {
   });
 
   // Claim a stake
-  app.post('/api/staking/stakes/:stakeId/claim', validate(schemas.stringIdParam, 'params'), async (req, res) => {
+  app.post('/api/staking/stakes/:stakeId/claim', validate(schemas.stakeIdParam, 'params'), async (req, res) => {
     try {
       if (!authz.hasUserSession(req)) return res.status(401).json({ error: 'Unauthorized' });
 
@@ -465,7 +468,7 @@ module.exports.load = function (app, db) {
   });
 
   // Get projected earnings for a potential stake
-  app.get('/api/staking/calculate', validate(schemas.emptyPayload, 'query'), async (req, res) => {
+  app.get('/api/staking/calculate', validate(schemas.stakingCalcQuery, 'query'), async (req, res) => {
     try {
       const { planId, amount, duration } = req.query;
 
@@ -511,7 +514,7 @@ module.exports.load = function (app, db) {
   // Get active staking users (admin only)
   app.get('/api/admin/staking/active-users', validate(schemas.emptyPayload, 'query'), async (req, res) => {
     try {
-      if (!authz.hasUserSession(req) || !authz.hasPterodactylSession(req) || !await authz.getAdminStatus(req)) {
+      if (!authz.hasUserSession(req) || !authz.hasPanelSession(req) || !await authz.getAdminStatus(req)) {
         return res.status(403).json({ error: 'Forbidden' });
       }
 

@@ -64,9 +64,9 @@ function loadConfig(filePath = 'config.toml') {
     const tomlString = fs.readFileSync(fullPath, 'utf8');
     const configData = toml.parse(tomlString);
 
-    // Setup chokidar watcher
+    // Setup chokidar watcher (non-persistent in test env so test processes exit cleanly)
     const watcher = chokidar.watch(fullPath, {
-      persistent: true,
+      persistent: process.env.NODE_ENV !== 'test',
       ignoreInitial: true,
       awaitWriteFinish: {
         stabilityThreshold: 100,

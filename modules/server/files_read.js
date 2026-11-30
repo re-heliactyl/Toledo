@@ -1,119 +1,174 @@
-const { validate, schemas } = require('../../handlers/validate');
+"use strict";
+
 /* --------------------------------------------- */
-/* files_read                             */
+/* files_read                                    */
 /* --------------------------------------------- */
 
 const express = require("express");
-const axios = require("axios");
-const { isAuthenticated, ownsServer, requireServerPermission, PANEL_URL, API_KEY } = require("./core.js");
+const path = require("path");
+const { validate, schemas } = require("../../handlers/validate");
+const { isAuthenticated, requireServerPermission } = require("./core.js");
+const {
+  skyport,
+  normalizeSkyportPath,
+  extractSkyportError,
+} = require("../../handlers/skyportRuntime");
 
 /* --------------------------------------------- */
-/* Heliactyl Next Module                                  */
+/* Heliactyl Next Module                         */
 /* --------------------------------------------- */
 const HeliactylModule = {
-  "name": "Server -> Files Read",
-  "version": "1.0.2",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
-  "author": {
-    "name": "Matt James",
-    "email": "me@ether.pizza",
-    "url": "https://ether.pizza"
+  name: "Server -> Files Read",
+  version: "1.1.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Server file read and download proxy endpoints via Skyport",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
   },
-  "contributors": [
+  contributors: [
     {
-      "name": "aachul123",
-      "email": "ludo@overnode.fr",
-      "url": "https://achul123.pages.dev/"
-    }
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
   ],
-  "dependencies": [{ "name": "server/core", "optional": false }],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  dependencies: [{ name: "server/core", optional: false }],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 
+function sanitizeDownloadFilename(filePath) {
+  const base = path.posix.basename(filePath || "download");
+  return base.replace(/["\\\r\n]/g, "_") || "download";
+}
+
+function buildExternalUrl(req, relativePath) {
+  const host = req.get("host");
+  if (host) {
+    return `${req.protocol}://${host}${relativePath}`;
+  }
+  return relativePath;
+}
+
 module.exports.HeliactylModule = HeliactylModule;
-module.exports.load = async function (app, db) {
+module.exports.load = async function (app) {
   const router = express.Router();
 
   // GET /api/server/:id/files/contents
-  router.get("/server/:id/files/contents", validate(schemas.serverIdParam, 'params'), isAuthenticated, requireServerPermission("file.read"), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      let file = String(req.query.file || "").trim();
-      if (!file) {
-        return res.status(400).json({ error: "File parameter is required" });
-      }
-      file = file.replace(/\/+/g, '/').replace(/\/+$/, '');
-      if (!file) {
-        return res.status(400).json({ error: "Invalid file path" });
-      }
-
-      const response = await axios.get(
-        `${PANEL_URL}/api/client/servers/${serverId}/files/contents`,
-        {
-          params: { file },
-          headers: {
-            Authorization: `Bearer ${API_KEY}`,
-            Accept: "application/json",
-            "Content-Type": "application/json",
-          },
-          responseType: "text", // Treat the response as plain text
+  router.get(
+    "/server/:id/files/contents",
+    validate(schemas.serverIdParam, "params"),
+    validate(schemas.filePathQuery, "query"),
+    isAuthenticated,
+    requireServerPermission("file.read"),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const rawFile = String(req.query.file || req.query.path || "").trim();
+        if (!rawFile) {
+          return res.status(400).json({ error: "File parameter is required" });
         }
-      );
 
-      // Send the raw file content back to the client
-      res.send(response.data);
-    } catch (error) {
-      console.error("Error getting file contents:", error?.response?.data || error.message);
-      const status = error?.response?.status || 500;
-      const errorMsg = error?.response?.data?.errors?.[0]?.detail
-        || error?.response?.data?.error
-        || error?.response?.data?.message
-        || error.message
-        || "Internal server error";
-      res.status(status).json({ error: errorMsg });
-    }
-  });
-
-  // GET /api/server/:id/files/download
-  router.get("/server/:id/files/download", validate(schemas.serverIdParam, 'params'), isAuthenticated, requireServerPermission("file.read"), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      let file = String(req.query.file || "").trim().replace(/\/+/g, '/').replace(/\/+$/, '');
-      if (!file) {
-        return res.status(400).json({ error: "File parameter is required" });
-      }
-
-      const response = await axios.get(
-        `${PANEL_URL}/api/client/servers/${serverId}/files/download`,
-        {
-          params: { file },
-          headers: {
-            Authorization: `Bearer ${API_KEY}`,
-            Accept: "application/json",
-            "Content-Type": "application/json",
-          },
+        const normalizedFile = normalizeSkyportPath(rawFile);
+        if (!normalizedFile) {
+          return res.status(400).json({ error: "Invalid file path" });
         }
-      );
 
-      res.json(response.data);
-    } catch (error) {
-      console.error("Error getting download link:", error?.response?.data || error.message);
-      const status = error?.response?.status || 500;
-      const errorMsg = error?.response?.data?.errors?.[0]?.detail
-        || error?.response?.data?.error
-        || error?.response?.data?.message
-        || error.message
-        || "Internal server error";
-      res.status(status).json({ error: errorMsg });
-    }
-  });
+        const envelope = await skyport.client.files.contents(serverId, normalizedFile);
+        const contents = envelope?.attributes?.contents ?? "";
+
+        res.type("text/plain; charset=utf-8").send(contents);
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error getting file contents:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
+      }
+    },
+  );
+
+  // GET /api/server/:id/files/download/raw - Authenticated download stream proxy
+  router.get(
+    "/server/:id/files/download/raw",
+    validate(schemas.serverIdParam, "params"),
+    validate(schemas.filePathQuery, "query"),
+    isAuthenticated,
+    requireServerPermission("file.read"),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const rawFile = String(req.query.file || req.query.path || "").trim();
+        if (!rawFile) {
+          return res.status(400).json({ error: "File parameter is required" });
+        }
+
+        const normalizedFile = normalizeSkyportPath(rawFile);
+        if (!normalizedFile) {
+          return res.status(400).json({ error: "Invalid file path" });
+        }
+
+        const envelope = await skyport.client.files.contents(serverId, normalizedFile);
+        const contents = envelope?.attributes?.contents ?? "";
+        const text = String(contents);
+        if (text.includes("\uFFFD")) {
+          return res.status(415).json({ error: "Binary files cannot be downloaded safely via this endpoint; please use SFTP" });
+        }
+        const filename = sanitizeDownloadFilename(normalizedFile);
+
+        res.attachment(filename);
+        res.setHeader("Content-Type", "application/octet-stream");
+        res.send(Buffer.from(text, "utf8"));
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error downloading file:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
+      }
+    },
+  );
+
+  // GET /api/server/:id/files/download - Backward-compatible signed_url descriptor pointing to proxy
+  router.get(
+    "/server/:id/files/download",
+    validate(schemas.serverIdParam, "params"),
+    validate(schemas.filePathQuery, "query"),
+    isAuthenticated,
+    requireServerPermission("file.read"),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const rawFile = String(req.query.file || req.query.path || "").trim();
+        if (!rawFile) {
+          return res.status(400).json({ error: "File parameter is required" });
+        }
+
+        const normalizedFile = normalizeSkyportPath(rawFile);
+        if (!normalizedFile) {
+          return res.status(400).json({ error: "Invalid file path" });
+        }
+
+        const relativeUrl = `/api/server/${encodeURIComponent(String(serverId))}/files/download/raw?file=${encodeURIComponent(normalizedFile)}`;
+        res.json({
+          object: "signed_url",
+          attributes: {
+            url: buildExternalUrl(req, relativeUrl),
+          },
+        });
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error getting download link:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
+      }
+    },
+  );
 
   app.use("/api", router);
 };

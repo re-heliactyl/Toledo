@@ -13,9 +13,9 @@ const settings = loadConfig('./config.toml');
 
 const HeliactylModule = {
   name: "Invoice Generator",
-  version: "1.1.0",
+  version: "1.1.1",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.0.0",
   description: "PDF invoice generation for billing module",
   author: {
     name: "aachul123",
@@ -54,13 +54,14 @@ class InvoiceGenerator {
     const { description, quantity, paidAmount, itemType, currency } = this._getItemInfo(transaction, details);
 
     // The paid amount is the total including VAT (EU B2C norm)
+    const vatFactor = 1 + vatRate / 100;
     const total = paidAmount;
-    const subtotal = vatRate > 0 ? total / (1 + vatRate / 100) : total;
-    const vatAmount = total - subtotal;
-    const unitPrice = quantity > 0 ? subtotal / quantity : 0;
+    const subtotal = itemType === 'resource' ? 0 : (vatFactor > 0 ? total / vatFactor : total);
+    const vatAmount = itemType === 'resource' ? 0 : total - subtotal;
+    const unitPrice = quantity > 0 ? subtotal / quantity : subtotal;
 
     // Payment method
-    const paymentMethod = details.payment_method || 'Carte bancaire';
+    const paymentMethod = details.payment_method || 'Credit card';
 
     // User name
     const firstName = details.first_name || user.username || '';
@@ -81,7 +82,7 @@ class InvoiceGenerator {
       paymentMethod,
       description, quantity, unitPrice,
       subtotal, vatAmount, total,
-      itemType, fmt
+      itemType, fmt, currency
     });
 
     return await this._htmlToPdf(html);
@@ -126,10 +127,26 @@ class InvoiceGenerator {
       description = transaction.description || 'Purchase';
     }
 
+    if (details.discount && Number(details.discount.saved_eur) > 0) {
+      const label = details.discount.code || details.discount.name || 'Promotion';
+      description += ` (${label}: -${Number(details.discount.saved_eur).toFixed(2)} €)`;
+    }
+
     return { description, quantity, paidAmount, itemType, currency };
   }
 
+  _escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
   _buildHtml({ seller, logo, vatRate, firstName, lastName, email, invoiceId, invoiceDate, paymentMethod, description, quantity, unitPrice, subtotal, vatAmount, total, itemType, fmt, currency = "EUR" }) {
+    const e = (v) => this._escapeHtml(v);
+    const safeLogo = typeof logo === 'string' && /^(data:image\/(png|jpeg|webp);base64,|https?:\/\/)/i.test(logo) ? e(logo) : '';
     const dateStr = invoiceDate.toLocaleDateString('en-US', {
       year: 'numeric', month: 'long', day: 'numeric'
     });
@@ -349,14 +366,14 @@ class InvoiceGenerator {
   <!-- Header -->
   <div class="header">
     <div class="logo-section">
-      ${logo ? `<img class="logo" src="${logo}" alt="Logo" />` : ''}
+      ${safeLogo ? `<img class="logo" src="${safeLogo}" alt="Logo" />` : ''}
       <div>
-        <div class="brand-name">${seller.business_name || settings.website?.name || 'Business'}</div>
+        <div class="brand-name">${e(seller.business_name || settings.website?.name || 'Business')}</div>
       </div>
     </div>
     <div>
       <div class="invoice-badge">INVOICE</div>
-      <div class="invoice-id">${invoiceId}</div>
+      <div class="invoice-id">${e(invoiceId)}</div>
     </div>
   </div>
 
@@ -365,29 +382,29 @@ class InvoiceGenerator {
     <div class="info-block">
       <div class="info-block-title">From</div>
       <p>
-        <strong>${seller.business_name || ''}</strong><br>
-        ${seller.address || ''}<br>
-        ${seller.postal_code || ''} ${seller.city || ''}<br>
-        ${seller.country || ''}<br>
-        ${seller.phone ? `Tel: ${seller.phone}` : ''}
+        <strong>${e(seller.business_name || '')}</strong><br>
+        ${e(seller.address || '')}<br>
+        ${e(seller.postal_code || '')} ${e(seller.city || '')}<br>
+        ${e(seller.country || '')}<br>
+        ${seller.phone ? `Tel: ${e(seller.phone)}` : ''}
       </p>
-      ${seller.vat_number ? `<p style="margin-top:6px;padding-top:6px;border-top:1px solid #e5e7eb"><span style="color:#6b7280">VAT:</span> ${seller.vat_number}</p>` : ''}
-      ${seller.siret_number ? `<p><span style="color:#6b7280">SIRET:</span> ${seller.siret_number}</p>` : ''}
+      ${seller.vat_number ? `<p style="margin-top:6px;padding-top:6px;border-top:1px solid #e5e7eb"><span style="color:#6b7280">VAT:</span> ${e(seller.vat_number)}</p>` : ''}
+      ${seller.siret_number ? `<p><span style="color:#6b7280">SIRET:</span> ${e(seller.siret_number)}</p>` : ''}
     </div>
     <div class="info-block">
       <div class="info-block-title">Bill To</div>
       <p>
-        ${firstName || lastName ? `<strong>${firstName} ${lastName}</strong><br>` : ''}
-        ${email}
+        ${firstName || lastName ? `<strong>${e(firstName)} ${e(lastName)}</strong><br>` : ''}
+        ${e(email)}
       </p>
     </div>
     <div class="info-block" style="text-align:right">
       <div class="info-block-title">Invoice Details</div>
       <p>
         <span class="label">Invoice No.</span>
-        <span class="value">${invoiceId}</span><br><br>
+        <span class="value">${e(invoiceId)}</span><br><br>
         <span class="label">Issue Date</span>
-        <span class="value">${dateStr}</span>
+        <span class="value">${e(dateStr)}</span>
       </p>
     </div>
   </div>
@@ -406,10 +423,10 @@ class InvoiceGenerator {
     </thead>
     <tbody>
       <tr>
-        <td style="font-weight:500">${description}</td>
-        <td>${quantity}</td>
-        <td>${fmt(unitPrice)} ${currency}</td>
-        <td>${fmt(subtotal)} ${currency}</td>
+        <td style="font-weight:500">${e(description)}</td>
+        <td>${e(quantity)}</td>
+        <td>${e(fmt(unitPrice))} ${e(currency)}</td>
+        <td>${e(fmt(subtotal))} ${e(currency)}</td>
       </tr>
     </tbody>
   </table>
@@ -419,15 +436,15 @@ class InvoiceGenerator {
     <div class="totals-inner">
       <div class="total-row sub">
         <span>Subtotal</span>
-        <span>${fmt(subtotal)} ${currency}</span>
+        <span>${e(fmt(subtotal))} ${e(currency)}</span>
       </div>
       <div class="total-row">
-        <span>VAT (${vatRate}%)</span>
-        <span>${fmt(vatAmount)} ${currency}</span>
+        <span>VAT (${e(vatRate)}%)</span>
+        <span>${e(fmt(vatAmount))} ${e(currency)}</span>
       </div>
       <div class="total-row grand">
         <span>Total (incl. VAT)</span>
-        <span>${fmt(total)} ${currency}</span>
+        <span>${e(fmt(total))} ${e(currency)}</span>
       </div>
     </div>
   </div>
@@ -436,7 +453,7 @@ class InvoiceGenerator {
   <div class="payment-info">
     <div class="payment-info-item">
       <span class="label">Payment Method</span>
-      <span class="value">${paymentMethod}</span>
+      <span class="value">${e(paymentMethod)}</span>
     </div>
     <div class="payment-info-item">
       <span class="label">Status</span>
@@ -450,8 +467,8 @@ class InvoiceGenerator {
 
   <!-- Footer -->
   <div class="footer">
-    ${seller.business_name || ''} &mdash; ${seller.address ? seller.address + ', ' : ''}${seller.postal_code || ''} ${seller.city || ''} ${seller.country || ''}<br>
-    ${seller.vat_number ? `VAT: ${seller.vat_number}` : ''} ${seller.siret_number ? `&mdash; SIRET: ${seller.siret_number}` : ''}
+    ${e(seller.business_name || '')} &mdash; ${seller.address ? e(seller.address) + ', ' : ''}${e(seller.postal_code || '')} ${e(seller.city || '')} ${e(seller.country || '')}<br>
+    ${seller.vat_number ? `VAT: ${e(seller.vat_number)}` : ''} ${seller.siret_number ? `&mdash; SIRET: ${e(seller.siret_number)}` : ''}
   </div>
 </div>
 </body>
@@ -471,7 +488,16 @@ class InvoiceGenerator {
 
     try {
       const page = await browser.newPage();
-      await page.setContent(html, { waitUntil: 'networkidle0' });
+      await page.setRequestInterception(true);
+      page.on('request', (req) => {
+        const url = req.url();
+        if (url.startsWith('data:') || url === 'about:blank') {
+          req.continue();
+        } else {
+          req.abort();
+        }
+      });
+      await page.setContent(html, { waitUntil: 'load' });
       await page.setViewport({ width: 800, height: 600 });
 
       const pdfBuffer = await page.pdf({

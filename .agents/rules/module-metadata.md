@@ -1,10 +1,10 @@
 # Backend Module Metadata & Authorship
  
- When creating or registering modules in `server-toledo/modules/`, standard `HeliactylModule` manifest metadata must dynamically attribute authorship using the active GitHub / Git account.
+ When creating or registering modules in `modules/`, standard `HeliactylModule` manifest metadata must dynamically attribute authorship using the active GitHub / Git account.
  
  ## When this applies
  
- - Creating new modules, APIs, or route handlers in `server-toledo/modules/`.
+ - Creating new modules, APIs, or route handlers in `modules/`.
  - Updating module manifests or metadata definitions.
  
  ## Rules

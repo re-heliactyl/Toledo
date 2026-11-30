@@ -7,12 +7,21 @@ const { validate, schemas } = require('../handlers/validate');
 const createAuthz = require('../handlers/authz');
 const { financialRateLimit } = require('../handlers/rateLimit');
 const InvoiceGenerator = require('./invoice');
+const {
+  DiscountError,
+  resolveDiscount,
+  applyDiscount,
+  claimRedemption,
+  notifyRedemption,
+  serializePublicDiscount,
+} = require('../handlers/discounts');
+const { isInvoiceTransaction, toInvoice } = require('../handlers/billingLedger');
 
 const HeliactylModule = {
   "name": "Billing",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "api_level": 4,
-  "target_platform": "10.0.0",
+  "target_platform": "11.0.0",
   "description": "Core module",
   "author": {
     "name": "Matt James",
@@ -275,13 +284,15 @@ class BillingManager {
 }
 
 module.exports.HeliactylModule = HeliactylModule;
+module.exports.COIN_PURCHASE_OPTIONS = COIN_PURCHASE_OPTIONS;
 module.exports.load = async function (app, db) {
   const router = express.Router();
   const billingManager = new BillingManager(db);
   const authz = createAuthz(db);
 
-  // Middleware to check authentication
-  router.use(authz.requireSession);
+  // Every billing route lives under /billing; scoping the session check keeps
+  // other /api/v5 routes (public or API-key) registered after this router reachable.
+  router.use('/billing', authz.requireSession);
 
   // Get user's balances and purchase options
   router.get('/billing/info', validate(schemas.emptyPayload, 'query'), async (req, res) => {
@@ -290,6 +301,14 @@ module.exports.load = async function (app, db) {
       const creditBalance = await billingManager.getCreditBalance(userId);
       const coinBalance = await billingManager.getCoinBalance(userId);
 
+      // Annotate coin packages with the best automatic promotion for this user.
+      const coinPackages = await Promise.all(COIN_PURCHASE_OPTIONS.map(async (pkg) => {
+        const discount = await resolveDiscount(db, { userId, target: 'coins', priceEur: pkg.price_eur });
+        if (!discount) return { ...pkg, discounted_price_eur: pkg.price_eur, discount: null };
+        const pricing = applyDiscount(discount, pkg.price_eur);
+        return { ...pkg, discounted_price_eur: pricing.finalPrice, discount: serializePublicDiscount(discount) };
+      }));
+
       res.json({
         balances: {
           credit_eur: creditBalance,
@@ -297,7 +316,7 @@ module.exports.load = async function (app, db) {
           coins: coinBalance
         },
         currency: 'EUR',
-        coin_packages: COIN_PURCHASE_OPTIONS,
+        coin_packages: coinPackages,
         bundles: BUNDLES
       });
     } catch (error) {
@@ -332,6 +351,9 @@ module.exports.load = async function (app, db) {
   router.get('/billing/verify-checkout', validate(schemas.checkoutSessionQuery, 'query'), async (req, res) => {
     try {
       const { session_id } = req.query;
+      if (!session_id) {
+        return res.status(400).json({ error: 'Missing session_id' });
+      }
 
       // Check if session was already processed (via externalId on Transaction)
       const isProcessed = await billingManager.isSessionProcessed(session_id);
@@ -380,8 +402,10 @@ module.exports.load = async function (app, db) {
             if (wallet === 'apple_pay') {
               paymentMethodLabel = 'Apple Pay';
             } else {
-              const brand = pm.card?.brand || 'carte';
-              paymentMethodLabel = `Card ${brand.charAt(0).toUpperCase() + brand.slice(1)}`;
+              const brand = pm.card?.brand;
+              paymentMethodLabel = brand
+                ? `Card ${brand.charAt(0).toUpperCase() + brand.slice(1)}`
+                : 'Card';
             }
           } else if (pm?.type) {
             paymentMethodLabel = pm.type;
@@ -460,7 +484,7 @@ module.exports.load = async function (app, db) {
   // Purchase coins with credit balance
   router.post('/billing/purchase-coins', validate(schemas.purchaseCoins), async (req, res) => {
     try {
-      const { package_id } = req.body;
+      const { package_id, discount_code } = req.body;
       const userId = req.session.userinfo.id;
 
       const pkg = COIN_PURCHASE_OPTIONS.find(p => p.amount === package_id);
@@ -468,74 +492,109 @@ module.exports.load = async function (app, db) {
         return res.status(400).json({ error: 'Invalid package selected' });
       }
 
-      const price = pkg.price_eur;
-      const creditBalance = await billingManager.getCreditBalance(userId);
-      if (creditBalance < price) {
-        return res.status(402).json({ error: 'Insufficient credit balance' });
-      }
+      const buy = async (discount) => {
+        const pricing = discount ? applyDiscount(discount, pkg.price_eur) : null;
+        const price = pricing ? pricing.finalPrice : pkg.price_eur;
+        const discountDetails = discount ? {
+          id: discount.id,
+          name: discount.name,
+          code: discount.code || null,
+          original_price_eur: pricing.originalPrice,
+          saved_eur: pricing.savedAmount
+        } : undefined;
 
-      let transaction;
-      await db.$transaction(async (tx) => {
-        // Atomically deduct credit only if user has sufficient balance
-        const updateResult = await tx.user.updateMany({
-          where: {
-            id: userId,
-            creditUsd: { gte: price }
-          },
-          data: {
-            creditUsd: { decrement: price },
-            coins: { increment: pkg.amount }
-          }
-        });
-
-        if (updateResult.count === 0) {
+        const creditBalance = await billingManager.getCreditBalance(userId);
+        if (creditBalance < price) {
           throw new Error('INSUFFICIENT_CREDIT');
         }
 
-        // Log the credit spending
-        await tx.transaction.create({
-          data: {
-            userId,
-            type: 'spend',
-            amount: Math.round(price * 100),
-            description: `Bought ${pkg.amount} Coins`,
-            details: JSON.stringify({
-              description: `Bought ${pkg.amount} Coins`,
-              price_eur: price,
-              currency: 'EUR'
-            })
-          }
-        });
+        let transaction;
+        await db.$transaction(async (tx) => {
+          // Atomically deduct credit only if user has sufficient balance
+          const updateResult = await tx.user.updateMany({
+            where: {
+              id: userId,
+              creditUsd: { gte: price }
+            },
+            data: {
+              creditUsd: { decrement: price },
+              coins: { increment: pkg.amount }
+            }
+          });
 
-        // Log the coin purchase
-        transaction = await tx.transaction.create({
-          data: {
-            userId,
-            type: 'purchase',
-            amount: pkg.amount,
-            description: `Purchase of ${pkg.amount} Coins`,
-            details: JSON.stringify({
-              package_amount: pkg.amount,
-              price_eur: price,
-              currency: 'EUR',
-              payment_method: 'Internal Credit',
-              item_type: 'coins',
-              quantity: pkg.amount,
-              unit_price: price / pkg.amount
-            })
+          if (updateResult.count === 0) {
+            throw new Error('INSUFFICIENT_CREDIT');
           }
+
+          if (discount) {
+            await claimRedemption(tx, { discount, userId, target: 'coins', pricing });
+          }
+
+          // Log the credit spending
+          await tx.transaction.create({
+            data: {
+              userId,
+              type: 'spend',
+              amount: Math.round(price * 100),
+              description: `Bought ${pkg.amount} Coins`,
+              details: JSON.stringify({
+                description: `Bought ${pkg.amount} Coins`,
+                price_eur: price,
+                currency: 'EUR',
+                discount: discountDetails
+              })
+            }
+          });
+
+          // Log the coin purchase
+          transaction = await tx.transaction.create({
+            data: {
+              userId,
+              type: 'purchase',
+              amount: pkg.amount,
+              description: `Purchase of ${pkg.amount} Coins`,
+              details: JSON.stringify({
+                package_amount: pkg.amount,
+                price_eur: price,
+                currency: 'EUR',
+                payment_method: 'Internal Credit',
+                item_type: 'coins',
+                quantity: pkg.amount,
+                unit_price: price / pkg.amount,
+                discount: discountDetails
+              })
+            }
+          });
         });
-      });
+        notifyRedemption(discount);
+        return { transaction, price, discountDetails };
+      };
+
+      const discount = await resolveDiscount(db, { userId, target: 'coins', code: discount_code, priceEur: pkg.price_eur });
+      let result;
+      try {
+        result = await buy(discount);
+      } catch (error) {
+        // An automatic promotion can run out between quoting and claiming: fall back to the list price.
+        if (!(error instanceof DiscountError) || !discount || discount_code) throw error;
+        result = await buy(null);
+      }
+      const { transaction, price, discountDetails } = result;
 
       res.json({
         success: true,
         transaction,
+        price_eur: price,
+        discount: discountDetails || null,
         new_credit_balance: await billingManager.getCreditBalance(userId),
         new_coin_balance: await billingManager.getCoinBalance(userId)
       });
     } catch (error) {
       if (error.message === 'INSUFFICIENT_CREDIT') {
         return res.status(402).json({ error: 'Insufficient credit balance' });
+      }
+      if (error instanceof DiscountError) {
+        return res.status(error.status).json({ error: error.message, code: error.code });
       }
       console.error('Error purchasing coins:', error);
       res.status(500).json({ error: 'Failed to purchase coins' });
@@ -577,11 +636,12 @@ module.exports.load = async function (app, db) {
       }
 
       await db.$transaction(async (tx) => {
-        // Verify sender has enough again inside tx
-        const sender = await tx.user.findUnique({ where: { id: userId }, select: { coins: true } });
-        if (!sender || sender.coins < amount) throw new Error('INSUFFICIENT_FUNDS');
+        const debited = await tx.user.updateMany({
+          where: { id: userId, coins: { gte: amount } },
+          data: { coins: { decrement: amount } }
+        });
+        if (debited.count !== 1) throw new Error('INSUFFICIENT_FUNDS');
 
-        await tx.user.update({ where: { id: userId }, data: { coins: { decrement: amount } } });
         await tx.user.update({ where: { id: recipientId }, data: { coins: { increment: amount } } });
 
         await tx.transaction.create({
@@ -723,42 +783,8 @@ module.exports.load = async function (app, db) {
       const transactions = await billingManager.getTransactionHistory(userId);
 
       const invoices = transactions
-        .map(t => ({ ...t, details: JSON.parse(t.details || '{}') }))
-        .filter(t => t.type === 'purchase')
-        .filter(t => {
-          // Include credit top-ups (have amount_eur), coin purchases (have package_amount), or bundle purchases
-          const d = t.details;
-          return d?.amount_eur !== undefined || d?.amount_usd !== undefined || d?.package_amount || d?.bundle;
-        })
-        .map(t => {
-          const d = t.details || {};
-          let amount = 0;
-          let currency = d.currency;
-          if (d.amount_eur !== undefined) {
-            amount = d.amount_eur;
-            currency = currency || 'EUR';
-          } else if (d.price_eur !== undefined) {
-            amount = d.price_eur;
-            currency = currency || 'EUR';
-          } else if (d.amount_usd !== undefined) {
-            amount = d.amount_usd;
-            currency = currency || 'USD';
-          } else if (d.price_usd !== undefined) {
-            amount = d.price_usd;
-            currency = currency || 'USD';
-          } else {
-            amount = Math.abs(t.amount) / 100;
-            currency = currency || 'EUR';
-          }
-
-          return {
-            id: t.id,
-            date: t.createdAt.toISOString(),
-            amount,
-            currency: currency || 'EUR',
-            description: t.description
-          };
-        });
+        .filter(t => isInvoiceTransaction(t))
+        .map(toInvoice);
 
       res.json({ invoices });
     } catch (error) {
@@ -803,7 +829,7 @@ module.exports.load = async function (app, db) {
       // Set response headers for PDF download
       const invoiceId = transaction.id.substring(0, 13).toUpperCase();
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="facture-${invoiceId}.pdf"`);
+      res.setHeader('Content-Disposition', `attachment; filename="invoice-${invoiceId}.pdf"`);
       res.setHeader('Content-Length', pdfBuffer.length);
       res.send(pdfBuffer);
     } catch (error) {

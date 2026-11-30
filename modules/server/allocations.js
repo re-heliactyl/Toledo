@@ -1,234 +1,216 @@
-const { validate, schemas } = require('../../handlers/validate');
+"use strict";
+
 /* --------------------------------------------- */
-/* allocations                            */
+/* allocations                                   */
 /* --------------------------------------------- */
 
 const express = require("express");
-const axios = require("axios");
-const { isAuthenticated, ownsServer, isServerOwner, PANEL_URL, API_KEY } = require("./core.js");
-const { recordServerActivity } = require('../../handlers/activityLog');
+const { validate, schemas } = require("../../handlers/validate");
+const { isAuthenticated, requireServerPermission, isServerOwner } = require("./core.js");
+const { recordServerActivity } = require("../../handlers/activityLog");
+const {
+  skyport,
+  adaptAllocation,
+  extractSkyportError,
+} = require("../../handlers/skyportRuntime");
 
 /* --------------------------------------------- */
-/* Heliactyl Next Module                                  */
+/* Heliactyl Next Module                         */
 /* --------------------------------------------- */
 const HeliactylModule = {
-  "name": "Server -> Allocations",
-  "version": "1.0.1",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
-  "author": {
-    "name": "Matt James",
-    "email": "me@ether.pizza",
-    "url": "https://ether.pizza"
+  name: "Server -> Allocations",
+  version: "1.1.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Server network allocation management via Skyport",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
   },
-  "contributors": [{
-    "name": "aachul123",
-    "email": "ludo@overnode.fr",
-    "url": "https://achul123.pages.dev/"
-  }],
-  "dependencies": [{ "name": "server/core", "optional": false }],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  contributors: [
+    {
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
+  ],
+  dependencies: [{ name: "server/core", optional: false }],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 
 module.exports.HeliactylModule = HeliactylModule;
 module.exports.load = async function (app, db) {
   const router = express.Router();
 
-  // Get server allocations
-  router.get('/server/:id/allocations', isAuthenticated, ownsServer, validate(schemas.serverIdParam, 'params'), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
+  // GET /api/server/:id/allocations - List server allocations
+  router.get(
+    "/server/:id/allocations",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    requireServerPermission("allocation.read"),
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const response = await skyport.client.allocations.list(serverId);
+        const items = Array.isArray(response?.data) ? response.data : [];
 
-      // Fetch allocations from Pterodactyl Panel
-      const response = await axios.get(
-        `${PANEL_URL}/api/client/servers/${serverId}/network/allocations`,
-        {
-          headers: {
-            'Authorization': `Bearer ${API_KEY}`,
-            'Accept': 'application/json',
-          },
-        }
-      );
+        const allocations = items.map((item) => {
+          const adapted = adaptAllocation(item.attributes);
+          return {
+            id: adapted.id,
+            ip: adapted.ip,
+            bind_ip: adapted.bind_ip,
+            port: adapted.port,
+            is_primary: adapted.is_primary,
+            is_default: adapted.is_default,
+            alias: adapted.alias,
+            ip_alias: adapted.ip_alias,
+          };
+        });
 
-      // Transform Pterodactyl's response to the expected format
-      const allocations = response.data.data.map(allocation => ({
-        id: allocation.attributes.id,
-        ip: allocation.attributes.ip,
-        port: allocation.attributes.port,
-        is_primary: allocation.attributes.is_default,
-        alias: allocation.attributes.ip_alias || null,
-      }));
-
-      res.json(allocations);
-    } catch (error) {
-      console.error('Error fetching allocations:', error);
-      res.status(500).json({
-        error: 'Failed to fetch allocations',
-        details: error.response?.data || error.message
-      });
-    }
-  });
-
-  // Add new allocation
-  router.post('/server/:id/allocations', isAuthenticated, isServerOwner, validate(schemas.serverIdParam, 'params'), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-
-      const response = await axios.post(
-        `${PANEL_URL}/api/client/servers/${serverId}/network/allocations`,
-        {},
-        {
-          headers: {
-            'Authorization': `Bearer ${API_KEY}`,
-            'Accept': 'application/json',
-            'Content-Type': 'application/json',
-          },
-        }
-      );
-
-      // Transform the new allocation to match the expected format
-      const newAllocation = {
-        id: response.data.attributes.id,
-        ip: response.data.attributes.ip,
-        port: response.data.attributes.port,
-        is_primary: response.data.attributes.is_default,
-        alias: response.data.attributes.ip_alias || null,
-      };
-
-      await recordServerActivity(db, req, serverId, 'settings.allocation.create', newAllocation);
-      res.status(201).json(newAllocation);
-    } catch (error) {
-      console.error('Error adding allocation:', error);
-      res.status(500).json({
-        error: 'Failed to add allocation',
-        details: error.response?.data || error.message
-      });
-    }
-  });
-
-  // Remove allocation
-  router.delete('/server/:id/allocations/:allocationId', isAuthenticated, isServerOwner, validate(schemas.serverIdParam, 'params'), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      const { allocationId } = req.params;
-
-      // First, fetch allocations to check if this is the primary
-      const allocationsResponse = await axios.get(
-        `${PANEL_URL}/api/client/servers/${serverId}/network/allocations`,
-        {
-          headers: {
-            'Authorization': `Bearer ${API_KEY}`,
-            'Accept': 'application/json',
-          },
-        }
-      );
-
-      const allocationToDelete = allocationsResponse.data.data.find(
-        alloc => alloc.attributes.id.toString() === allocationId
-      );
-
-      if (!allocationToDelete) {
-        return res.status(404).json({ error: 'Allocation not found' });
+        res.json(allocations);
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error fetching allocations:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({
+          error: extracted.message || "Failed to fetch allocations",
+        });
       }
+    },
+  );
 
-      if (allocationToDelete.attributes.is_default) {
-        return res.status(400).json({ error: 'Cannot delete the primary allocation' });
+  // POST /api/server/:id/allocations - Request a new free allocation
+  router.post(
+    "/server/:id/allocations",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    isServerOwner,
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const created = await skyport.client.allocations.create(serverId);
+        const adapted = adaptAllocation(created.attributes);
+
+        const newAllocation = {
+          id: adapted.id,
+          ip: adapted.ip,
+          bind_ip: adapted.bind_ip,
+          port: adapted.port,
+          is_primary: adapted.is_primary,
+          is_default: adapted.is_default,
+          alias: adapted.alias,
+          ip_alias: adapted.ip_alias,
+        };
+
+        await recordServerActivity(db, req, serverId, "settings.allocation.create", newAllocation);
+        res.status(201).json(newAllocation);
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error adding allocation:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({
+          error: extracted.message || "Failed to add allocation",
+        });
       }
+    },
+  );
 
-      await axios.delete(
-        `${PANEL_URL}/api/client/servers/${serverId}/network/allocations/${allocationId}`,
-        {
-          headers: {
-            'Authorization': `Bearer ${API_KEY}`,
-            'Accept': 'application/json',
-          },
+  // DELETE /api/server/:id/allocations/:allocationId - Release a secondary allocation
+  router.delete(
+    "/server/:id/allocations/:allocationId",
+    validate(schemas.allocationIdParam, "params"),
+    isAuthenticated,
+    isServerOwner,
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const allocationId = String(req.params.allocationId);
+
+        const allocationsResponse = await skyport.client.allocations.list(serverId);
+        const items = Array.isArray(allocationsResponse?.data) ? allocationsResponse.data : [];
+
+        const allocationToDelete = items.find(
+          (alloc) => String(alloc.attributes.id) === allocationId,
+        );
+
+        if (!allocationToDelete) {
+          return res.status(404).json({ error: "Allocation not found" });
         }
-      );
 
-      await recordServerActivity(db, req, serverId, 'settings.allocation.delete', {
-        allocationId,
-        ip: allocationToDelete.attributes.ip,
-        port: allocationToDelete.attributes.port,
-      });
-      res.status(200).json({ message: 'Allocation removed successfully' });
-    } catch (error) {
-      console.error('Error removing allocation:', error);
-      res.status(500).json({
-        error: 'Failed to remove allocation',
-        details: error.response?.data || error.message
-      });
-    }
-  });
-
-  // Set primary allocation
-  router.post('/server/:id/allocations/:allocationId/set-primary', isAuthenticated, isServerOwner, validate(schemas.serverIdParam, 'params'), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      const { allocationId } = req.params;
-
-      await axios.post(
-        `${PANEL_URL}/api/client/servers/${serverId}/network/allocations/${allocationId}/primary`,
-        {},
-        {
-          headers: {
-            'Authorization': `Bearer ${API_KEY}`,
-            'Accept': 'application/json',
-            'Content-Type': 'application/json',
-          },
+        if (allocationToDelete.attributes.is_primary) {
+          return res.status(400).json({ error: "Cannot delete the primary allocation" });
         }
-      );
 
-      await recordServerActivity(db, req, serverId, 'settings.allocation.primary', {
-        allocationId,
-      });
-      res.status(200).json({ message: 'Primary allocation updated successfully' });
-    } catch (error) {
-      console.error('Error setting primary allocation:', error);
-      res.status(500).json({
-        error: 'Failed to set primary allocation',
-        details: error.response?.data || error.message
-      });
-    }
-  });
+        await skyport.client.allocations.delete(serverId, allocationId);
 
-  // Update allocation alias (notes)
-  router.post('/server/:id/allocations/:allocationId/alias', isAuthenticated, isServerOwner, validate(schemas.allocationAlias), async (req, res) => {
-    try {
-      const serverId = req.serverIdentifier || req.params.id;
-      const { allocationId } = req.params;
-      const { alias } = req.body;
+        await recordServerActivity(db, req, serverId, "settings.allocation.delete", {
+          allocationId,
+          ip: allocationToDelete.attributes.bind_ip,
+          port: allocationToDelete.attributes.port,
+        });
+        res.status(200).json({ message: "Allocation removed successfully" });
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error removing allocation:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({
+          error: extracted.message || "Failed to remove allocation",
+        });
+      }
+    },
+  );
 
-      await axios.post(
-        `${PANEL_URL}/api/client/servers/${serverId}/network/allocations/${allocationId}`,
-        { notes: alias },
-        {
-          headers: {
-            'Authorization': `Bearer ${API_KEY}`,
-            'Accept': 'application/json',
-            'Content-Type': 'application/json',
-          },
+  // POST /api/server/:id/allocations/:allocationId/set-primary - Promote allocation to primary
+  router.post(
+    "/server/:id/allocations/:allocationId/set-primary",
+    validate(schemas.allocationIdParam, "params"),
+    isAuthenticated,
+    isServerOwner,
+    async (req, res) => {
+      try {
+        const serverId = req.serverIdentifier || req.params.id;
+        const allocationId = Number(req.params.allocationId);
+        if (!Number.isInteger(allocationId) || allocationId <= 0) {
+          return res.status(400).json({ error: "Invalid allocation ID" });
         }
-      );
 
-      await recordServerActivity(db, req, serverId, 'settings.allocation.alias', {
-        allocationId,
-        alias,
+        await skyport.client.allocations.setPrimary(serverId, allocationId);
+
+        await recordServerActivity(db, req, serverId, "settings.allocation.primary", {
+          allocationId,
+        });
+        res.status(200).json({ message: "Primary allocation updated successfully" });
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error setting primary allocation:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({
+          error: extracted.message || "Failed to set primary allocation",
+        });
+      }
+    },
+  );
+
+  // POST /api/server/:id/allocations/:allocationId/alias - Unsupported on Skyport Client API
+  router.post(
+    "/server/:id/allocations/:allocationId/alias",
+    validate(schemas.allocationIdParam, "params"),
+    isAuthenticated,
+    isServerOwner,
+    validate(schemas.allocationAlias),
+    async (_req, res) => {
+      res.status(501).json({
+        error: "Allocation aliases are managed by administrators in Skyport",
       });
-      res.status(200).json({ message: 'Allocation alias updated successfully' });
-    } catch (error) {
-      console.error('Error updating allocation alias:', error);
-      res.status(500).json({
-        error: 'Failed to update allocation alias',
-        details: error.response?.data || error.message
-      });
-    }
-  });
+    },
+  );
 
   app.use("/api", router);
 };

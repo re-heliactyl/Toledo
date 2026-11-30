@@ -1,152 +1,213 @@
-const express = require('express');
-const axios = require('axios');
-const loadConfig = require('../handlers/config.js');
-const settings = loadConfig('./config.toml');
-const log = require('../handlers/log.js');
-const { validate, schemas } = require('../handlers/validate');
-const createAuthz = require('../handlers/authz');
+"use strict";
 
-// Pterodactyl API helper
-const pteroApi = axios.create({
-  baseURL: settings.pterodactyl.domain,
-  headers: {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${settings.pterodactyl.key}`
-  }
-});
+const express = require("express");
+const loadConfig = require("../handlers/config.js");
+const settings = loadConfig("./config.toml");
+const log = require("../handlers/log.js");
+const { validate, validateMultiple, schemas } = require("../handlers/validate");
+const createAuthz = require("../handlers/authz");
+const {
+  skyport,
+  getDefaultCargoDockerImage,
+  getDefaultCargoEnvironment,
+  extractSkyportError,
+} = require("../handlers/skyportRuntime");
 
 const HeliactylModule = {
-  "name": "Eggs",
-  "version": "1.1.0",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Dynamic egg management with Pterodactyl sync",
-  "author": {
-    "name": "aachul123",
-    "email": "ludo@overnode.fr",
-    "url": "https://achul123.pages.dev/"
+  name: "Eggs",
+  version: "1.2.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Dynamic Cargo / software template management synced with Skyport Panel v1",
+  author: {
+    name: "aachul123",
+    email: "ludo@overnode.fr",
+    url: "https://achul123.pages.dev/",
   },
-  "dependencies": [],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  dependencies: [],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 
 module.exports.HeliactylModule = HeliactylModule;
 
-// Check admin status utility function
-async function checkAdminStatus(req, res, db, requiredPerm = 'admin.eggs.view') {
+function safeJsonParse(value, fallback) {
+  if (!value) return fallback;
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return fallback;
+  }
+}
+
+async function checkAdminStatus(req, res, db, requiredPerm = "admin.eggs.view") {
   const authz = createAuthz(db);
   return authz.hasPermission(req, requiredPerm);
 }
 
 /**
- * Get all eggs from database with their configurations
+ * Get all configured Cargo / Egg entries from the database.
  */
 async function getEggsFromDB(db) {
   const eggRows = await db.eggConfig.findMany();
   const eggs = {};
   for (const row of eggRows) {
+    const cargoId = row.skyportCargoId ?? row.pterodactylEggId;
+    const dockerImages = safeJsonParse(row.dockerImages, {});
+    const variables = safeJsonParse(row.variables, []);
+    const maximumParsed = safeJsonParse(row.maximum, null);
+    const hasMaximum =
+      maximumParsed &&
+      typeof maximumParsed === "object" &&
+      Object.keys(maximumParsed).length > 0;
+
     eggs[row.id] = {
-      pterodactylNestId: row.pterodactylNestId,
-      pterodactylEggId: row.pterodactylEggId,
-      nestName: row.nestName,
+      skyportCargoId: cargoId,
+      pterodactylEggId: cargoId,
+      cargoSlug: row.cargoSlug || "",
+      author: row.author || "",
+      sourceType: row.sourceType || "native",
+      nestName: row.nestName || row.author || "Skyport",
       originalName: row.originalName,
       displayName: row.displayName,
       description: row.description,
       dockerImage: row.dockerImage,
+      dockerImages,
       startup: row.startup,
-      environment: JSON.parse(row.environment),
+      environment: safeJsonParse(row.environment, {}),
+      variables,
       enabled: row.enabled,
       goldOnly: Boolean(row.goldOnly),
       nodeId: row.nodeId || null,
-      category: row.categoryId || 'other',
-      minimum: JSON.parse(row.minimum),
-      maximum: row.maximum ? JSON.parse(row.maximum) : null,
-      packages: JSON.parse(row.packages),
-      featureLimits: JSON.parse(row.featureLimits),
+      category: row.categoryId || "other",
+      minimum: safeJsonParse(row.minimum, {}),
+      maximum: hasMaximum ? maximumParsed : null,
+      packages: safeJsonParse(row.packages, []),
+      featureLimits: safeJsonParse(row.featureLimits, {}),
       order: row.orderIndex,
-      lastSyncedAt: row.lastSyncedAt?.toISOString() || null
+      lastSyncedAt: row.lastSyncedAt?.toISOString() || null,
     };
   }
   return eggs;
 }
 
-
-/**
- * Get all categories from database
- */
 async function getCategoriesFromDB(db) {
-  const categories = await db.eggCategory.findMany({ orderBy: { orderIndex: 'asc' } });
+  const categories = await db.eggCategory.findMany({ orderBy: { orderIndex: "asc" } });
   if (categories.length === 0) {
     return [
-      { id: 'minecraft', name: 'Minecraft', icon: 'cube', order: 0 },
-      { id: 'discord', name: 'Discord Bots', icon: 'message-circle', order: 1 },
-      { id: 'web', name: 'Web Hosting', icon: 'globe', order: 2 },
-      { id: 'game', name: 'Game Servers', icon: 'gamepad-2', order: 3 },
-      { id: 'other', name: 'Other', icon: 'box', order: 99 }
+      { id: "minecraft", name: "Minecraft", icon: "cube", order: 0 },
+      { id: "discord", name: "Discord Bots", icon: "message-circle", order: 1 },
+      { id: "web", name: "Web Hosting", icon: "globe", order: 2 },
+      { id: "game", name: "Game Servers", icon: "gamepad-2", order: 3 },
+      { id: "other", name: "Other", icon: "box", order: 99 },
     ];
   }
-  return categories.map(c => ({ id: c.id, name: c.name, icon: c.icon, order: c.orderIndex }));
+  return categories.map((c) => ({
+    id: c.id,
+    name: c.name,
+    icon: c.icon,
+    order: c.orderIndex,
+  }));
 }
-/**
- * Ensure default categories exist in database
- */
+
 async function ensureDefaultCategories(db) {
   const defaults = [
-    { id: 'minecraft', name: 'Minecraft', icon: 'cube', orderIndex: 0 },
-    { id: 'discord', name: 'Discord Bots', icon: 'message-circle', orderIndex: 1 },
-    { id: 'web', name: 'Web Hosting', icon: 'globe', orderIndex: 2 },
-    { id: 'game', name: 'Game Servers', icon: 'gamepad-2', orderIndex: 3 },
-    { id: 'other', name: 'Other', icon: 'box', orderIndex: 99 }
+    { id: "minecraft", name: "Minecraft", icon: "cube", orderIndex: 0 },
+    { id: "discord", name: "Discord Bots", icon: "message-circle", orderIndex: 1 },
+    { id: "web", name: "Web Hosting", icon: "globe", orderIndex: 2 },
+    { id: "game", name: "Game Servers", icon: "gamepad-2", orderIndex: 3 },
+    { id: "other", name: "Other", icon: "box", orderIndex: 99 },
   ];
 
   for (const category of defaults) {
     await db.eggCategory.upsert({
       where: { id: category.id },
       update: {},
-      create: category
+      create: category,
     });
   }
-  return defaults.map(d => d.id);
+  return defaults.map((d) => d.id);
 }
 
-
+function inferCargoCategory(cargo) {
+  const haystack = `${cargo.name || ""} ${cargo.slug || ""} ${cargo.description || ""}`.toLowerCase();
+  if (
+    haystack.includes("minecraft") ||
+    haystack.includes("paper") ||
+    haystack.includes("purpur") ||
+    haystack.includes("forge") ||
+    haystack.includes("fabric") ||
+    haystack.includes("velocity") ||
+    haystack.includes("bungee")
+  ) {
+    return "minecraft";
+  }
+  if (
+    haystack.includes("discord") ||
+    haystack.includes("bot") ||
+    haystack.includes("node.js") ||
+    haystack.includes("nodejs") ||
+    haystack.includes("python")
+  ) {
+    return "discord";
+  }
+  if (
+    haystack.includes("nginx") ||
+    haystack.includes("web") ||
+    haystack.includes("php") ||
+    haystack.includes("caddy") ||
+    haystack.includes("apache")
+  ) {
+    return "web";
+  }
+  if (
+    haystack.includes("game") ||
+    haystack.includes("rust") ||
+    haystack.includes("valheim") ||
+    haystack.includes("terraria") ||
+    haystack.includes("palworld") ||
+    haystack.includes("fivem") ||
+    haystack.includes("gmod") ||
+    haystack.includes("counter-strike")
+  ) {
+    return "game";
+  }
+  return "other";
+}
 
 module.exports.load = async function (app, db) {
   const router = express.Router();
-  // Ensure categories exist on load
-  ensureDefaultCategories(db).catch(err => console.error("Error ensuring categories:", err));
+  const authz = createAuthz(db);
 
+  ensureDefaultCategories(db).catch((err) => console.error("Error ensuring categories:", err));
 
   // ============================================
   // PUBLIC ENDPOINTS (for server creation)
   // ============================================
 
-  /**
-   * GET /api/eggs
-   * Get all enabled eggs for server creation (public, requires auth)
-   */
-  router.get('/eggs', validate(schemas.emptyPayload, 'query'), async (req, res) => {
+  router.get("/eggs", validate(schemas.emptyPayload, "query"), async (req, res) => {
     try {
-      if (!req.session.pterodactyl) {
-        return res.status(401).json({ error: 'Unauthorized' });
+      if (!authz.hasPanelSession(req)) {
+        return res.status(401).json({ error: "Unauthorized" });
       }
 
       const eggs = await getEggsFromDB(db);
       const categories = await getCategoriesFromDB(db);
 
-      const userRecord = await db.user.findUnique({ where: { id: req.session.userinfo.id }, select: { packageName: true } });
+      const userRecord = await db.user.findUnique({
+        where: { id: req.session.userinfo.id },
+        select: { packageName: true },
+      });
       const userPackage = userRecord?.packageName || settings.api.client.packages.default;
 
-      // Filter enabled eggs and format for client
       const enabledEggs = Object.entries(eggs)
         .filter(([_, egg]) => egg.enabled)
         .filter(([_, egg]) => {
-          // Check package restrictions
           if (egg.packages && egg.packages.length > 0) {
             return egg.packages.includes(userPackage);
           }
@@ -155,59 +216,56 @@ module.exports.load = async function (app, db) {
         .map(([id, egg]) => ({
           id,
           name: egg.displayName || egg.originalName,
-          description: egg.description || '',
-          category: egg.category || 'other',
+          description: egg.description || "",
+          category: egg.category || "other",
           goldOnly: Boolean(egg.goldOnly),
           nodeId: egg.nodeId || null,
           minimum: {
             ram: egg.minimum?.ram || 0,
             disk: egg.minimum?.disk || 0,
-            cpu: egg.minimum?.cpu || 0
+            cpu: egg.minimum?.cpu || 0,
           },
           maximum: egg.maximum || null,
           info: {
-            egg: egg.pterodactylEggId,
+            cargo_id: egg.skyportCargoId,
+            egg: egg.skyportCargoId,
             docker_image: egg.dockerImage,
+            docker_images: egg.dockerImages || {},
             startup: egg.startup,
             environment: egg.environment || {},
-            feature_limits: egg.featureLimits || { databases: 4, backups: 4 }
-          }
+            feature_limits: egg.featureLimits || { databases: 4, backups: 4, allocations: 0 },
+          },
         }));
 
-      // Group by category
       const groupedEggs = {};
       for (const category of categories) {
         groupedEggs[category.id] = {
           ...category,
-          eggs: enabledEggs.filter(e => e.category === category.id)
+          eggs: enabledEggs.filter((e) => e.category === category.id),
         };
       }
 
       res.json({
         eggs: enabledEggs,
-        categories: groupedEggs
+        categories: groupedEggs,
       });
     } catch (error) {
-      console.error('Error fetching eggs:', error);
-      res.status(500).json({ error: 'Failed to fetch eggs' });
+      console.error("Error fetching cargos:", error);
+      res.status(500).json({ error: "Failed to fetch software templates" });
     }
   });
 
-  /**
-   * GET /api/eggs/categories
-   * Get all categories
-   */
-  router.get('/eggs/categories', validate(schemas.emptyPayload, 'query'), async (req, res) => {
+  router.get("/eggs/categories", validate(schemas.emptyPayload, "query"), async (req, res) => {
     try {
-      if (!req.session.pterodactyl) {
-        return res.status(401).json({ error: 'Unauthorized' });
+      if (!authz.hasPanelSession(req)) {
+        return res.status(401).json({ error: "Unauthorized" });
       }
 
       const categories = await getCategoriesFromDB(db);
       res.json(categories);
     } catch (error) {
-      console.error('Error fetching categories:', error);
-      res.status(500).json({ error: 'Failed to fetch categories' });
+      console.error("Error fetching categories:", error);
+      res.status(500).json({ error: "Failed to fetch categories" });
     }
   });
 
@@ -215,209 +273,240 @@ module.exports.load = async function (app, db) {
   // ADMIN ENDPOINTS
   // ============================================
 
-  /**
-   * GET /api/admin/eggs
-   * Get all eggs with full configuration (admin only)
-   */
-  router.get('/admin/eggs', validate(schemas.emptyPayload, 'query'), async (req, res) => {
-    if (!await checkAdminStatus(req, res, db)) {
-      return res.status(403).json({ error: 'Unauthorized' });
+  router.get("/admin/eggs", validate(schemas.emptyPayload, "query"), async (req, res) => {
+    if (!(await checkAdminStatus(req, res, db))) {
+      return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
       const eggs = await getEggsFromDB(db);
       const categories = await getCategoriesFromDB(db);
 
-      const lastSyncRow = await db.heliactyl.findUnique({ where: { key: 'eggs-last-sync' } });
+      const lastSyncRow = await db.heliactyl.findUnique({ where: { key: "eggs-last-sync" } });
       res.json({
         eggs,
         categories,
-        lastSync: lastSyncRow ? JSON.parse(lastSyncRow.value) : null
+        lastSync: lastSyncRow ? safeJsonParse(lastSyncRow.value, null) : null,
       });
     } catch (error) {
-      console.error('Error fetching admin eggs:', error);
-      res.status(500).json({ error: 'Failed to fetch eggs' });
+      console.error("Error fetching admin cargos:", error);
+      res.status(500).json({ error: "Failed to fetch software templates" });
     }
   });
 
-
   /**
    * POST /api/admin/eggs/sync
-   * Sync eggs from Pterodactyl panel
+   * Sync all Cargo templates from Skyport Panel using O(1) cursor pagination
    */
-  router.post('/admin/eggs/sync', validate(schemas.emptyPayload), async (req, res) => {
-    if (!await checkAdminStatus(req, res, db)) {
-      return res.status(403).json({ error: 'Unauthorized' });
+  router.post("/admin/eggs/sync", validate(schemas.emptyPayload), async (req, res) => {
+    if (!(await checkAdminStatus(req, res, db, "admin.eggs.manage"))) {
+      return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      // Ensure categories exist before sync and get valid IDs
-      const validCategoryIds = await db.eggCategory.findMany({ select: { id: true } }).then(cats => cats.map(c => c.id));
-      if (!validCategoryIds.includes('other')) await ensureDefaultCategories(db);
+      const validCategoryIds = await db.eggCategory
+        .findMany({ select: { id: true } })
+        .then((cats) => cats.map((c) => c.id));
+      if (!validCategoryIds.includes("other")) {
+        await ensureDefaultCategories(db);
+      }
 
-      // Get all nests
-      const nestsResponse = await pteroApi.get('/api/application/nests?per_page=10000');
-      const nests = nestsResponse.data.data;
+      const cargoList = await skyport.application.cargo.listAll({
+        include_definition: true,
+      });
 
-      // Get existing eggs config
       const existingEggs = await getEggsFromDB(db);
+      const syncedAt = new Date();
+      const syncedIso = syncedAt.toISOString();
       const newEggs = {};
       let syncedCount = 0;
       let newCount = 0;
 
-      // Fetch eggs for each nest
-      for (const nest of nests) {
-        const nestId = nest.attributes.id;
-        const nestName = nest.attributes.name;
+      for (const item of cargoList) {
+        const cargo = item.attributes;
+        const id = String(cargo.id);
+        const existingEgg =
+          existingEggs[id] ||
+          Object.values(existingEggs).find((e) => e.skyportCargoId === cargo.id);
 
-        try {
-          const eggsResponse = await pteroApi.get(
-            `/api/application/nests/${nestId}/eggs?include=variables&per_page=10000`
-          );
-          const eggs = eggsResponse.data.data;
-
-          for (const egg of eggs) {
-            const eggId = `${nestId}_${egg.attributes.id}`;
-            const existingEgg = existingEggs[eggId];
-            const normalizedDescription = (egg.attributes.description || '').slice(0, 1000);
-
-            // Build environment from variables
-            const environment = {};
-            if (egg.attributes.relationships?.variables?.data) {
-              for (const variable of egg.attributes.relationships.variables.data) {
-                environment[variable.attributes.env_variable] = variable.attributes.default_value || '';
-              }
-            }
-
-            // Determine category based on nest name
-            let category = 'other';
-            const nestNameLower = nestName.toLowerCase();
-            if (nestNameLower.includes('minecraft')) category = 'minecraft';
-            else if (nestNameLower.includes('discord') || nestNameLower.includes('bot')) category = 'discord';
-            else if (nestNameLower.includes('web') || nestNameLower.includes('hosting')) category = 'web';
-            else if (nestNameLower.includes('game')) category = 'game';
-
-            let finalCategory = existingEgg?.category || category;
-            if (!validCategoryIds.includes(finalCategory)) finalCategory = 'other';
-
-            newEggs[eggId] = {
-              // Pterodactyl data (always updated on sync)
-              pterodactylNestId: nestId,
-              pterodactylEggId: egg.attributes.id,
-              nestName: nestName,
-              originalName: egg.attributes.name,
-              description: normalizedDescription,
-              dockerImage: egg.attributes.docker_image,
-              startup: egg.attributes.startup,
-              environment: environment,
-
-              // Configuration (preserve existing or set defaults)
-              enabled: existingEgg?.enabled ?? false,
-              goldOnly: existingEgg?.goldOnly ?? false,
-              nodeId: existingEgg?.nodeId || null,
-              displayName: existingEgg?.displayName || egg.attributes.name,
-              category: finalCategory,
-              minimum: existingEgg?.minimum || { ram: 512, disk: 1024, cpu: 50 },
-              maximum: existingEgg?.maximum || null,
-              packages: existingEgg?.packages || [],
-              featureLimits: existingEgg?.featureLimits || { databases: 4, backups: 4 },
-              order: existingEgg?.order ?? 0,
-
-              // Metadata
-              lastSyncedAt: new Date().toISOString()
-            };
-
-            if (!existingEgg) newCount++;
-            syncedCount++;
-          }
-        } catch (eggError) {
-          console.error(`Error fetching eggs for nest ${nestId}:`, eggError.message);
+        const defaultDockerImage = getDefaultCargoDockerImage(cargo);
+        const defaultEnvironment = getDefaultCargoEnvironment(cargo);
+        const inferredCategory = inferCargoCategory(cargo);
+        let finalCategory = existingEgg?.category || inferredCategory;
+        if (!validCategoryIds.includes(finalCategory)) {
+          finalCategory = "other";
         }
+
+        const sourceLabel = cargo.source_type === "pterodactyl" ? "Imported" : "Skyport Cargo";
+        const groupLabel = cargo.author ? `${cargo.author} (${sourceLabel})` : sourceLabel;
+
+        newEggs[id] = {
+          skyportCargoId: cargo.id,
+          cargoSlug: cargo.slug || "",
+          author: cargo.author || "",
+          sourceType: cargo.source_type || "native",
+          nestName: groupLabel,
+          originalName: cargo.name,
+          description: (cargo.description || "").slice(0, 1000),
+          dockerImage: existingEgg?.dockerImage || defaultDockerImage,
+          dockerImages: cargo.docker_images || {},
+          startup: cargo.startup_command || "",
+          environment: {
+            ...defaultEnvironment,
+            ...(existingEgg?.environment || {}),
+          },
+          variables: cargo.variables || [],
+
+          enabled: existingEgg?.enabled ?? false,
+          goldOnly: existingEgg?.goldOnly ?? false,
+          nodeId: existingEgg?.nodeId || null,
+          displayName: existingEgg?.displayName || cargo.name,
+          category: finalCategory,
+          minimum: existingEgg?.minimum || { ram: 512, disk: 1024, cpu: 50 },
+          maximum: existingEgg?.maximum || null,
+          packages: existingEgg?.packages || [],
+          featureLimits: existingEgg?.featureLimits || { databases: 4, backups: 4, allocations: 0 },
+          order: existingEgg?.order ?? 0,
+          lastSyncedAt: syncedIso,
+        };
+
+        if (!existingEgg) newCount++;
+        syncedCount++;
       }
 
-      // Save to database
+      const syncedIds = Object.keys(newEggs);
+
       await db.$transaction([
         ...Object.entries(newEggs).map(([id, egg]) =>
           db.eggConfig.upsert({
             where: { id },
             update: {
-              pterodactylNestId: egg.pterodactylNestId,
-              pterodactylEggId: egg.pterodactylEggId,
+              skyportCargoId: egg.skyportCargoId,
+              cargoSlug: egg.cargoSlug,
+              author: egg.author,
+              sourceType: egg.sourceType,
               nestName: egg.nestName,
               originalName: egg.originalName,
               displayName: egg.displayName,
-              description: egg.description || '',
+              description: egg.description || "",
               dockerImage: egg.dockerImage,
+              dockerImages: JSON.stringify(egg.dockerImages || {}),
               startup: egg.startup,
               environment: JSON.stringify(egg.environment || {}),
+              variables: JSON.stringify(egg.variables || []),
               enabled: egg.enabled ?? false,
               goldOnly: egg.goldOnly ?? false,
               nodeId: egg.nodeId || null,
               categoryId: egg.category,
               minimum: JSON.stringify(egg.minimum || {}),
-              maximum: egg.maximum ? JSON.stringify(egg.maximum) : '{}',
+              maximum: egg.maximum ? JSON.stringify(egg.maximum) : "{}",
               packages: JSON.stringify(egg.packages || []),
               featureLimits: JSON.stringify(egg.featureLimits || {}),
               orderIndex: egg.order ?? 0,
-              lastSyncedAt: egg.lastSyncedAt ? new Date(egg.lastSyncedAt) : null
+              lastSyncedAt: syncedAt,
             },
             create: {
               id,
-              pterodactylNestId: egg.pterodactylNestId,
-              pterodactylEggId: egg.pterodactylEggId,
+              skyportCargoId: egg.skyportCargoId,
+              cargoSlug: egg.cargoSlug,
+              author: egg.author,
+              sourceType: egg.sourceType,
               nestName: egg.nestName,
               originalName: egg.originalName,
               displayName: egg.displayName,
-              description: egg.description || '',
+              description: egg.description || "",
               dockerImage: egg.dockerImage,
+              dockerImages: JSON.stringify(egg.dockerImages || {}),
               startup: egg.startup,
               environment: JSON.stringify(egg.environment || {}),
+              variables: JSON.stringify(egg.variables || []),
               enabled: egg.enabled ?? false,
               goldOnly: egg.goldOnly ?? false,
               nodeId: egg.nodeId || null,
               categoryId: egg.category,
               minimum: JSON.stringify(egg.minimum || {}),
-              maximum: egg.maximum ? JSON.stringify(egg.maximum) : '{}',
+              maximum: egg.maximum ? JSON.stringify(egg.maximum) : "{}",
               packages: JSON.stringify(egg.packages || []),
               featureLimits: JSON.stringify(egg.featureLimits || {}),
               orderIndex: egg.order ?? 0,
-              lastSyncedAt: egg.lastSyncedAt ? new Date(egg.lastSyncedAt) : null
-            }
-          })
+              lastSyncedAt: syncedAt,
+            },
+          }),
         ),
+        ...(syncedIds.length > 0
+          ? [db.eggConfig.deleteMany({ where: { id: { notIn: syncedIds } } })]
+          : []),
         db.heliactyl.upsert({
-          where: { key: 'eggs-last-sync' },
-          update: { value: JSON.stringify(new Date().toISOString()) },
-          create: { key: 'eggs-last-sync', value: JSON.stringify(new Date().toISOString()) }
-        })
+          where: { key: "eggs-last-sync" },
+          update: { value: JSON.stringify(syncedIso) },
+          create: { key: "eggs-last-sync", value: JSON.stringify(syncedIso) },
+        }),
       ]);
 
-
       log(
-        'eggs synced',
-        `${req.session.userinfo.username} synced eggs from Pterodactyl. ${syncedCount} eggs synced, ${newCount} new.`
+        "eggs synced",
+        `${req.session.userinfo.username} synced Cargo templates from Skyport. ${syncedCount} cargos synced, ${newCount} new.`,
       );
 
       res.json({
         success: true,
-        message: `Synced ${syncedCount} eggs from ${nests.length} nests`,
+        message: `Synced ${syncedCount} Skyport cargos (${newCount} new)`,
         syncedCount,
         newCount,
-        lastSync: new Date().toISOString()
+        lastSync: syncedIso,
       });
     } catch (error) {
-      console.error('Error syncing eggs:', error);
-      res.status(500).json({ error: 'Failed to sync eggs from Pterodactyl' });
+      const err = extractSkyportError(error);
+      console.error("Error syncing cargos from Skyport:", err.message);
+      res.status(500).json({ error: "Failed to sync cargos from Skyport" });
     }
   });
 
-  /**
-   * PATCH /api/admin/eggs/:id
-   * Update egg configuration
-   */
-  router.patch('/admin/eggs/:id', validate(schemas.eggUpdate), async (req, res) => {
-    if (!await checkAdminStatus(req, res, db)) {
-      return res.status(403).json({ error: 'Unauthorized' });
+  // Skyport Depot catalog browsing & install (admin only)
+  router.get("/admin/depot", validate(schemas.emptyPayload, "query"), async (req, res) => {
+    if (!(await checkAdminStatus(req, res, db))) {
+      return res.status(403).json({ error: "Unauthorized" });
+    }
+
+    try {
+      const catalog = await skyport.application.depot.list();
+      res.json(catalog);
+    } catch (error) {
+      const err = extractSkyportError(error);
+      console.error("Error fetching Skyport Depot catalog:", err.message);
+      res.status(err.status >= 400 && err.status < 500 ? err.status : 500).json({
+        error: err.message || "Failed to fetch Skyport Depot catalog",
+      });
+    }
+  });
+
+  router.post(
+    "/admin/depot/:id/install",
+    validate(schemas.stringIdParam, "params"),
+    async (req, res) => {
+      if (!(await checkAdminStatus(req, res, db, "admin.eggs.manage"))) {
+        return res.status(403).json({ error: "Unauthorized" });
+      }
+
+      try {
+        const result = await skyport.application.depot.install(req.params.id);
+        res.status(result.meta?.already_installed ? 200 : 201).json(result);
+      } catch (error) {
+        const err = extractSkyportError(error);
+        console.error("Error installing Depot cargo:", err.message);
+        res.status(err.status >= 400 && err.status < 500 ? err.status : 500).json({
+          error: err.message || "Failed to install Depot cargo",
+        });
+      }
+    },
+  );
+
+  router.patch(
+    "/admin/eggs/:id",
+    validateMultiple({ params: schemas.stringIdParam, body: schemas.eggUpdate }),
+    async (req, res) => {
+    if (!(await checkAdminStatus(req, res, db, "admin.eggs.manage"))) {
+      return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
@@ -425,12 +514,23 @@ module.exports.load = async function (app, db) {
       const eggs = await getEggsFromDB(db);
 
       if (!eggs[eggId]) {
-        return res.status(404).json({ error: 'Egg not found' });
+        return res.status(404).json({ error: "Cargo template not found" });
       }
 
       const allowedFields = [
-        'enabled', 'goldOnly', 'nodeId', 'displayName', 'category', 'minimum', 'maximum',
-        'packages', 'featureLimits', 'order', 'dockerImage', 'startup', 'environment'
+        "enabled",
+        "goldOnly",
+        "nodeId",
+        "displayName",
+        "category",
+        "minimum",
+        "maximum",
+        "packages",
+        "featureLimits",
+        "order",
+        "dockerImage",
+        "startup",
+        "environment",
       ];
 
       for (const field of allowedFields) {
@@ -451,46 +551,42 @@ module.exports.load = async function (app, db) {
           displayName: eggData.displayName,
           categoryId: eggData.category,
           minimum: JSON.stringify(eggData.minimum || {}),
-          maximum: eggData.maximum ? JSON.stringify(eggData.maximum) : '{}',
+          maximum: eggData.maximum ? JSON.stringify(eggData.maximum) : "{}",
           packages: JSON.stringify(eggData.packages || []),
           featureLimits: JSON.stringify(eggData.featureLimits || {}),
           orderIndex: eggData.order ?? 0,
           dockerImage: eggData.dockerImage,
           startup: eggData.startup,
-          environment: JSON.stringify(eggData.environment || {})
-        }
+          environment: JSON.stringify(eggData.environment || {}),
+        },
       });
 
       log(
-        'egg updated',
-        `${req.session.userinfo.username} updated egg "${eggs[eggId].displayName}"`
+        "egg updated",
+        `${req.session.userinfo.username} updated cargo "${eggs[eggId].displayName}"`,
       );
 
       res.json({
         success: true,
-        egg: eggs[eggId]
+        egg: eggs[eggId],
       });
     } catch (error) {
-      console.error('Error updating egg:', error);
-      res.status(500).json({ error: 'Failed to update egg' });
+      console.error("Error updating cargo:", error);
+      res.status(500).json({ error: "Failed to update cargo template" });
     }
   });
 
-  /**
-   * PATCH /api/admin/eggs/:id/toggle
-   * Quick toggle egg enabled status
-   */
-  router.patch('/admin/eggs/:id/toggle', validate(schemas.idParam, 'params'), async (req, res) => {
-    if (!await checkAdminStatus(req, res, db)) {
-      return res.status(403).json({ error: 'Unauthorized' });
+  router.patch("/admin/eggs/:id/toggle", validate(schemas.stringIdParam, "params"), async (req, res) => {
+    if (!(await checkAdminStatus(req, res, db, "admin.eggs.manage"))) {
+      return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const eggId = req.params.id;
+      const eggId = String(req.params.id);
       const eggs = await getEggsFromDB(db);
 
       if (!eggs[eggId]) {
-        return res.status(404).json({ error: 'Egg not found' });
+        return res.status(404).json({ error: "Cargo template not found" });
       }
 
       eggs[eggId].enabled = !eggs[eggId].enabled;
@@ -498,86 +594,104 @@ module.exports.load = async function (app, db) {
 
       await db.eggConfig.update({
         where: { id: eggId },
-        data: { enabled: eggs[eggId].enabled }
+        data: { enabled: eggs[eggId].enabled },
       });
 
       log(
-        'egg toggled',
-        `${req.session.userinfo.username} ${eggs[eggId].enabled ? 'enabled' : 'disabled'} egg "${eggs[eggId].displayName}"`
+        "egg toggled",
+        `${req.session.userinfo.username} ${eggs[eggId].enabled ? "enabled" : "disabled"} cargo "${eggs[eggId].displayName}"`,
       );
 
       res.json({
         success: true,
-        enabled: eggs[eggId].enabled
+        enabled: eggs[eggId].enabled,
       });
     } catch (error) {
-      console.error('Error toggling egg:', error);
-      res.status(500).json({ error: 'Failed to toggle egg' });
+      console.error("Error toggling cargo:", error);
+      res.status(500).json({ error: "Failed to toggle cargo template" });
     }
   });
 
-  /**
-   * PATCH /api/admin/eggs/:id/toggle-gold
-   * Toggle egg goldOnly (God Pack only) status
-   */
-  router.patch('/admin/eggs/:id/toggle-gold', validate(schemas.idParam, 'params'), async (req, res) => {
-    if (!await checkAdminStatus(req, res, db)) {
-      return res.status(403).json({ error: 'Unauthorized' });
-    }
-
-    try {
-      const eggId = req.params.id;
-      const existing = await db.eggConfig.findUnique({ where: { id: eggId } });
-
-      if (!existing) {
-        return res.status(404).json({ error: 'Egg not found' });
+  router.patch(
+    "/admin/eggs/:id/toggle-gold",
+    validate(schemas.stringIdParam, "params"),
+    async (req, res) => {
+      if (!(await checkAdminStatus(req, res, db, "admin.eggs.manage"))) {
+        return res.status(403).json({ error: "Unauthorized" });
       }
 
-      const egg = await db.eggConfig.update({
-        where: { id: eggId },
-        data: { goldOnly: !existing.goldOnly }
-      });
+      try {
+        const eggId = String(req.params.id);
+        const existing = await db.eggConfig.findUnique({ where: { id: eggId } });
 
-      log('egg_gold_only_toggled', `${req.session.userinfo.username} set Gold Only to ${egg.goldOnly} on egg "${egg.displayName || egg.originalName}"`);
+        if (!existing) {
+          return res.status(404).json({ error: "Cargo template not found" });
+        }
 
-      res.json({ success: true, goldOnly: egg.goldOnly, enabled: egg.enabled });
-    } catch (error) {
-      console.error('Error toggling egg gold only status:', error);
-      res.status(500).json({ error: 'Failed to toggle egg gold only status' });
-    }
-  });
+        const egg = await db.eggConfig.update({
+          where: { id: eggId },
+          data: { goldOnly: !existing.goldOnly },
+        });
 
-  /**
-   * POST /api/admin/eggs/batch
-   * Batch update multiple eggs
-   */
-  router.post('/admin/eggs/batch', validate(schemas.eggBatch), async (req, res) => {
-    if (!await checkAdminStatus(req, res, db)) {
-      return res.status(403).json({ error: 'Unauthorized' });
+        log(
+          "egg_gold_only_toggled",
+          `${req.session.userinfo.username} set Gold Only to ${egg.goldOnly} on cargo "${egg.displayName || egg.originalName}"`,
+        );
+
+        res.json({ success: true, goldOnly: egg.goldOnly, enabled: egg.enabled });
+      } catch (error) {
+        console.error("Error toggling cargo gold only status:", error);
+        res.status(500).json({ error: "Failed to toggle cargo gold only status" });
+      }
+    },
+  );
+
+  router.post("/admin/eggs/batch", validate(schemas.eggBatch), async (req, res) => {
+    if (!(await checkAdminStatus(req, res, db, "admin.eggs.manage"))) {
+      return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const { action, ids } = req.body;
-      const eggIds = ids;
+      const { action, ids, data } = req.body;
       const eggs = await getEggsFromDB(db);
+      const validIds = ids.filter((id) => Boolean(eggs[id]));
+
+      if (action === "delete") {
+        const result = await db.eggConfig.deleteMany({
+          where: { id: { in: validIds } },
+        });
+        log(
+          "eggs batch deleted",
+          `${req.session.userinfo.username} batch delete on ${result.count} cargos`,
+        );
+        return res.json({
+          success: true,
+          updatedCount: result.count,
+        });
+      }
+
+      if (action === "setCategory" && data?.category) {
+        const cat = await db.eggCategory.findUnique({ where: { id: String(data.category) } });
+        if (!cat) {
+          return res.status(400).json({ error: "Invalid category ID" });
+        }
+      }
 
       let updatedCount = 0;
 
-      for (const eggId of eggIds) {
-        if (!eggs[eggId]) continue;
-
+      for (const eggId of validIds) {
         switch (action) {
-          case 'enable':
+          case "enable":
             eggs[eggId].enabled = true;
             break;
-          case 'disable':
+          case "disable":
             eggs[eggId].enabled = false;
             break;
-          case 'setCategory':
-            eggs[eggId].category = data.category;
+          case "setCategory":
+            if (data?.category) eggs[eggId].category = String(data.category);
             break;
-          case 'setMinimum':
-            eggs[eggId].minimum = data.minimum;
+          case "setMinimum":
+            if (data?.minimum && typeof data.minimum === "object") eggs[eggId].minimum = data.minimum;
             break;
         }
 
@@ -586,207 +700,189 @@ module.exports.load = async function (app, db) {
       }
 
       await db.$transaction(
-        eggIds.filter(id => eggs[id]).map(id => {
+        validIds.map((id) => {
           const egg = eggs[id];
           return db.eggConfig.update({
             where: { id },
             data: {
               enabled: egg.enabled,
               categoryId: egg.category,
-              minimum: JSON.stringify(egg.minimum || {})
-            }
+              minimum: JSON.stringify(egg.minimum || {}),
+            },
           });
-        })
+        }),
       );
 
       log(
-        'eggs batch updated',
-        `${req.session.userinfo.username} batch ${action} on ${updatedCount} eggs`
+        "eggs batch updated",
+        `${req.session.userinfo.username} batch ${action} on ${updatedCount} cargos`,
       );
 
       res.json({
         success: true,
-        updatedCount
+        updatedCount,
       });
     } catch (error) {
-      console.error('Error batch updating eggs:', error);
-      res.status(500).json({ error: 'Failed to batch update eggs' });
+      console.error("Error batch updating cargos:", error);
+      res.status(500).json({ error: "Failed to batch update cargos" });
     }
   });
-
 
   // ============================================
   // CATEGORY MANAGEMENT
   // ============================================
 
-  /**
-   * GET /api/admin/eggs/categories
-   * Get all categories (admin)
-   */
-  router.get('/admin/eggs/categories', validate(schemas.emptyPayload, 'query'), async (req, res) => {
-    if (!await checkAdminStatus(req, res, db)) {
-      return res.status(403).json({ error: 'Unauthorized' });
+  router.get("/admin/eggs/categories", validate(schemas.emptyPayload, "query"), async (req, res) => {
+    if (!(await checkAdminStatus(req, res, db))) {
+      return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
       const categories = await getCategoriesFromDB(db);
       res.json(categories);
     } catch (error) {
-      console.error('Error fetching categories:', error);
-      res.status(500).json({ error: 'Failed to fetch categories' });
+      console.error("Error fetching categories:", error);
+      res.status(500).json({ error: "Failed to fetch categories" });
     }
   });
 
-  /**
-   * POST /api/admin/eggs/categories
-   * Create a new category
-   */
-  router.post('/admin/eggs/categories', validate(schemas.eggCategory), async (req, res) => {
-    if (!await checkAdminStatus(req, res, db)) {
-      return res.status(403).json({ error: 'Unauthorized' });
+  router.post("/admin/eggs/categories", validate(schemas.eggCategory), async (req, res) => {
+    if (!(await checkAdminStatus(req, res, db, "admin.eggs.manage"))) {
+      return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
       const { id, name, icon, order } = req.body;
-
       const categories = await getCategoriesFromDB(db);
 
-      // Check for duplicate ID
-      if (categories.find(c => c.id === id)) {
-        return res.status(400).json({ error: 'Category ID already exists' });
+      if (categories.find((c) => c.id === id)) {
+        return res.status(400).json({ error: "Category ID already exists" });
       }
 
       categories.push({
         id,
         name,
-        icon: icon || 'folder',
-        order: order ?? categories.length
+        icon: icon || "folder",
+        order: order ?? categories.length,
       });
 
       await db.eggCategory.upsert({
         where: { id },
-        update: { name, icon: icon || 'folder', orderIndex: order ?? categories.length },
-        create: { id, name, icon: icon || 'folder', orderIndex: order ?? categories.length }
+        update: { name, icon: icon || "folder", orderIndex: order ?? categories.length },
+        create: { id, name, icon: icon || "folder", orderIndex: order ?? categories.length },
       });
 
-      log(
-        'category created',
-        `${req.session.userinfo.username} created category "${name}"`
-      );
+      log("category created", `${req.session.userinfo.username} created category "${name}"`);
 
       res.status(201).json({
         success: true,
-        categories
+        categories,
       });
     } catch (error) {
-      console.error('Error creating category:', error);
-      res.status(500).json({ error: 'Failed to create category' });
+      console.error("Error creating category:", error);
+      res.status(500).json({ error: "Failed to create category" });
     }
   });
 
-
-  /**
-   * PATCH /api/admin/eggs/categories/:id
-   * Update a category
-   */
-  router.patch('/admin/eggs/categories/:id', validate(schemas.eggCategoryUpdate), async (req, res) => {
-    if (!await checkAdminStatus(req, res, db)) {
-      return res.status(403).json({ error: 'Unauthorized' });
-    }
-
-    try {
-      const categoryId = req.params.id;
-      const categories = await getCategoriesFromDB(db);
-
-      const categoryIndex = categories.findIndex(c => c.id === categoryId);
-      if (categoryIndex === -1) {
-        return res.status(404).json({ error: 'Category not found' });
+  router.patch(
+    "/admin/eggs/categories/:id",
+    validateMultiple({ params: schemas.stringIdParam, body: schemas.eggCategoryUpdate }),
+    async (req, res) => {
+      if (!(await checkAdminStatus(req, res, db, "admin.eggs.manage"))) {
+        return res.status(403).json({ error: "Unauthorized" });
       }
 
-      const allowedFields = ['name', 'icon', 'order'];
-      for (const field of allowedFields) {
-        if (req.body[field] !== undefined) {
-          categories[categoryIndex][field] = req.body[field];
+      try {
+        const categoryId = req.params.id;
+        const categories = await getCategoriesFromDB(db);
+
+        const categoryIndex = categories.findIndex((c) => c.id === categoryId);
+        if (categoryIndex === -1) {
+          return res.status(404).json({ error: "Category not found" });
         }
-      }
 
-      const updatedCategory = categories[categoryIndex];
-      await db.eggCategory.update({
-        where: { id: categoryId },
-        data: {
-          name: updatedCategory.name,
-          icon: updatedCategory.icon,
-          orderIndex: updatedCategory.order
+        const allowedFields = ["name", "icon", "order"];
+        for (const field of allowedFields) {
+          if (req.body[field] !== undefined) {
+            categories[categoryIndex][field] = req.body[field];
+          }
         }
-      });
 
+        const updatedCategory = categories[categoryIndex];
+        await db.eggCategory.update({
+          where: { id: categoryId },
+          data: {
+            name: updatedCategory.name,
+            icon: updatedCategory.icon,
+            orderIndex: updatedCategory.order,
+          },
+        });
 
-      log(
-        'category updated',
-        `${req.session.userinfo.username} updated category "${categories[categoryIndex].name}"`
-      );
+        log(
+          "category updated",
+          `${req.session.userinfo.username} updated category "${categories[categoryIndex].name}"`,
+        );
 
-      res.json({
-        success: true,
-        category: categories[categoryIndex]
-      });
-    } catch (error) {
-      console.error('Error updating category:', error);
-      res.status(500).json({ error: 'Failed to update category' });
-    }
-  });
+        res.json({
+          success: true,
+          category: categories[categoryIndex],
+        });
+      } catch (error) {
+        console.error("Error updating category:", error);
+        res.status(500).json({ error: "Failed to update category" });
+      }
+    },
+  );
 
-  /**
-   * DELETE /api/admin/eggs/categories/:id
-   * Delete a category (eggs will be moved to 'other')
-   */
-  router.delete('/admin/eggs/categories/:id', validate(schemas.idParam, 'params'), async (req, res) => {
-    if (!await checkAdminStatus(req, res, db)) {
-      return res.status(403).json({ error: 'Unauthorized' });
-    }
-
-    try {
-      const categoryId = req.params.id;
-
-      if (categoryId === 'other') {
-        return res.status(400).json({ error: 'Cannot delete the "other" category' });
+  router.delete(
+    "/admin/eggs/categories/:id",
+    validate(schemas.stringIdParam, "params"),
+    async (req, res) => {
+      if (!(await checkAdminStatus(req, res, db, "admin.eggs.manage"))) {
+        return res.status(403).json({ error: "Unauthorized" });
       }
 
-      const categories = await getCategoriesFromDB(db);
-      const categoryIndex = categories.findIndex(c => c.id === categoryId);
+      try {
+        const categoryId = String(req.params.id);
 
-      if (categoryIndex === -1) {
-        return res.status(404).json({ error: 'Category not found' });
+        if (categoryId === "other") {
+          return res.status(400).json({ error: 'Cannot delete the "other" category' });
+        }
+
+        const categories = await getCategoriesFromDB(db);
+        const categoryIndex = categories.findIndex((c) => c.id === categoryId);
+
+        if (categoryIndex === -1) {
+          return res.status(404).json({ error: "Category not found" });
+        }
+
+        const deletedCategory = categories[categoryIndex];
+
+        await db.$transaction([
+          db.eggConfig.updateMany({
+            where: { categoryId },
+            data: { categoryId: "other" },
+          }),
+          db.eggCategory.delete({
+            where: { id: categoryId },
+          }),
+        ]);
+
+        log(
+          "category deleted",
+          `${req.session.userinfo.username} deleted category "${deletedCategory.name}"`,
+        );
+
+        res.status(204).send();
+      } catch (error) {
+        console.error("Error deleting category:", error);
+        res.status(500).json({ error: "Failed to delete category" });
       }
+    },
+  );
 
-      const deletedCategory = categories[categoryIndex];
-
-      await db.$transaction([
-        db.eggConfig.updateMany({
-          where: { categoryId },
-          data: { categoryId: 'other' }
-        }),
-        db.eggCategory.delete({
-          where: { id: categoryId }
-        })
-      ]);
-
-      log(
-        'category deleted',
-        `${req.session.userinfo.username} deleted category "${deletedCategory.name}"`
-      );
-
-      res.status(204).send();
-    } catch (error) {
-      console.error('Error deleting category:', error);
-      res.status(500).json({ error: 'Failed to delete category' });
-    }
-  });
-
-  // Mount the router
-  app.use('/api', router);
+  app.use("/api", router);
 };
 
-// Export helper functions for use in servers.js
 module.exports.getEggsFromDB = getEggsFromDB;
 module.exports.getCategoriesFromDB = getCategoriesFromDB;

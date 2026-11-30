@@ -30,12 +30,13 @@ model User {
   email         String  @unique
   username      String  @unique
   password      String
-  pterodactylId Int?    @unique
+  skyportId     Int?    @unique
   discordId     String? @unique
-  pteroUsername  String?
+  panelUsername String?
   discordAccessToken  String?
   discordRefreshToken String?
   passkeysEnabled     Boolean @default(false)
+  uiTheme             String? // UI theme id (handlers/themes.js); null = operator default
   isBanned           Boolean  @default(false)
   banReason          String?
   bannedAt           DateTime?
@@ -88,6 +89,7 @@ model User {
   packs           UserPack[]
   roles           UserRole[]
   serverRenewals  ServerRenewal[]
+  discountRedemptions DiscountRedemption[]
 }
 
 model AntiVpnAllowlist {
@@ -328,26 +330,30 @@ model Passkey {
 }
 
 model EggConfig {
-  id                String  @id            // format: "nestId_eggId"
-  pterodactylNestId Int
-  pterodactylEggId  Int
-  nestName          String
-  originalName      String
-  displayName       String
-  description       String  @default("")
-  dockerImage       String
-  startup           String
-  environment       String  @default("{}") // JSON object
-  enabled           Boolean @default(true)
-  goldOnly          Boolean @default(false)
-  nodeId            String?
-  categoryId        String?
-  minimum           String  @default("{}") // JSON {ram,disk,cpu}
-  maximum           String  @default("{}") // JSON {ram,disk,cpu}
-  packages          String  @default("[]") // JSON array of package names
-  featureLimits     String  @default("{}") // JSON {databases,allocations,backups}
-  orderIndex        Int     @default(0)
-  lastSyncedAt      DateTime?
+  id             String  @id            // Skyport cargo id as string (e.g. "1")
+  skyportCargoId Int     @unique
+  cargoSlug      String  @default("")
+  author         String  @default("")
+  sourceType     String  @default("native")
+  nestName       String  @default("Skyport")
+  originalName   String
+  displayName    String
+  description    String  @default("")
+  dockerImage    String
+  dockerImages   String  @default("{}") // JSON map of label => image
+  startup        String
+  environment    String  @default("{}") // JSON object of default env values
+  variables      String  @default("[]") // JSON array of Cargo variable definitions
+  enabled        Boolean @default(true)
+  goldOnly       Boolean @default(false)
+  nodeId         String?
+  categoryId     String?
+  minimum        String  @default("{}") // JSON {ram,disk,cpu}
+  maximum        String  @default("{}") // JSON {ram,disk,cpu}
+  packages       String  @default("[]") // JSON array of package names
+  featureLimits  String  @default("{}") // JSON {databases,allocations,backups}
+  orderIndex     Int     @default(0)
+  lastSyncedAt   DateTime?
 
   category EggCategory? @relation(fields: [categoryId], references: [id])
 
@@ -366,16 +372,17 @@ model EggCategory {
 }
 
 model LocationConfig {
-  id                    String  @id     // Pterodactyl location id as string
-  pterodactylLocationId Int     @unique
-  name                  String
-  description           String  @default("")
-  enabled               Boolean @default(true)
-  packages              String  @default("[]") // JSON array of package names
-  full                  Boolean @default(false)
-  flags                 String  @default("[]") // JSON array of strings
-  orderIndex            Int     @default(0)
-  lastSyncedAt          DateTime?
+  id                String  @id     // Skyport location id as string
+  skyportLocationId Int     @unique
+  name              String
+  country           String  @default("")
+  description       String  @default("")
+  enabled           Boolean @default(true)
+  packages          String  @default("[]") // JSON array of package names
+  full              Boolean @default(false)
+  flags             String  @default("[]") // JSON array of strings
+  orderIndex        Int     @default(0)
+  lastSyncedAt      DateTime?
 
   nodes NodeConfig[]
 
@@ -384,17 +391,24 @@ model LocationConfig {
 }
 
 model NodeConfig {
-  id                String  @id     // Pterodactyl node id as string
-  pterodactylNodeId Int     @unique
-  locationId        String
-  name              String
-  fqdn              String
-  memory            Int     @default(0)
-  disk              Int     @default(0)
-  allocatedResources String @default("{}") // JSON object
-  enabled           Boolean @default(true)
-  goldOnly          Boolean @default(false)
-  lastSyncedAt      DateTime?
+  id                 String  @id     // Skyport node id as string
+  skyportNodeId      Int     @unique
+  locationId         String
+  name               String
+  fqdn               String
+  daemonPort         Int     @default(8080)
+  sftpPort           Int     @default(2022)
+  useSsl             Boolean @default(true)
+  online             Boolean @default(false)
+  connectionStatus   String  @default("offline")
+  memory             Int     @default(0)
+  disk               Int     @default(0)
+  allocatedResources String  @default("{}") // JSON object
+  serverCount        Int     @default(0)
+  maxServers         Int?
+  enabled            Boolean @default(true)
+  goldOnly           Boolean @default(false)
+  lastSyncedAt       DateTime?
 
   location LocationConfig @relation(fields: [locationId], references: [id], onDelete: Cascade)
 
@@ -506,3 +520,62 @@ model ServerRenewal {
   @@index([userId])
 }
 
+model ServerSuspension {
+  id          String   @id @default(cuid())
+  serverId    String   @unique
+  reason      String?
+  suspendedBy String?
+  suspendedAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([suspendedAt])
+}
+
+// ──────────────────────────────────────────────
+// Discounts & promotions
+// ──────────────────────────────────────────────
+
+model Discount {
+  id             String    @id @default(cuid())
+  name           String
+  description    String?
+  code           String?   @unique // null = applied automatically, no code required
+  type           String    @default("percent") // percent, fixed (EUR)
+  value          Float
+  targets        String // JSON-serialised string[]: auto_renew, upgraded_pack, god_pack, coins
+  maxUses        Int? // null = unlimited; one use per user
+  usedCount      Int       @default(0)
+  newUsersOnly   Boolean   @default(false)
+  showPublicly   Boolean   @default(true)
+  isActive       Boolean   @default(true)
+  startsAt       DateTime  @default(now())
+  expiresAt      DateTime?
+  stripeCouponId String?
+  stripeCheckout Boolean   @default(false) // also accepted in the Stripe Checkout promo code field
+  stripePromotionCodeId String?
+  createdById    String?
+  deletedAt      DateTime? // soft delete: keeps redemption history
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  redemptions DiscountRedemption[]
+
+  @@index([isActive, expiresAt])
+}
+
+model DiscountRedemption {
+  id            String   @id @default(cuid())
+  discountId    String
+  userId        String
+  target        String // auto_renew, upgraded_pack, god_pack, coins
+  originalCents Int
+  savedCents    Int
+  createdAt     DateTime @default(now())
+
+  discount Discount @relation(fields: [discountId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([discountId, userId])
+  @@index([userId])
+}

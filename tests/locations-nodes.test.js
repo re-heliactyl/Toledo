@@ -3,7 +3,7 @@ const locationsNodes = require("../modules/locations-nodes.js");
 
 // 1. Manifest validation
 assert.strictEqual(locationsNodes.HeliactylModule.name, "Locations & Nodes");
-assert.strictEqual(locationsNodes.HeliactylModule.version, "1.1.2");
+assert.strictEqual(locationsNodes.HeliactylModule.version, "1.2.0");
 assert.strictEqual(locationsNodes.HeliactylModule.author.name, "aachul123");
 console.log("✔ Manifest validation passed");
 
@@ -29,7 +29,7 @@ console.log("✔ Manifest validation passed");
     const req = {
       session: {
         userinfo: { id: 1 },
-        pterodactyl: { id: 1 },
+        skyport: { id: 1 },
         adminStatusCache: {
           isAdmin: isRoot,
           timestamp: Date.now()

@@ -22,12 +22,13 @@ model User {
   email               String   @unique
   username            String   @unique
   password            String   @db.Text
-  pterodactylId       Int?     @unique
+  skyportId           Int?     @unique
   discordId           String?  @unique
-  pteroUsername       String?  @db.Text
+  panelUsername       String?  @db.Text
   discordAccessToken  String?  @db.LongText
   discordRefreshToken String?  @db.LongText
   passkeysEnabled     Boolean  @default(false)
+  uiTheme             String?  @db.VarChar(32) // UI theme id (handlers/themes.js); null = operator default
   isBanned            Boolean  @default(false)
   banReason           String?  @db.LongText
   bannedAt            DateTime?
@@ -70,6 +71,7 @@ model User {
   packs           UserPack[]
   roles           UserRole[]
   serverRenewals  ServerRenewal[]
+  discountRedemptions DiscountRedemption[]
 }
 
 model AntiVpnAllowlist {
@@ -306,26 +308,30 @@ model Passkey {
 }
 
 model EggConfig {
-  id                String   @id
-  pterodactylNestId Int
-  pterodactylEggId  Int
-  nestName          String   @db.Text
-  originalName      String   @db.Text
-  displayName       String   @db.Text
-  description       String   @default("") @db.LongText
-  dockerImage       String   @db.LongText
-  startup           String   @db.LongText
-  environment       String   @default("{}") @db.LongText
-  enabled           Boolean  @default(true)
-  goldOnly          Boolean  @default(false)
-  nodeId            String?
-  categoryId        String?
-  minimum           String   @default("{}") @db.LongText
-  maximum           String   @default("{}") @db.LongText
-  packages          String   @default("[]") @db.LongText
-  featureLimits     String   @default("{}") @db.LongText
-  orderIndex        Int      @default(0)
-  lastSyncedAt      DateTime?
+  id             String   @id
+  skyportCargoId Int      @unique
+  cargoSlug      String   @default("")
+  author         String   @default("") @db.Text
+  sourceType     String   @default("native")
+  nestName       String   @default("Skyport") @db.Text
+  originalName   String   @db.Text
+  displayName    String   @db.Text
+  description    String   @default("") @db.LongText
+  dockerImage    String   @db.LongText
+  dockerImages   String   @default("{}") @db.LongText
+  startup        String   @db.LongText
+  environment    String   @default("{}") @db.LongText
+  variables      String   @default("[]") @db.LongText
+  enabled        Boolean  @default(true)
+  goldOnly       Boolean  @default(false)
+  nodeId         String?
+  categoryId     String?
+  minimum        String   @default("{}") @db.LongText
+  maximum        String   @default("{}") @db.LongText
+  packages       String   @default("[]") @db.LongText
+  featureLimits  String   @default("{}") @db.LongText
+  orderIndex     Int      @default(0)
+  lastSyncedAt   DateTime?
 
   category EggCategory? @relation(fields: [categoryId], references: [id])
 
@@ -344,16 +350,17 @@ model EggCategory {
 }
 
 model LocationConfig {
-  id                    String   @id
-  pterodactylLocationId Int      @unique
-  name                  String   @db.Text
-  description           String   @default("") @db.LongText
-  enabled               Boolean  @default(true)
-  packages              String   @default("[]") @db.LongText
-  full                  Boolean  @default(false)
-  flags                 String   @default("[]") @db.LongText
-  orderIndex            Int      @default(0)
-  lastSyncedAt          DateTime?
+  id                String   @id
+  skyportLocationId Int      @unique
+  name              String   @db.Text
+  country           String   @default("") @db.Text
+  description       String   @default("") @db.LongText
+  enabled           Boolean  @default(true)
+  packages          String   @default("[]") @db.LongText
+  full              Boolean  @default(false)
+  flags             String   @default("[]") @db.LongText
+  orderIndex        Int      @default(0)
+  lastSyncedAt      DateTime?
 
   nodes NodeConfig[]
 
@@ -363,13 +370,20 @@ model LocationConfig {
 
 model NodeConfig {
   id                 String   @id
-  pterodactylNodeId  Int      @unique
+  skyportNodeId      Int      @unique
   locationId         String
   name               String   @db.Text
   fqdn               String   @db.Text
+  daemonPort         Int      @default(8080)
+  sftpPort           Int      @default(2022)
+  useSsl             Boolean  @default(true)
+  online             Boolean  @default(false)
+  connectionStatus   String   @default("offline")
   memory             Int      @default(0)
   disk               Int      @default(0)
   allocatedResources String   @default("{}") @db.LongText
+  serverCount        Int      @default(0)
+  maxServers         Int?
   enabled            Boolean  @default(true)
   goldOnly           Boolean  @default(false)
   lastSyncedAt       DateTime?
@@ -484,3 +498,62 @@ model ServerRenewal {
   @@index([userId])
 }
 
+model ServerSuspension {
+  id          String   @id @default(cuid())
+  serverId    String   @unique @db.VarChar(191)
+  reason      String?  @db.LongText
+  suspendedBy String?  @db.Text
+  suspendedAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([suspendedAt])
+}
+
+// ──────────────────────────────────────────────
+// Discounts & promotions
+// ──────────────────────────────────────────────
+
+model Discount {
+  id             String    @id @default(cuid())
+  name           String @db.Text
+  description    String? @db.Text
+  code           String?   @unique @db.VarChar(64) // null = applied automatically, no code required
+  type           String    @default("percent") // percent, fixed (EUR)
+  value          Float
+  targets        String @db.Text // JSON-serialised string[]: auto_renew, upgraded_pack, god_pack, coins
+  maxUses        Int? // null = unlimited; one use per user
+  usedCount      Int       @default(0)
+  newUsersOnly   Boolean   @default(false)
+  showPublicly   Boolean   @default(true)
+  isActive       Boolean   @default(true)
+  startsAt       DateTime  @default(now())
+  expiresAt      DateTime?
+  stripeCouponId String? @db.Text
+  stripeCheckout Boolean   @default(false) // also accepted in the Stripe Checkout promo code field
+  stripePromotionCodeId String? @db.Text
+  createdById    String? @db.Text
+  deletedAt      DateTime? // soft delete: keeps redemption history
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  redemptions DiscountRedemption[]
+
+  @@index([isActive, expiresAt])
+}
+
+model DiscountRedemption {
+  id            String   @id @default(cuid())
+  discountId    String
+  userId        String
+  target        String // auto_renew, upgraded_pack, god_pack, coins
+  originalCents Int
+  savedCents    Int
+  createdAt     DateTime @default(now())
+
+  discount Discount @relation(fields: [discountId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([discountId, userId])
+  @@index([userId])
+}

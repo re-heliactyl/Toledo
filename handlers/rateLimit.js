@@ -18,6 +18,7 @@ const magicLinkRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit
 const magicLoginRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 10 });
 const adminWriteRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 30 });
 const financialRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 20 });
+const preferenceWriteRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 30 });
 
 module.exports = {
   createAuthRateLimit,
@@ -28,5 +29,6 @@ module.exports = {
   magicLinkRateLimit,
   magicLoginRateLimit,
   adminWriteRateLimit,
-  financialRateLimit
+  financialRateLimit,
+  preferenceWriteRateLimit
 };

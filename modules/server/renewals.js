@@ -1,31 +1,34 @@
-const { validate, schemas } = require('../../handlers/validate');
+"use strict";
+
 const express = require("express");
-const axios = require("axios");
+const { validate, schemas } = require("../../handlers/validate");
 const loadConfig = require("../../handlers/config");
 const cache = require("../../handlers/cache");
-const { isAuthenticated, ownsServer, isServerOwner, PANEL_URL, API_KEY, ADMIN_KEY } = require("./core.js");
+const { isAuthenticated, ownsServer, isServerOwner, invalidateOwnershipCache } = require("./core.js");
 const { removeServerSubdomains } = require("./subdomains.js");
+const { skyport, adaptApplicationServer } = require("../../handlers/skyportRuntime");
+const { clearServerSuspension, isServerSuspended } = require("../../handlers/suspensions");
 
 const settings = loadConfig("./config.toml");
 
 const HeliactylModule = {
   name: "Server -> Renewals",
-  version: "1.1.0",
+  version: "1.2.0",
   api_level: 4,
-  target_platform: "10.0.0",
-  description: "Configurable server renewal and expiration management",
+  target_platform: "11.0.0",
+  description: "Configurable server renewal and expiration management via Skyport",
   author: {
     name: "aachul123",
     email: "ludo@overnode.fr",
-    url: "https://achul123.pages.dev/"
+    url: "https://achul123.pages.dev/",
   },
-  dependencies: [],
+  dependencies: [{ name: "server/core", optional: false }],
   permissions: [],
   routes: [],
   config: {},
   hooks: [],
   tags: ["core"],
-  license: "MIT"
+  license: "MIT",
 };
 
 const RENEWAL_KEY_PREFIX = "server-renewal:";
@@ -59,7 +62,7 @@ function getRenewalConfig() {
     checkIntervalMinutes: toPositiveInt(renewal.check_interval_minutes, 5),
     autoDeleteEnabled: renewal.auto_delete_enabled ?? true,
     autoDeleteAfterDays: toPositiveInt(renewal.auto_delete_after_days, 7),
-    apiDelayMs: toNonNegativeInt(renewal.api_delay_ms, 1000)
+    apiDelayMs: toNonNegativeInt(renewal.api_delay_ms, 1000),
   };
 }
 
@@ -99,7 +102,7 @@ function formatDuration(ms) {
     days,
     hours,
     minutes,
-    seconds
+    seconds,
   };
 }
 
@@ -114,11 +117,10 @@ function parseRenewalRow(row) {
 
 function formatRenewalRecord(row) {
   if (!row) return null;
-  const expiresIso = row.expiresAt instanceof Date ? row.expiresAt.toISOString() : (row.expiresAt ? new Date(row.expiresAt).toISOString() : null);
-  const lastRenewedIso = row.lastRenewedAt instanceof Date ? row.lastRenewedAt.toISOString() : (row.lastRenewedAt ? new Date(row.lastRenewedAt).toISOString() : null);
-  const expiredIso = row.expiredAt instanceof Date ? row.expiredAt.toISOString() : (row.expiredAt ? new Date(row.expiredAt).toISOString() : null);
-  const lastAutoRenewedIso = row.lastAutoRenewedAt instanceof Date ? row.lastAutoRenewedAt.toISOString() : (row.lastAutoRenewedAt ? new Date(row.lastAutoRenewedAt).toISOString() : null);
+  const toIso = (val) =>
+    val instanceof Date ? val.toISOString() : val ? new Date(val).toISOString() : null;
 
+  const expiresIso = toIso(row.expiresAt);
   return {
     id: row.id,
     serverId: row.serverId,
@@ -127,13 +129,13 @@ function formatRenewalRecord(row) {
     userId: row.userId ?? null,
     expiresAt: expiresIso,
     nextRenewalAt: expiresIso,
-    lastRenewedAt: lastRenewedIso,
-    expiredAt: expiredIso,
-    lastAutoRenewedAt: lastAutoRenewedIso,
+    lastRenewedAt: toIso(row.lastRenewedAt),
+    expiredAt: toIso(row.expiredAt),
+    lastAutoRenewedAt: toIso(row.lastAutoRenewedAt),
     isActive: row.isActive ?? true,
     renewalCount: row.renewalCount ?? 0,
-    createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : (row.createdAt ? new Date(row.createdAt).toISOString() : null),
-    updatedAt: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : (row.updatedAt ? new Date(row.updatedAt).toISOString() : null)
+    createdAt: toIso(row.createdAt),
+    updatedAt: toIso(row.updatedAt),
   };
 }
 
@@ -141,7 +143,9 @@ async function writeRenewalRecord(db, identifier, data) {
   let validUserId = undefined;
   if (data.userId !== undefined) {
     if (data.userId) {
-      const user = await db.user.findUnique({ where: { id: data.userId }, select: { id: true } }).catch(() => null);
+      const user = await db.user
+        .findUnique({ where: { id: data.userId }, select: { id: true } })
+        .catch(() => null);
       validUserId = user ? user.id : null;
     } else {
       validUserId = null;
@@ -153,66 +157,41 @@ async function writeRenewalRecord(db, identifier, data) {
   if (expiresAtRaw !== undefined) {
     if (expiresAtRaw) {
       const d = new Date(expiresAtRaw);
-      parsedExpiresAt = isNaN(d.getTime()) ? new Date() : d;
+      parsedExpiresAt = Number.isNaN(d.getTime()) ? new Date() : d;
     } else {
       parsedExpiresAt = new Date();
     }
   }
 
-  let parsedLastRenewedAt = undefined;
-  if (data.lastRenewedAt !== undefined) {
-    if (data.lastRenewedAt) {
-      const d = new Date(data.lastRenewedAt);
-      parsedLastRenewedAt = isNaN(d.getTime()) ? null : d;
-    } else {
-      parsedLastRenewedAt = null;
-    }
-  }
+  const parseOptionalDate = (val) => {
+    if (val === undefined) return undefined;
+    if (!val) return null;
+    const d = new Date(val);
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
 
-  let parsedExpiredAt = undefined;
-  if (data.expiredAt !== undefined) {
-    if (data.expiredAt) {
-      const d = new Date(data.expiredAt);
-      parsedExpiredAt = isNaN(d.getTime()) ? null : d;
-    } else {
-      parsedExpiredAt = null;
-    }
-  }
-
-  let parsedLastAutoRenewedAt = undefined;
-  if (data.lastAutoRenewedAt !== undefined) {
-    if (data.lastAutoRenewedAt) {
-      const d = new Date(data.lastAutoRenewedAt);
-      parsedLastAutoRenewedAt = isNaN(d.getTime()) ? null : d;
-    } else {
-      parsedLastAutoRenewedAt = null;
-    }
-  }
-
-  let parsedRenewalCount = undefined;
-  if (data.renewalCount !== undefined) {
-    parsedRenewalCount = toNonNegativeInt(data.renewalCount, 0);
-  }
-
-  let parsedIsActive = undefined;
-  if (data.isActive !== undefined) {
-    parsedIsActive = Boolean(data.isActive);
-  }
+  const parsedLastRenewedAt = parseOptionalDate(data.lastRenewedAt);
+  const parsedExpiredAt = parseOptionalDate(data.expiredAt);
+  const parsedLastAutoRenewedAt = parseOptionalDate(data.lastAutoRenewedAt);
+  const parsedRenewalCount =
+    data.renewalCount !== undefined ? toNonNegativeInt(data.renewalCount, 0) : undefined;
+  const parsedIsActive = data.isActive !== undefined ? Boolean(data.isActive) : undefined;
 
   const row = await db.serverRenewal.upsert({
-    where: { serverId: identifier },
+    where: { serverId: String(identifier) },
     update: {
-      panelId: data.panelId !== undefined ? (data.panelId !== null ? Number(data.panelId) : null) : undefined,
-      userId: validUserId !== undefined ? validUserId : undefined,
-      expiresAt: parsedExpiresAt !== undefined ? parsedExpiresAt : undefined,
-      lastRenewedAt: parsedLastRenewedAt !== undefined ? parsedLastRenewedAt : undefined,
-      renewalCount: parsedRenewalCount !== undefined ? parsedRenewalCount : undefined,
-      isActive: parsedIsActive !== undefined ? parsedIsActive : undefined,
-      expiredAt: parsedExpiredAt !== undefined ? parsedExpiredAt : undefined,
-      lastAutoRenewedAt: parsedLastAutoRenewedAt !== undefined ? parsedLastAutoRenewedAt : undefined
+      panelId:
+        data.panelId !== undefined ? (data.panelId !== null ? Number(data.panelId) : null) : undefined,
+      userId: validUserId,
+      expiresAt: parsedExpiresAt,
+      lastRenewedAt: parsedLastRenewedAt,
+      renewalCount: parsedRenewalCount,
+      isActive: parsedIsActive,
+      expiredAt: parsedExpiredAt,
+      lastAutoRenewedAt: parsedLastAutoRenewedAt,
     },
     create: {
-      serverId: identifier,
+      serverId: String(identifier),
       panelId: data.panelId !== undefined && data.panelId !== null ? Number(data.panelId) : null,
       userId: validUserId !== undefined ? validUserId : null,
       expiresAt: parsedExpiresAt !== undefined ? parsedExpiresAt : new Date(),
@@ -220,8 +199,8 @@ async function writeRenewalRecord(db, identifier, data) {
       renewalCount: parsedRenewalCount !== undefined ? parsedRenewalCount : 0,
       isActive: parsedIsActive !== undefined ? parsedIsActive : true,
       expiredAt: parsedExpiredAt !== undefined ? parsedExpiredAt : null,
-      lastAutoRenewedAt: parsedLastAutoRenewedAt !== undefined ? parsedLastAutoRenewedAt : null
-    }
+      lastAutoRenewedAt: parsedLastAutoRenewedAt !== undefined ? parsedLastAutoRenewedAt : null,
+    },
   });
 
   return formatRenewalRecord(row);
@@ -233,7 +212,7 @@ async function readRenewalRecord(db, identifier) {
   }
 
   const row = await db.serverRenewal.findUnique({
-    where: { serverId: identifier }
+    where: { serverId: String(identifier) },
   });
 
   return formatRenewalRecord(row);
@@ -241,7 +220,7 @@ async function readRenewalRecord(db, identifier) {
 
 async function readAllRenewalRecords(db) {
   const rows = await db.serverRenewal.findMany({
-    orderBy: { expiresAt: "asc" }
+    orderBy: { expiresAt: "asc" },
   });
 
   return rows.map(formatRenewalRecord);
@@ -252,23 +231,24 @@ async function removeRenewalRecordByIdentifier(db, identifier) {
     return false;
   }
 
-  await db.serverRenewal.delete({ where: { serverId: identifier } }).catch(() => null);
+  await db.serverRenewal.delete({ where: { serverId: String(identifier) } }).catch(() => null);
   return true;
 }
 
 function buildRenewalDates(config, now) {
   return {
     lastRenewedAt: now.toISOString(),
-    nextRenewalAt: new Date(now.getTime() + config.renewalPeriodDays * DAY_MS).toISOString()
+    nextRenewalAt: new Date(now.getTime() + config.renewalPeriodDays * DAY_MS).toISOString(),
   };
 }
 
 function createRenewalRecord(serverAttributes, userId, config) {
   const now = new Date();
   const renewalDates = buildRenewalDates(config, now);
+  const identifier = String(serverAttributes.identifier || serverAttributes.id);
 
   return {
-    serverIdentifier: serverAttributes.identifier,
+    serverIdentifier: identifier,
     panelId: serverAttributes.id ?? null,
     userId: userId ?? null,
     lastRenewedAt: renewalDates.lastRenewedAt,
@@ -277,42 +257,46 @@ function createRenewalRecord(serverAttributes, userId, config) {
     isActive: true,
     renewalCount: 0,
     createdAt: now.toISOString(),
-    updatedAt: now.toISOString()
+    updatedAt: now.toISOString(),
   };
 }
 
 async function initializeServerRenewal(db, serverAttributes, userId = null, options = {}) {
-  if (!serverAttributes?.identifier) {
+  const identifier = serverAttributes?.identifier || (serverAttributes?.id ? String(serverAttributes.id) : null);
+  if (!identifier) {
     return null;
   }
 
   const config = getRenewalConfig();
-  const existing = await readRenewalRecord(db, serverAttributes.identifier);
+  const existing = await readRenewalRecord(db, identifier);
 
   if (!existing) {
     if (options.allowCreate === false) {
       return null;
     }
 
-    const record = createRenewalRecord(serverAttributes, userId, config);
-    return writeRenewalRecord(db, serverAttributes.identifier, record);
+    const record = createRenewalRecord({ ...serverAttributes, identifier }, userId, config);
+    return writeRenewalRecord(db, identifier, record);
   }
 
   const sanitizedExisting = stripLegacyBypassFields(existing);
   const nextRecord = {
     ...sanitizedExisting.record,
-    serverIdentifier: serverAttributes.identifier,
+    serverIdentifier: identifier,
     panelId: serverAttributes.id ?? sanitizedExisting.record.panelId ?? null,
-    userId: userId ?? sanitizedExisting.record.userId ?? null
+    userId: userId ?? sanitizedExisting.record.userId ?? null,
   };
 
   let changed = sanitizedExisting.changed;
 
-  if (!existing.serverIdentifier || existing.serverIdentifier !== serverAttributes.identifier) {
+  if (!existing.serverIdentifier || existing.serverIdentifier !== identifier) {
     changed = true;
   }
 
-  if (serverAttributes.id !== undefined && (serverAttributes.id ?? null) !== (sanitizedExisting.record.panelId ?? null)) {
+  if (
+    serverAttributes.id !== undefined &&
+    (serverAttributes.id ?? null) !== (sanitizedExisting.record.panelId ?? null)
+  ) {
     changed = true;
   }
 
@@ -334,7 +318,7 @@ async function initializeServerRenewal(db, serverAttributes, userId = null, opti
     changed = true;
   }
 
-  return changed ? writeRenewalRecord(db, serverAttributes.identifier, nextRecord) : existing;
+  return changed ? writeRenewalRecord(db, identifier, nextRecord) : existing;
 }
 
 async function removeServerRenewal(db, serverDetails = {}) {
@@ -352,24 +336,31 @@ async function removeServerRenewal(db, serverDetails = {}) {
     return false;
   }
 
-  await db.serverRenewal.deleteMany({
-    where: { panelId: panelIdNum }
-  }).catch(() => null);
+  await db.serverRenewal
+    .deleteMany({
+      where: { panelId: panelIdNum },
+    })
+    .catch(() => null);
 
   return true;
 }
 
 async function getRenewalRecord(db, identifier, fallbackUserId = null) {
-  let record = await readRenewalRecord(db, identifier);
+  const record = await readRenewalRecord(db, identifier);
 
   if (!record) {
     return null;
   }
 
-  return initializeServerRenewal(db, {
-    identifier: record.serverIdentifier,
-    id: record.panelId
-  }, fallbackUserId ?? record.userId, { allowCreate: false });
+  return initializeServerRenewal(
+    db,
+    {
+      identifier: record.serverIdentifier,
+      id: record.panelId,
+    },
+    fallbackUserId ?? record.userId,
+    { allowCreate: false },
+  );
 }
 
 function getDeletionDate(record, config) {
@@ -396,8 +387,12 @@ function buildStatusResponse(record) {
   return {
     ...cleanRecord,
     isUnlimited: false,
-    requiresRenewal: Boolean(config.enabled && expiresInMs !== null && expiresInMs <= config.renewalWindowHours * HOUR_MS),
-    canRenew: Boolean(config.enabled && expiresInMs !== null && expiresInMs <= config.renewalWindowHours * HOUR_MS),
+    requiresRenewal: Boolean(
+      config.enabled && expiresInMs !== null && expiresInMs <= config.renewalWindowHours * HOUR_MS,
+    ),
+    canRenew: Boolean(
+      config.enabled && expiresInMs !== null && expiresInMs <= config.renewalWindowHours * HOUR_MS,
+    ),
     isExpired: Boolean(expiresInMs !== null && expiresInMs <= 0),
     timeRemaining: expiresInMs === null ? null : formatDuration(Math.max(expiresInMs, 0)),
     overdue: expiresInMs === null ? null : formatDuration(Math.max(-expiresInMs, 0)),
@@ -409,97 +404,56 @@ function buildStatusResponse(record) {
       renewalWindowHours: config.renewalWindowHours,
       autoDeleteEnabled: config.autoDeleteEnabled,
       autoDeleteAfterDays: config.autoDeleteAfterDays,
-      checkIntervalMinutes: config.checkIntervalMinutes
-    }
+      checkIntervalMinutes: config.checkIntervalMinutes,
+    },
   };
 }
 
 async function stopServer(serverIdentifier) {
-  await axios.post(
-    `${PANEL_URL}/api/client/servers/${serverIdentifier}/power`,
-    { signal: "stop" },
-    {
-      headers: {
-        Authorization: `Bearer ${API_KEY}`,
-        Accept: "application/json",
-        "Content-Type": "application/json"
-      }
-    }
-  );
+  await skyport.client.servers.power(serverIdentifier, "stop");
 }
 
 async function startServer(serverIdentifier) {
-  await axios.post(
-    `${PANEL_URL}/api/client/servers/${serverIdentifier}/power`,
-    { signal: "start" },
-    {
-      headers: {
-        Authorization: `Bearer ${API_KEY}`,
-        Accept: "application/json",
-        "Content-Type": "application/json"
-      }
-    }
-  );
+  await skyport.client.servers.power(serverIdentifier, "start");
 }
 
-async function deleteServer(panelId) {
-  await axios.delete(`${PANEL_URL}/api/application/servers/${panelId}/force`, {
-    headers: {
-      Authorization: `Bearer ${ADMIN_KEY}`,
-      Accept: "application/json"
-    }
-  });
+async function deleteServer(db, panelId) {
+  await skyport.application.servers.delete(panelId);
+  await clearServerSuspension(db, panelId);
 }
 
 async function fetchAllPanelServers() {
-  const servers = [];
-  let page = 1;
-  let totalPages = 1;
-
-  do {
-    const response = await axios.get(`${PANEL_URL}/api/application/servers`, {
-      params: {
-        page,
-        per_page: 100
-      },
-      headers: {
-        Authorization: `Bearer ${ADMIN_KEY}`,
-        Accept: "application/json"
-      }
-    });
-
-    servers.push(...response.data.data);
-    totalPages = response.data.meta?.pagination?.total_pages || 1;
-    page += 1;
-  } while (page <= totalPages);
-
-  return servers;
+  const rawServers = await skyport.application.servers.listAll();
+  return rawServers.map((s) => adaptApplicationServer(s));
 }
 
 async function syncRenewalRecords(db) {
   const panelServers = await fetchAllPanelServers();
   const panelServerMap = new Map();
-  const pterodactylIds = [...new Set(
-    panelServers
-      .map((server) => server.attributes?.user)
-      .filter((value) => Number.isInteger(value))
-  )];
+  const skyportIds = [
+    ...new Set(
+      panelServers
+        .map((server) => server.attributes?.user_id ?? server.attributes?.user)
+        .filter((value) => Number.isInteger(value)),
+    ),
+  ];
 
-  const users = pterodactylIds.length > 0
-    ? await db.user.findMany({
-      where: {
-        pterodactylId: {
-          in: pterodactylIds
-        }
-      },
-      select: {
-        id: true,
-        pterodactylId: true
-      }
-    })
-    : [];
+  const users =
+    skyportIds.length > 0
+      ? await db.user.findMany({
+          where: {
+            skyportId: {
+              in: skyportIds,
+            },
+          },
+          select: {
+            id: true,
+            skyportId: true,
+          },
+        })
+      : [];
 
-  const userMap = new Map(users.map((user) => [user.pterodactylId, user]));
+  const userMap = new Map(users.map((user) => [user.skyportId, user]));
 
   for (const server of panelServers) {
     const attributes = server.attributes;
@@ -507,7 +461,7 @@ async function syncRenewalRecords(db) {
       continue;
     }
 
-    panelServerMap.set(attributes.identifier, attributes);
+    panelServerMap.set(String(attributes.identifier), attributes);
   }
 
   const records = await readAllRenewalRecords(db);
@@ -516,13 +470,13 @@ async function syncRenewalRecords(db) {
       continue;
     }
 
-    const attributes = panelServerMap.get(record.serverIdentifier);
+    const attributes = panelServerMap.get(String(record.serverIdentifier));
     if (!attributes) {
       await removeRenewalRecordByIdentifier(db, record.serverIdentifier);
       continue;
     }
 
-    const owner = userMap.get(attributes.user);
+    const owner = userMap.get(attributes.user_id ?? attributes.user);
     await initializeServerRenewal(db, attributes, owner?.id ?? null, { allowCreate: false });
   }
 }
@@ -544,9 +498,10 @@ async function handleExpiredRecord(db, record, config) {
   if (config.autoDeleteEnabled && expiredForMs >= config.autoDeleteAfterDays * DAY_MS) {
     if (record.panelId) {
       try {
-        await deleteServer(record.panelId);
+        await deleteServer(db, record.panelId);
       } catch (error) {
-        if (error.response?.status !== 404) {
+        const status = error?.status ?? error?.response?.status ?? null;
+        if (status !== 404) {
           throw error;
         }
       }
@@ -555,24 +510,25 @@ async function handleExpiredRecord(db, record, config) {
     try {
       await removeServerSubdomains(db, record.serverIdentifier);
     } catch (subdomainError) {
-      console.error('Failed to remove server subdomains during renewal expiry:', subdomainError);
+      console.error("Failed to remove server subdomains during renewal expiry:", subdomainError);
     }
 
     try {
       await db.subuserServer.deleteMany({
-        where: { serverId: record.serverIdentifier }
+        where: { serverId: record.serverIdentifier },
       });
     } catch (subuserError) {
-      console.error('Failed to remove server subusers during renewal expiry:', subuserError);
+      console.error("Failed to remove server subusers during renewal expiry:", subuserError);
     }
 
     await removeServerRenewal(db, {
       identifier: record.serverIdentifier,
-      panelId: record.panelId
+      panelId: record.panelId,
     });
 
     if (record.userId) {
       await cache.del(`ptero:user:${record.userId}:servers`);
+      invalidateOwnershipCache(record.userId);
     }
 
     return;
@@ -582,24 +538,21 @@ async function handleExpiredRecord(db, record, config) {
     return;
   }
 
-  // ── Auto-renew check ──────────────────────────────────
-  // If the user has an active auto_renew subscription, extend the server
-  // instead of stopping it.
+  // Auto-renew check for active auto_renew or god_pack subscriptions
   if (record.userId) {
     try {
       const hasAutoRenew = await db.userPack.findFirst({
         where: {
           userId: record.userId,
-          type: { in: ['auto_renew', 'god_pack'] },
-          status: 'active',
-          expiresAt: { gt: new Date() }
-        }
+          type: { in: ["auto_renew", "god_pack"] },
+          status: "active",
+          expiresAt: { gt: new Date() },
+        },
       });
 
       if (hasAutoRenew) {
-        // Automatically extend renewal
         const renewalDates = buildRenewalDates(config, new Date());
-        const updatedRecord = await writeRenewalRecord(db, record.serverIdentifier, {
+        await writeRenewalRecord(db, record.serverIdentifier, {
           ...record,
           lastRenewedAt: renewalDates.lastRenewedAt,
           nextRenewalAt: renewalDates.nextRenewalAt,
@@ -607,41 +560,36 @@ async function handleExpiredRecord(db, record, config) {
           expiredAt: null,
           isActive: true,
           renewalCount: (record.renewalCount || 0) + 1,
-          lastAutoRenewedAt: new Date().toISOString()
+          lastAutoRenewedAt: new Date().toISOString(),
         });
-
-        // Restart server if it was off
-        if (record.isActive === false) {
-          try {
-            await startServer(record.serverIdentifier);
-          } catch (err) {
-            console.error(`[Renewal] Failed to restart auto-renewed server ${record.serverIdentifier}:`, err.message);
-          }
-        }
 
         if (record.userId) {
           await cache.del(`ptero:user:${record.userId}:servers`);
         }
 
-        console.log(`[Renewal] Auto-renewed server ${record.serverIdentifier} for user ${record.userId}`);
+        console.log(
+          `[Renewal] Auto-renewed server ${record.serverIdentifier} for user ${record.userId}`,
+        );
         return;
       }
     } catch (err) {
-      console.error(`[Renewal] Error checking auto-renew for ${record.serverIdentifier}:`, err.message);
-      // Fall through to normal expiration logic
+      console.error(
+        `[Renewal] Error checking auto-renew for ${record.serverIdentifier}:`,
+        err.message,
+      );
     }
   }
-  // ── End auto-renew check ──────────────────────────────
 
   try {
     await stopServer(record.serverIdentifier);
   } catch (error) {
-    const status = error?.response?.status ?? null;
+    const status = error?.status ?? error?.response?.status ?? null;
 
     if (status === 404) {
+      await clearServerSuspension(db, record.panelId || record.serverIdentifier).catch(() => {});
       await removeServerRenewal(db, {
         identifier: record.serverIdentifier,
-        panelId: record.panelId
+        panelId: record.panelId,
       });
       return;
     }
@@ -650,13 +598,15 @@ async function handleExpiredRecord(db, record, config) {
       throw error;
     }
 
-    console.warn(`[Renewal] Server ${record.serverIdentifier} was already stopped or busy during expiration handling.`);
+    console.warn(
+      `[Renewal] Server ${record.serverIdentifier} was already stopped or busy during expiration handling.`,
+    );
   }
 
   await writeRenewalRecord(db, record.serverIdentifier, {
     ...record,
     expiredAt: expiredAt.toISOString(),
-    isActive: false
+    isActive: false,
   });
 }
 
@@ -686,19 +636,33 @@ async function runRenewalMaintenance() {
 
     const records = await readAllRenewalRecords(maintenanceDb);
     for (const record of records) {
-      const refreshedRecord = await initializeServerRenewal(maintenanceDb, {
-        identifier: record.serverIdentifier,
-        id: record.panelId
-      }, record.userId, { allowCreate: false });
+      let skippedMissing = false;
+      try {
+        const refreshedRecord = await initializeServerRenewal(
+          maintenanceDb,
+          {
+            identifier: record.serverIdentifier,
+            id: record.panelId,
+          },
+          record.userId,
+          { allowCreate: false },
+        );
 
-      if (!refreshedRecord) {
-        continue;
-      }
+        if (!refreshedRecord) {
+          skippedMissing = true;
+          continue;
+        }
 
-      await handleExpiredRecord(maintenanceDb, refreshedRecord, config);
-
-      if (config.apiDelayMs > 0) {
-        await delay(config.apiDelayMs);
+        await handleExpiredRecord(maintenanceDb, refreshedRecord, config);
+      } catch (recordError) {
+        console.error(
+          `[Renewal] Error processing record ${record?.serverIdentifier}:`,
+          recordError?.message || recordError,
+        );
+      } finally {
+        if (!skippedMissing && config.apiDelayMs > 0) {
+          await delay(config.apiDelayMs);
+        }
       }
     }
   } catch (error) {
@@ -713,16 +677,18 @@ async function migrateLegacyRenewalRecords(db) {
     const rows = await db.heliactyl.findMany({
       where: {
         key: {
-          startsWith: RENEWAL_KEY_PREFIX
-        }
-      }
+          startsWith: RENEWAL_KEY_PREFIX,
+        },
+      },
     });
 
     if (!rows || rows.length === 0) {
       return;
     }
 
-    console.log(`[Renewal] Migrating ${rows.length} legacy renewal records to ServerRenewal model...`);
+    console.log(
+      `[Renewal] Migrating ${rows.length} legacy renewal records to ServerRenewal model...`,
+    );
 
     for (const row of rows) {
       try {
@@ -758,81 +724,96 @@ module.exports.load = async function (app, db) {
 
   const router = express.Router();
 
-  router.get("/server/:id/renewal/status", isAuthenticated, ownsServer, validate(schemas.serverIdParam, "params"), async (req, res) => {
-    try {
-      const record = await getRenewalRecord(db, req.params.id);
+  router.get(
+    "/server/:id/renewal/status",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    ownsServer,
+    async (req, res) => {
+      try {
+        const record = await getRenewalRecord(db, req.serverIdentifier || req.params.id);
 
-      if (!record) {
-        return res.status(404).json({ error: "Renewal data not found" });
-      }
-
-      res.json(buildStatusResponse(record));
-    } catch (error) {
-      console.error("[Renewal] Failed to get status:", error);
-      res.status(500).json({ error: "Failed to get renewal status" });
-    }
-  });
-
-  router.post("/server/:id/renewal/renew", validate(schemas.serverIdParam, 'params'), isAuthenticated, isServerOwner, async (req, res) => {
-    try {
-      const config = getRenewalConfig();
-      if (!config.enabled) {
-        return res.status(400).json({ error: "Renewal system is disabled" });
-      }
-
-      const currentRecord = await getRenewalRecord(db, req.params.id);
-      if (!currentRecord) {
-        return res.status(404).json({ error: "Renewal data not found" });
-      }
-
-      const now = new Date();
-      const nextRenewalAt = new Date(currentRecord.nextRenewalAt);
-      const renewWindowMs = config.renewalWindowHours * HOUR_MS;
-      const remainingMs = nextRenewalAt.getTime() - now.getTime();
-
-      if (remainingMs > renewWindowMs) {
-        return res.status(400).json({
-          error: "Renewal not available yet",
-          availableIn: formatDuration(remainingMs - renewWindowMs),
-          renewalData: buildStatusResponse(currentRecord)
-        });
-      }
-
-      const renewalDates = buildRenewalDates(config, now);
-      const updatedRecord = await writeRenewalRecord(db, currentRecord.serverIdentifier, {
-        ...currentRecord,
-        lastRenewedAt: renewalDates.lastRenewedAt,
-        nextRenewalAt: renewalDates.nextRenewalAt,
-        expiresAt: renewalDates.nextRenewalAt,
-        expiredAt: null,
-        isActive: true,
-        renewalCount: (currentRecord.renewalCount || 0) + 1
-      });
-
-      let restarted = false;
-      if (currentRecord.isActive === false) {
-        try {
-          await startServer(currentRecord.serverIdentifier);
-          restarted = true;
-        } catch (error) {
-          console.error("[Renewal] Failed to restart renewed server:", error.message);
+        if (!record) {
+          return res.status(404).json({ error: "Renewal data not found" });
         }
-      }
 
-      if (currentRecord.userId) {
-        await cache.del(`ptero:user:${currentRecord.userId}:servers`);
+        res.json(buildStatusResponse(record));
+      } catch (error) {
+        console.error("[Renewal] Failed to get status:", error);
+        res.status(500).json({ error: "Failed to get renewal status" });
       }
+    },
+  );
 
-      res.json({
-        message: "Server renewed successfully",
-        restarted,
-        renewalData: buildStatusResponse(updatedRecord)
-      });
-    } catch (error) {
-      console.error("[Renewal] Failed to renew server:", error);
-      res.status(500).json({ error: "Failed to renew server" });
-    }
-  });
+  router.post(
+    "/server/:id/renewal/renew",
+    validate(schemas.serverIdParam, "params"),
+    isAuthenticated,
+    isServerOwner,
+    async (req, res) => {
+      try {
+        const config = getRenewalConfig();
+        if (!config.enabled) {
+          return res.status(400).json({ error: "Renewal system is disabled" });
+        }
+
+        const currentRecord = await getRenewalRecord(db, req.serverIdentifier || req.params.id);
+        if (!currentRecord) {
+          return res.status(404).json({ error: "Renewal data not found" });
+        }
+
+        const now = new Date();
+        const nextRenewalAt = new Date(currentRecord.nextRenewalAt);
+        const renewWindowMs = config.renewalWindowHours * HOUR_MS;
+        const remainingMs = nextRenewalAt.getTime() - now.getTime();
+
+        if (remainingMs > renewWindowMs) {
+          return res.status(400).json({
+            error: "Renewal not available yet",
+            availableIn: formatDuration(remainingMs - renewWindowMs),
+            renewalData: buildStatusResponse(currentRecord),
+          });
+        }
+
+        const renewalDates = buildRenewalDates(config, now);
+        const updatedRecord = await writeRenewalRecord(db, currentRecord.serverIdentifier, {
+          ...currentRecord,
+          lastRenewedAt: renewalDates.lastRenewedAt,
+          nextRenewalAt: renewalDates.nextRenewalAt,
+          expiresAt: renewalDates.nextRenewalAt,
+          expiredAt: null,
+          isActive: true,
+          renewalCount: (currentRecord.renewalCount || 0) + 1,
+        });
+
+        let restarted = false;
+        if (currentRecord.isActive === false) {
+          const suspended = await isServerSuspended(db, currentRecord.serverIdentifier);
+          if (!suspended) {
+            try {
+              await startServer(currentRecord.serverIdentifier);
+              restarted = true;
+            } catch (error) {
+              console.error("[Renewal] Failed to restart renewed server:", error.message);
+            }
+          }
+        }
+
+        if (currentRecord.userId) {
+          await cache.del(`ptero:user:${currentRecord.userId}:servers`);
+        }
+
+        res.json({
+          message: "Server renewed successfully",
+          restarted,
+          renewalData: buildStatusResponse(updatedRecord),
+        });
+      } catch (error) {
+        console.error("[Renewal] Failed to renew server:", error);
+        res.status(500).json({ error: "Failed to renew server" });
+      }
+    },
+  );
 
   app.use("/api", router);
 

@@ -8,8 +8,8 @@
 # Heliactyl Release Information
 # ---------------------------------
 platform_codename = "Toledo"
-platform_level = 441 # channel: development - 14-11-2026 (Toledo)
-version = "10.1.1"
+platform_level = 446 # channel: development - 30-11-2026 (Toledo)
+version = "11.0.0"
 
 # ---------------------------------
 # Additional Settings
@@ -33,12 +33,18 @@ secret = "CHANGE_THIS_SECRET" # Change this - do not run Heliactyl in production
 domain = "http://localhost:17000"
 
 # ---------------------------------
-# Pterodactyl Settings
+# Skyport Panel API v1 Settings
 # ---------------------------------
-[pterodactyl]
-domain = "https://panel.heliactyl.toledo" # Format: https://panel.domain.tld with no / on the end
-key = "" # Find this under Admin -> Application API
-client_key = "" # Create an admin account and generate from Account -> API Keys
+[skyport]
+domain = "https://panel.example.com" # Format: https://panel.domain.tld with no trailing /
+# Application API key (skp_a_...) from Admin -> API Keys.
+# Recommended permissions: admin.*, root.manage_passwords (add root.manage_admins if managing admins via Toledo)
+application_key = ""
+# Client API key (skp_c_...) from an admin account under Settings -> API Keys.
+# Recommended permissions: * (or server.read, control.*, file.*, backup.*, database.*, allocation.*, firewall.*, settings.*, user.*)
+client_key = ""
+timeout_ms = 15000 # Upstream Skyport API HTTP timeout in milliseconds
+max_retries = 2 # Automatic retry count for safe GET requests on 429 / transient 5xx errors
 
 # ---------------------------------
 # API Client Settings
@@ -109,9 +115,11 @@ god_pack_price = 5.49
 god_pack_role_id = "000000000000000000"
 subscription_days = 30
 mantle_bundle_card = true
+god_pack_vpn_access = true # God Pack members may sign in through a VPN/proxy (new accounts stay blocked, VPN IPs are not recorded for anti-alt)
+app_afk_access = true # Upgraded Pack and God Pack members may run AFK sessions from client apps via /ws/app/afk
 
 # ---------------------------------
-# Egg Configuration
+# Cargo / Egg Configuration
 # ---------------------------------
 
 # ---------------------------------
@@ -160,6 +168,7 @@ ticket_webhook = "" # Optional: separate webhook for ticket notifications. Leave
 "auth_discord" = true
 "afk_connect" = true
 "afk_disconnect" = true
+"vpn_bypass" = true
 "ticket_created" = true
 "ticket_reply" = true
 
@@ -228,3 +237,8 @@ is_default = true
 enabled = true # Set to false to disable the Overnode Desktop showcase & download buttons on the home page
 updater_url = "url-updater-overnode" # Official updater service URL
 
+# ---------------------------------
+# Seasonal Effects
+# ---------------------------------
+[seasonal]
+christmas_effects = false # Set to true to show light snowfall and festive decorations across the dashboard (users can hide them)

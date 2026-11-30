@@ -46,7 +46,42 @@
    params?: RouteParams;
    query?: RouteQuery;
    body?: ZodTypeAny;
+   bodyContentType?: 'application/json' | 'multipart/form-data' | 'text/plain';
+   bodyRequired?: boolean;
+   successStatus?: 200 | 201 | 204 | 302;
+   successContentType?: 'application/json' | 'text/html' | 'application/octet-stream';
    security?: SecuritySchemeType;
+ }
+
+ const fileUploadBodySchema = z.object({
+   files: z.any().describe('Uploaded file(s) (up to 20 files, 100 MB max)').optional(),
+   file: z.any().describe('Single uploaded file field alias').optional(),
+   path: z.string().optional().describe('Target directory fallback when query directory is omitted'),
+   directory: z.string().optional().describe('Target directory fallback when query directory is omitted'),
+ });
+
+ const fileWriteRawBodySchema = z.string().describe('Raw UTF-8 file contents (or JSON payload stringified as body)');
+
+ function buildPathParamsSchema(epPath: string, paramsSchema: RouteParams): RouteParams | undefined {
+   if (!paramsSchema || typeof (paramsSchema as { shape?: unknown }).shape !== 'object') {
+     return paramsSchema;
+   }
+   const placeholders = Array.from(epPath.matchAll(/\{([^}]+)\}/g)).map((m) => m[1]);
+   if (placeholders.length === 0) {
+     return undefined;
+   }
+   const rawShape = (paramsSchema as z.ZodObject<z.ZodRawShape>).shape;
+   const projectedShape: Record<string, z.ZodRawShape[string]> = {};
+   for (const key of placeholders) {
+     const fieldSchema = rawShape[key];
+     if (fieldSchema) {
+       projectedShape[key] =
+         fieldSchema instanceof z.ZodOptional ? fieldSchema.unwrap() : fieldSchema;
+     } else {
+       projectedShape[key] = z.string().min(1);
+     }
+   }
+   return z.object(projectedShape);
  }
  
  type RequestConfig = NonNullable<RouteConfig['request']>;
@@ -56,9 +91,15 @@
    // --- Authentication & 2FA ---
    { method: 'post', path: '/auth/login', tag: 'Auth', summary: 'Authenticate user with credentials', body: schemas.authLogin },
    { method: 'post', path: '/auth/register', tag: 'Auth', summary: 'Register a new user account', body: schemas.authRegister },
-   { method: 'post', path: '/auth/reset/request', tag: 'Auth', summary: 'Request password reset token', body: schemas.authResetRequest },
-   { method: 'post', path: '/auth/reset', tag: 'Auth', summary: 'Reset password with token', body: schemas.authResetPassword },
+   { method: 'post', path: '/auth/reset-password-request', tag: 'Auth', summary: 'Request password reset token', body: schemas.authResetRequest },
+   { method: 'post', path: '/auth/reset-password', tag: 'Auth', summary: 'Reset password with token', body: schemas.authResetPassword },
+   { method: 'post', path: '/auth/magic-link', tag: 'Auth', summary: 'Send a magic login link via email', body: schemas.authResetRequest },
    { method: 'get', path: '/auth/magic-login', tag: 'Auth', summary: 'Authenticate with magic link token', query: schemas.magicTokenQuery },
+  { method: 'get', path: '/auth/desktop/start', tag: 'Auth', summary: 'Start browser-mediated desktop authentication flow', query: schemas.desktopAuthStartQuery, successStatus: 302 },
+  { method: 'get', path: '/auth/desktop/passkey', tag: 'Auth', summary: 'Render WebAuthn passkey prompt for desktop authentication', successContentType: 'text/html' },
+  { method: 'get', path: '/auth/desktop/complete', tag: 'Auth', summary: 'Complete desktop authentication and redirect to local callback', successStatus: 302 },
+  { method: 'get', path: '/auth/desktop/error', tag: 'Auth', summary: 'Forward desktop authentication error to local callback', query: schemas.desktopAuthErrorQuery, successStatus: 302 },
+  { method: 'post', path: '/api/v5/auth/desktop/exchange', tag: 'Auth', summary: 'Exchange desktop one-time code for an authenticated session', body: schemas.desktopAuthExchange, bodyRequired: true },
    { method: 'post', path: '/api/user/logout', tag: 'Auth', summary: 'Logout and terminate active session', security: 'sessionAuth' },
    { method: 'delete', path: '/api/user/account', tag: 'Auth', summary: 'Delete user account', security: 'sessionAuth' },
    { method: 'get', path: '/api/2fa/status', tag: '2FA', summary: 'Get current 2FA status', security: 'sessionAuth' },
@@ -71,53 +112,92 @@
    { method: 'get', path: '/auth/passkey/options', tag: 'Passkeys', summary: 'Get WebAuthn passkey challenge options' },
    { method: 'post', path: '/api/passkey/register', tag: 'Passkeys', summary: 'Complete passkey registration', body: schemas.passkeyRegister, security: 'sessionAuth' },
    { method: 'post', path: '/auth/passkey/verify', tag: 'Passkeys', summary: 'Verify WebAuthn passkey login', body: schemas.passkeyAuthVerify },
-   { method: 'delete', path: '/api/passkey/{id}', tag: 'Passkeys', summary: 'Delete registered passkey', params: schemas.idParam, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/passkey/{id}', tag: 'Passkeys', summary: 'Delete registered passkey', params: schemas.stringIdParam, security: 'sessionAuth' },
  
    // --- Servers ---
-   { method: 'get', path: '/api/servers', tag: 'Servers', summary: 'List user servers', security: 'sessionAuth' },
-   { method: 'post', path: '/api/servers/create', tag: 'Servers', summary: 'Create a new game server', body: schemas.serverCreate, security: 'sessionAuth' },
-   { method: 'get', path: '/api/server/{id}', tag: 'Servers', summary: 'Get server details', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/servers', tag: 'Servers', summary: 'List user servers', security: 'sessionAuth' },
+   { method: 'post', path: '/api/v5/servers', tag: 'Servers', summary: 'Create a new game server', body: schemas.serverCreate, security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/server/{id}', tag: 'Servers', summary: 'Get server details', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/eggs', tag: 'Servers', summary: 'List available server software eggs', security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/locations', tag: 'Servers', summary: 'List available deployment locations', security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/nodes', tag: 'Servers', summary: 'List available deployment nodes', security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/resources', tag: 'Servers', summary: 'Get current user resource balance and usage', security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/power', tag: 'Servers', summary: 'Send power action signal to server', params: schemas.serverIdParam, body: schemas.serverPower, security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/command', tag: 'Servers', summary: 'Send command to server console', params: schemas.serverIdParam, body: schemas.serverCommand, security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/rename', tag: 'Servers', summary: 'Rename server', params: schemas.serverIdParam, body: schemas.serverRename, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/reinstall', tag: 'Servers', summary: 'Reinstall server OS/files', params: schemas.serverIdParam, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/modify', tag: 'Servers', summary: 'Modify allocated server resources', params: schemas.serverIdParam, body: schemas.serverModify, security: 'sessionAuth' },
-   { method: 'delete', path: '/api/servers/{idOrIdentifier}', tag: 'Servers', summary: 'Delete game server', params: schemas.stringIdParam, security: 'sessionAuth' },
-   { method: 'get', path: '/api/server/{id}/minecraft-status', tag: 'Servers', summary: 'Check live Minecraft server status', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/server/{id}/docker-image', tag: 'Servers', summary: 'Select a Cargo-approved Docker image', params: schemas.serverIdParam, body: schemas.dockerImageUpdate, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/server/{id}/startup-command', tag: 'Servers', summary: 'Update or reset custom server startup command override', params: schemas.serverIdParam, body: schemas.startupCommandUpdate, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/reinstall', tag: 'Servers', summary: 'Reinstall server via Skyport', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/v5/servers/{idOrIdentifier}', tag: 'Servers', summary: 'Modify allocated server resources', params: schemas.serverIdParam, body: schemas.serverModify, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/v5/servers/{idOrIdentifier}', tag: 'Servers', summary: 'Delete game server', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/server/{id}/minecraft-status', tag: 'Servers', summary: 'Check live Minecraft server status', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/logs', tag: 'Servers', summary: 'Get server activity logs', params: schemas.serverIdParam, security: 'sessionAuth' },
-   { method: 'get', path: '/api/server/{id}/websocket', tag: 'Servers', summary: 'Get WebSocket console token', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/websocket', tag: 'Servers', summary: 'Get Skyport daemon WebSocket token', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/variables', tag: 'Servers', summary: 'List Cargo environment variables and startup metadata', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'put', path: '/api/server/{id}/variables', tag: 'Servers', summary: 'Update an editable Cargo variable', params: schemas.serverIdParam, body: schemas.serverVariable, security: 'sessionAuth' },
+   { method: 'put', path: '/api/server/{serverId}/startup', tag: 'Servers', summary: 'Update server startup environment variables', params: schemas.serverIdParam, body: schemas.serverStartup, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/users', tag: 'Subusers', summary: 'List server subusers', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/users', tag: 'Subusers', summary: 'Add subuser to server', params: schemas.serverIdParam, body: schemas.subuserCreate, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/server/{id}/users/{userId}', tag: 'Subusers', summary: 'Update subuser permissions', params: schemas.subuserIdParam, body: schemas.subuserUpdate, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/server/{id}/users/{userId}', tag: 'Subusers', summary: 'Remove subuser from server', params: schemas.subuserIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/renewal/status', tag: 'Renewals', summary: 'Get server renewal countdown status', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/renewal/renew', tag: 'Renewals', summary: 'Renew server for another period', params: schemas.serverIdParam, security: 'sessionAuth' },
  
    // --- Server Files ---
    { method: 'get', path: '/api/server/{id}/files/list', tag: 'Files', summary: 'List files in remote server directory', params: schemas.serverIdParam, query: schemas.directoryQuery, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/files/folder-size', tag: 'Files', summary: 'Compute recursive folder size', params: schemas.serverIdParam, query: schemas.directoryQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/files/contents', tag: 'Files', summary: 'Get file content from server', params: schemas.serverIdParam, query: schemas.filePathQuery, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/write', tag: 'Files', summary: 'Write or save content to remote file', params: schemas.serverIdParam, body: schemas.fileWrite, security: 'sessionAuth' },
-   { method: 'delete', path: '/api/server/{id}/files/delete', tag: 'Files', summary: 'Delete files on remote server', params: schemas.serverIdParam, body: schemas.fileDelete, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/compress', tag: 'Files', summary: 'Compress files into archive', params: schemas.serverIdParam, body: schemas.fileCompress, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/decompress', tag: 'Files', summary: 'Decompress archive file', params: schemas.serverIdParam, body: schemas.fileDecompress, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/create-folder', tag: 'Files', summary: 'Create folder on remote server', params: schemas.serverIdParam, body: schemas.fileCreateFolder, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/rename', tag: 'Files', summary: 'Rename or move file on remote server', params: schemas.serverIdParam, body: schemas.fileRename, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/files/copy', tag: 'Files', summary: 'Copy file on remote server', params: schemas.serverIdParam, body: schemas.filesCopy, security: 'sessionAuth' },
-   { method: 'get', path: '/api/server/{id}/files/download', tag: 'Files', summary: 'Generate download URL for file', params: schemas.serverIdParam, query: schemas.filePathQuery, security: 'sessionAuth' },
-   { method: 'get', path: '/api/server/{id}/files/upload', tag: 'Files', summary: 'Generate signed file upload URL', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/write', tag: 'Files', summary: 'Write or save content to remote file', params: schemas.serverIdParam, query: schemas.filePathQuery, body: fileWriteRawBodySchema, bodyContentType: 'text/plain', successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/create-file', tag: 'Files', summary: 'Create an empty file on remote server', params: schemas.serverIdParam, body: schemas.fileCreateFile, successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/delete', tag: 'Files', summary: 'Delete files on remote server', params: schemas.serverIdParam, body: schemas.fileDelete, successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/compress', tag: 'Files', summary: 'Compress files into a ZIP archive', params: schemas.serverIdParam, body: schemas.fileCompress, successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/decompress', tag: 'Files', summary: 'Extract archive file on remote server', params: schemas.serverIdParam, body: schemas.fileDecompress, successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/create-folder', tag: 'Files', summary: 'Create folder on remote server', params: schemas.serverIdParam, body: schemas.fileCreateFolder, successStatus: 204, security: 'sessionAuth' },
+   { method: 'put', path: '/api/server/{id}/files/rename', tag: 'Files', summary: 'Rename or move file on remote server', params: schemas.serverIdParam, body: schemas.fileRename, successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/move', tag: 'Files', summary: 'Move files or directories to a destination directory', params: schemas.serverIdParam, body: schemas.fileMove, successStatus: 204, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/server/{id}/files/permissions', tag: 'Files', summary: 'Change octal file permissions', params: schemas.serverIdParam, body: schemas.filePermissions, successStatus: 204, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/copy', tag: 'Files', summary: 'Copy file on remote server', params: schemas.serverIdParam, body: schemas.filesCopy, successStatus: 204, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/files/download', tag: 'Files', summary: 'Get authenticated download proxy URL for file', params: schemas.serverIdParam, query: schemas.filePathQuery, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/files/download/raw', tag: 'Files', summary: 'Stream file contents as download attachment', params: schemas.serverIdParam, query: schemas.filePathQuery, successContentType: 'application/octet-stream', security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/files/upload', tag: 'Files', summary: 'Get direct file upload endpoint URL', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/files/upload', tag: 'Files', summary: 'Upload files via multipart/form-data to Skyport (query directory takes precedence over multipart path/directory)', params: schemas.serverIdParam, query: schemas.directoryQuery, body: fileUploadBodySchema, bodyContentType: 'multipart/form-data', security: 'sessionAuth' },
  
-   // --- Network & Allocations ---
+   // --- Network, Allocations & Firewall ---
    { method: 'get', path: '/api/server/{id}/allocations', tag: 'Network', summary: 'Get assigned server allocations', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/allocations', tag: 'Network', summary: 'Add allocation to server', params: schemas.serverIdParam, security: 'sessionAuth' },
-   { method: 'delete', path: '/api/server/{id}/allocations/{allocationId}', tag: 'Network', summary: 'Remove allocation from server', params: schemas.serverIdParam, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/allocations/{allocationId}/set-primary', tag: 'Network', summary: 'Set primary allocation', params: schemas.serverIdParam, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/allocations/{allocationId}/alias', tag: 'Network', summary: 'Update allocation alias notes', params: schemas.serverIdParam, body: schemas.allocationAlias, security: 'sessionAuth' },
-   { method: 'get', path: '/api/subdomains/domains', tag: 'Subdomains', summary: 'List allowed parent domains for subdomains', security: 'sessionAuth' },
-   { method: 'get', path: '/api/server/{id}/subdomains', tag: 'Subdomains', summary: 'List subdomains for server', params: schemas.serverIdParam, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/subdomains', tag: 'Subdomains', summary: 'Create custom DNS subdomain for server', params: schemas.serverIdParam, body: schemas.subdomainCreate, security: 'sessionAuth' },
-   { method: 'delete', path: '/api/server/{id}/subdomains/{subdomainId}', tag: 'Subdomains', summary: 'Delete custom DNS subdomain', params: schemas.subdomainIdParam, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/server/{id}/allocations/{allocationId}', tag: 'Network', summary: 'Remove allocation from server', params: schemas.allocationIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/allocations/{allocationId}/set-primary', tag: 'Network', summary: 'Set primary allocation', params: schemas.allocationIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/allocations/{allocationId}/alias', tag: 'Network', summary: 'Update allocation alias notes (admin-only in Skyport)', params: schemas.allocationIdParam, body: schemas.allocationAlias, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/firewall', tag: 'Firewall', summary: 'List server firewall rules', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/firewall', tag: 'Firewall', summary: 'Create a server firewall rule', params: schemas.serverIdParam, body: schemas.firewallRuleCreate, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/server/{id}/firewall/{ruleId}', tag: 'Firewall', summary: 'Delete a server firewall rule', params: schemas.firewallRuleIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/subdomains/domains', tag: 'Subdomains', summary: 'List allowed parent domains for subdomains', security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/server/{id}/subdomains', tag: 'Subdomains', summary: 'List subdomains for server', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/v5/server/{id}/subdomains', tag: 'Subdomains', summary: 'Create custom DNS subdomain for server', params: schemas.serverIdParam, body: schemas.subdomainCreate, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/v5/server/{id}/subdomains/{subdomainId}', tag: 'Subdomains', summary: 'Delete custom DNS subdomain', params: schemas.subdomainIdParam, security: 'sessionAuth' },
+
+   // --- Databases (Skyport Native) ---
+   { method: 'get', path: '/api/server/{id}/databases', tag: 'Databases', summary: 'List server databases', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/databases/hosts', tag: 'Databases', summary: 'List eligible database hosts for server', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/databases', tag: 'Databases', summary: 'Create a new server database', params: schemas.serverIdParam, body: schemas.databaseCreate, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/databases/{databaseId}/rotate-password', tag: 'Databases', summary: 'Rotate server database password', params: schemas.databaseIdParam, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/server/{id}/databases/{databaseId}', tag: 'Databases', summary: 'Delete a server database', params: schemas.databaseIdParam, security: 'sessionAuth' },
  
    // --- Backups ---
    { method: 'get', path: '/api/server/{id}/backups', tag: 'Backups', summary: 'List server backups', params: schemas.serverIdParam, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/backups', tag: 'Backups', summary: 'Create a new backup', params: schemas.serverIdParam, security: 'sessionAuth' },
-   { method: 'get', path: '/api/server/{id}/backups/{backupId}/download', tag: 'Backups', summary: 'Download backup archive', params: schemas.backupDownloadParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/backups', tag: 'Backups', summary: 'Create a new backup', params: schemas.serverIdParam, body: schemas.backupCreate, bodyRequired: false, successStatus: 201, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/backups/{backupId}/download', tag: 'Backups', summary: 'Get backup download proxy URL', params: schemas.backupDownloadParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/backups/{backupId}/download/stream', tag: 'Backups', summary: 'Stream backup gzip archive', params: schemas.backupDownloadParam, successContentType: 'application/octet-stream', security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/backups/{backupId}/restore', tag: 'Backups', summary: 'Restore a completed backup onto the server', params: schemas.backupDownloadParam, security: 'sessionAuth' },
    { method: 'delete', path: '/api/server/{id}/backups/{backupId}', tag: 'Backups', summary: 'Delete backup archive', params: schemas.backupDownloadParam, security: 'sessionAuth' },
+
+   // --- Admin Skyport Depot & Cargo ---
+   { method: 'get', path: '/api/admin/depot', tag: 'Admin', summary: 'List Skyport Depot Cargo catalog', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/depot/{id}/install', tag: 'Admin', summary: 'Install a Cargo template from Skyport Depot', params: schemas.stringIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/cargo', tag: 'Admin', summary: 'List Skyport Cargo templates from Panel', security: 'sessionAuth' },
+   { method: 'post', path: '/api/servers/{id}/suspend', tag: 'Admin', summary: 'Suspend a server', params: schemas.stringIdParam, body: schemas.serverSuspend, security: 'sessionAuth' },
+   { method: 'post', path: '/api/servers/{id}/unsuspend', tag: 'Admin', summary: 'Unsuspend a server', params: schemas.stringIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/skyport/health', tag: 'API v5', summary: 'Check Skyport Panel v1 health and protocol version' },
  
    // --- Plugins ---
    { method: 'get', path: '/api/plugins/platforms', tag: 'Plugins', summary: 'List supported plugin platforms (Spigot, Modrinth, Hangar)', security: 'sessionAuth' },
@@ -126,17 +206,33 @@
    { method: 'get', path: '/api/plugins/search', tag: 'Plugins', summary: 'Search plugins with filters', query: schemas.pluginSearchQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/plugins/details/{pluginId}', tag: 'Plugins', summary: 'Get plugin details and versions', params: schemas.pluginIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/plugins/installed/{serverId}', tag: 'Plugins', summary: 'List tracked installed plugins on server', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/plugins/scan/{serverId}', tag: 'Plugins', summary: 'Scan remote plugins directory on server', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/plugins/install/{serverId}', tag: 'Plugins', summary: 'Install plugin on server', params: schemas.serverIdParam, body: schemas.pluginInstall, security: 'sessionAuth' },
-   { method: 'post', path: '/api/plugins/untrack/{serverId}', tag: 'Plugins', summary: 'Untrack plugin from server', params: schemas.serverIdParam, body: schemas.pluginUntrack, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/plugins/untrack/{serverId}', tag: 'Plugins', summary: 'Untrack plugin from server', params: schemas.serverIdParam, body: schemas.pluginUntrack, security: 'sessionAuth' },
  
+   // --- Admin Billing & Discounts ---
+   { method: 'get', path: '/api/admin/billing/overview', tag: 'Admin Billing', summary: 'Revenue overview: last payment, active customers, total received, active discounts', security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/billing/invoices', tag: 'Admin Billing', summary: 'List invoices across all customers (paginated, searchable)', query: schemas.adminInvoicesQuery, security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/billing/invoices/{transactionId}/download', tag: 'Admin Billing', summary: 'Download any customer invoice as PDF', params: schemas.transactionIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/billing/subscribers', tag: 'Admin Billing', summary: 'List customers with an active subscription pack', security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/billing/discounts', tag: 'Admin Billing', summary: 'List all discounts and promo codes with usage', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/billing/discounts', tag: 'Admin Billing', summary: 'Create a discount (promo code or automatic promotion)', body: schemas.discountCreate, successStatus: 201, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/billing/discounts/{id}', tag: 'Admin Billing', summary: 'Update, enable or disable a discount', params: schemas.discountIdParam, body: schemas.discountUpdate, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/admin/billing/discounts/{id}', tag: 'Admin Billing', summary: 'Delete a discount', params: schemas.discountIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/promotions', tag: 'Promotions', summary: 'List public promotions and discounted bundle prices for the current visitor' },
+   { method: 'post', path: '/api/v5/discounts/quote', tag: 'Promotions', summary: 'Validate a promo code and preview discounted prices', body: schemas.discountQuote, security: 'sessionAuth' },
+   { method: 'post', path: '/api/v5/discounts/list', tag: 'API v5', summary: 'List discounts and promo codes with usage', body: schemas.apiV5DiscountList, security: 'apiKeyAuth' },
+   { method: 'post', path: '/api/v5/finance/overview', tag: 'API v5', summary: 'Revenue overview with active discounts', security: 'apiKeyAuth' },
+
    // --- Store & Billing ---
    { method: 'get', path: '/api/store/resources', tag: 'Store', summary: 'Get current user resources and costs', security: 'sessionAuth' },
    { method: 'post', path: '/api/store/buy', tag: 'Store', summary: 'Purchase extra server resources with coins', body: schemas.storeBuy, security: 'sessionAuth' },
    { method: 'post', path: '/api/coins/transfer', tag: 'Store', summary: 'Transfer coins to another user', body: schemas.coinTransfer, security: 'sessionAuth' },
    { method: 'post', path: '/api/bundles/create-checkout', tag: 'Billing', summary: 'Create Stripe checkout session for bundle or VIP pack', body: schemas.bundleCheckout, security: 'sessionAuth' },
-   { method: 'get', path: '/api/billing/transactions', tag: 'Billing', summary: 'Get billing payment history', security: 'sessionAuth' },
-   { method: 'get', path: '/api/billing/invoices', tag: 'Billing', summary: 'List generated PDF invoices', security: 'sessionAuth' },
-   { method: 'get', path: '/api/billing/invoices/{transactionId}/download', tag: 'Billing', summary: 'Download invoice PDF', params: schemas.transactionIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/v5/billing/purchase-coins', tag: 'Billing', summary: 'Buy a coin package with wallet credit (optional promo code)', body: schemas.purchaseCoins, security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/billing/transactions', tag: 'Billing', summary: 'Get billing payment history', security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/billing/invoices', tag: 'Billing', summary: 'List generated PDF invoices', security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/billing/invoices/{transactionId}/download', tag: 'Billing', summary: 'Download invoice PDF', params: schemas.transactionIdParam, security: 'sessionAuth' },
  
    // --- Notifications & Sessions ---
    { method: 'get', path: '/api/v5/notifications', tag: 'Notifications', summary: 'Get user notifications with pagination', query: schemas.pagination, security: 'sessionAuth' },
@@ -149,10 +245,10 @@
  
    // --- Support Tickets ---
    { method: 'get', path: '/api/tickets', tag: 'Support', summary: 'List tickets for current user', security: 'sessionAuth' },
-   { method: 'post', path: '/api/tickets/create', tag: 'Support', summary: 'Create new support ticket', body: schemas.ticketCreate, security: 'sessionAuth' },
-   { method: 'get', path: '/api/tickets/{id}', tag: 'Support', summary: 'Get ticket thread and messages', params: schemas.idParam, security: 'sessionAuth' },
-   { method: 'post', path: '/api/tickets/{id}/reply', tag: 'Support', summary: 'Reply to support ticket', params: schemas.idParam, body: schemas.ticketMessage, security: 'sessionAuth' },
-   { method: 'post', path: '/api/tickets/{id}/archive', tag: 'Support', summary: 'Archive support ticket', params: schemas.idParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/tickets', tag: 'Support', summary: 'Create new support ticket', body: schemas.ticketCreate, security: 'sessionAuth' },
+   { method: 'get', path: '/api/tickets/{id}', tag: 'Support', summary: 'Get ticket thread and messages', params: schemas.stringIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/tickets/{id}/messages', tag: 'Support', summary: 'Reply to support ticket', params: schemas.stringIdParam, body: schemas.ticketMessage, security: 'sessionAuth' },
+   { method: 'post', path: '/api/tickets/{id}/archive', tag: 'Support', summary: 'Archive support ticket', params: schemas.stringIdParam, security: 'sessionAuth' },
  
    // --- External API v5 (Desktop App & Remote Clients) ---
    { method: 'post', path: '/api/v5/user/info', tag: 'API v5', summary: 'Get user profile by ID, username or email', body: schemas.apiV5UserInfo, security: 'apiKeyAuth' },
@@ -166,6 +262,15 @@
    { method: 'post', path: '/api/v5/server/allocation/add', tag: 'API v5', summary: 'Allocate additional IP/port to server', body: schemas.apiV5ServerInfo, security: 'apiKeyAuth' },
    { method: 'post', path: '/api/v5/server/delete', tag: 'API v5', summary: 'Delete server through API', body: schemas.apiV5ServerInfo, security: 'apiKeyAuth' },
    { method: 'get', path: '/api/v5/state', tag: 'API v5', summary: 'Get Toledo platform state and health' },
+
+   // --- AFK for client apps ---
+   { method: 'get', path: '/api/v5/afk/app', tag: 'AFK', summary: 'App AFK eligibility and connection details. Eligible clients open the /ws/app/afk WebSocket (session cookie auth, Upgraded Pack or God Pack) and send {"type":"ping"} every heartbeatIntervalSeconds', security: 'sessionAuth' },
+
+   // --- Themes ---
+   { method: 'get', path: '/api/v5/theme', tag: 'Themes', summary: 'Resolve installed themes, operator default and the effective theme for the current visitor' },
+   { method: 'put', path: '/api/v5/account/theme', tag: 'Themes', summary: 'Set the personal dashboard theme (requires an active God Pack; null follows the default)', body: schemas.userThemeUpdate, security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/themes', tag: 'Themes', summary: 'Get installed themes and global theme settings', security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/themes', tag: 'Themes', summary: 'Update the default theme and God Pack theme selection toggle', body: schemas.adminThemeSettingsUpdate, security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/app/latest', tag: 'API v5', summary: 'Get latest desktop app release info' }
  ];
  
@@ -173,16 +278,20 @@
  for (const ep of endpoints) {
    const requestDef: RequestConfig = {};
  
-   if (ep.params) {
-     requestDef.params = ep.params;
+   const projectedParams = buildPathParamsSchema(ep.path, ep.params);
+   if (projectedParams) {
+     requestDef.params = projectedParams;
    }
    if (ep.query) {
      requestDef.query = ep.query;
    }
    if (ep.body) {
+     const contentType = ep.bodyContentType || 'application/json';
+     const isRequired = ep.bodyRequired !== undefined ? ep.bodyRequired : !(ep.body instanceof z.ZodDefault);
      requestDef.body = {
+       required: isRequired,
        content: {
-         'application/json': {
+         [contentType]: {
            schema: ep.body
          }
        }
@@ -192,6 +301,42 @@
    const securityRequirement = ep.security === 'apiKeyAuth'
      ? [{ apiKeyAuth: [] }]
      : (ep.security === 'sessionAuth' ? [{ sessionAuth: [] }] : undefined);
+
+   const status = ep.successStatus ?? 200;
+   const responses: RouteConfig['responses'] = {
+     400: {
+       description: 'Validation failed or bad request'
+     },
+     401: {
+       description: 'Unauthorized - invalid session or missing API token'
+     },
+     403: {
+       description: 'Forbidden - insufficient permissions'
+     },
+     404: {
+       description: 'Resource not found'
+     },
+     500: {
+       description: 'Internal server error'
+     }
+   };
+
+   if (status === 204) {
+     responses[204] = { description: 'No Content' };
+   } else if (status === 302) {
+     responses[302] = { description: 'Redirect' };
+   } else {
+     const mediaType = ep.successContentType || 'application/json';
+     const schema = mediaType === 'application/json'
+       ? z.object({ success: z.boolean().optional() }).passthrough()
+       : z.string();
+     responses[status] = {
+       description: status === 201 ? 'Created' : 'Successful operation',
+       content: {
+         [mediaType]: { schema }
+       }
+     };
+   }
  
    registry.registerPath({
      method: ep.method,
@@ -200,31 +345,7 @@
      tags: [ep.tag],
      security: securityRequirement,
      request: Object.keys(requestDef).length > 0 ? requestDef : undefined,
-     responses: {
-       200: {
-         description: 'Successful operation',
-         content: {
-           'application/json': {
-             schema: z.object({ success: z.boolean().optional() }).passthrough()
-           }
-         }
-       },
-       400: {
-         description: 'Validation failed or bad request'
-       },
-       401: {
-         description: 'Unauthorized - invalid session or missing API token'
-       },
-       403: {
-         description: 'Forbidden - insufficient permissions'
-       },
-       404: {
-         description: 'Resource not found'
-       },
-       500: {
-         description: 'Internal server error'
-       }
-     }
+     responses
    });
  }
  
@@ -255,8 +376,8 @@
      openapi: '3.1.0',
      info: {
        title: appName + ' API',
-       version: settings.version || '10.1.0',
-       description: 'Official API specification for ' + appName + ' (Toledo).',
+       version: settings.version || '11.0.0',
+       description: 'Official API specification for ' + appName + ' (Toledo on Skyport Panel v1).',
        contact: {
          name: appName,
          url: settings.website?.domain || ''

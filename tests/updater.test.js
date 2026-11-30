@@ -10,7 +10,7 @@ async function runTests() {
   // 1. Verify Manifest
   assert.ok(updater.HeliactylModule, "Manifest exists");
   assert.strictEqual(updater.HeliactylModule.name, "Updater");
-  assert.strictEqual(updater.HeliactylModule.version, "1.2.1");
+  assert.strictEqual(updater.HeliactylModule.version, "1.2.2");
   assert.strictEqual(updater.HeliactylModule.api_level, 4);
   assert.strictEqual(updater.HeliactylModule.target_platform, "10.0.0");
   assert.strictEqual(updater.HeliactylModule.author.name, "aachul123");
@@ -39,7 +39,7 @@ async function runTests() {
         id: 1,
         username: "admin",
         email: "admin@example.com",
-        pterodactylId: 100,
+        skyportId: 100,
         roles: [
           { role: { permissions: JSON.stringify(["admin.updater.manage", "*"]) } }
         ]
@@ -66,7 +66,7 @@ async function runTests() {
   const adminReq = {
     session: {
       userinfo: { id: 1 },
-      pterodactyl: { id: 100 },
+      skyport: { id: 100 },
       adminStatusCache: { isAdmin: true, timestamp: Date.now() }
     },
     body: {}

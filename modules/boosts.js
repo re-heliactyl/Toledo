@@ -1,48 +1,41 @@
-const axios = require('axios');
-const fs = require("fs");
 const loadConfig = require("../handlers/config.js");
 const settings = loadConfig("./config.toml");
-const { validate, schemas } = require('../handlers/validate');
-const createAuthz = require('../handlers/authz');
+const { validate, schemas } = require("../handlers/validate");
+const createAuthz = require("../handlers/authz");
+const {
+  skyport,
+  adaptApplicationServer,
+  extractSkyportError,
+} = require("../handlers/skyportRuntime");
 
 const HeliactylModule = {
-  "name": "Boosts",
-  "version": "1.0.1",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
-  "author": {
-    "name": "Matt James",
-    "email": "me@ether.pizza",
-    "url": "https://ether.pizza"
+  name: "Boosts",
+  version: "1.1.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Server resource boosts integrated with Skyport Panel v1",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
   },
-  "contributors": [
+  contributors: [
     {
-      "name": "aachul123",
-      "email": "ludo@overnode.fr",
-      "url": "https://achul123.pages.dev/"
-    }
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
   ],
-  "dependencies": [],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  dependencies: [],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 
 module.exports.HeliactylModule = HeliactylModule;
-
-// Pterodactyl API helper
-const pteroApi = axios.create({
-  baseURL: settings.pterodactyl.domain,
-  headers: {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-    'Authorization': `Bearer ${settings.pterodactyl.key}`
-  }
-});
 
 class BoostError extends Error {
   constructor(message, code) {
@@ -259,7 +252,8 @@ class BoostManager {
     return userBoosts;
   }
 
-  async applyBoost(userId, serverId, serverAttributes, boostType, duration) {
+  async applyBoost(userId, serverId, serverAttributes, boostType, duration, options = {}) {
+    const skipCharge = options?.skipCharge === true;
     try {
       // Validate boost type
       const boostConfig = this.BOOST_TYPES[boostType];
@@ -272,16 +266,19 @@ class BoostManager {
         throw new BoostError('Invalid duration', 'INVALID_DURATION');
       }
 
-      // Check user has enough coins
-      const user = await this.db.user.findUnique({
-        where: { id: userId },
-        select: { coins: true }
-      });
-      const userCoins = user?.coins ?? 0;
-      const boostPrice = boostConfig.prices[duration];
+      const boostPrice = skipCharge ? 0 : boostConfig.prices[duration];
 
-      if (userCoins < boostPrice) {
-        throw new BoostError('Insufficient coins', 'INSUFFICIENT_COINS');
+      // Check user has enough coins
+      if (boostPrice > 0) {
+        const user = await this.db.user.findUnique({
+          where: { id: userId },
+          select: { coins: true }
+        });
+        const userCoins = user?.coins ?? 0;
+
+        if (userCoins < boostPrice) {
+          throw new BoostError('Insufficient coins', 'INSUFFICIENT_COINS');
+        }
       }
 
       // Check if server already has this type of boost active
@@ -309,26 +306,25 @@ class BoostManager {
       const durationInHours = parseInt(duration.replace('h', ''));
       const durationMs = durationInHours * 60 * 60 * 1000;
 
-      // Apply boost to server via Pterodactyl API
+      // Apply boost to server via Skyport Application API
       const newLimits = {
         memory: initialLimits.memory + appliedChange.memory,
         cpu: initialLimits.cpu + appliedChange.cpu,
         disk: initialLimits.disk + appliedChange.disk
       };
 
-      const success = await this.updateServerResources(serverId, newLimits);
-
-      if (!success) {
-        throw new BoostError('Failed to update server resources', 'UPDATE_FAILED');
-      }
-
-      // Deduct coins from user and create boost record in a transaction
-      const [updatedUser, boost] = await this.db.$transaction([
-        this.db.user.update({
-          where: { id: userId },
-          data: { coins: { decrement: boostPrice } }
-        }),
-        this.db.boost.create({
+      const { nextUser: updatedUser, createdBoost: boost } = await this.db.$transaction(async (tx) => {
+        if (boostPrice > 0) {
+          const debited = await tx.user.updateMany({
+            where: { id: userId, coins: { gte: boostPrice } },
+            data: { coins: { decrement: boostPrice } }
+          });
+          if (debited.count !== 1) {
+            throw new BoostError('Insufficient coins', 'INSUFFICIENT_COINS');
+          }
+        }
+        const nextUser = await tx.user.findUnique({ where: { id: userId }, select: { coins: true } });
+        const createdBoost = await tx.boost.create({
           data: {
             userId,
             serverId,
@@ -336,7 +332,7 @@ class BoostManager {
             boostType,
             duration,
             durationMs,
-            price: boostPrice,
+            price: boostConfig.prices[duration],
             status: 'active',
             appliedAt: new Date(),
             expiresAt: new Date(Date.now() + durationMs),
@@ -345,8 +341,21 @@ class BoostManager {
             diskDelta: appliedChange.disk,
             initialLimits: JSON.stringify(initialLimits)
           }
-        })
-      ]);
+        });
+        return { nextUser, createdBoost };
+      });
+
+      const success = await this.updateServerResources(serverId, newLimits);
+
+      if (!success) {
+        await this.db.$transaction([
+          ...(boostPrice > 0
+            ? [this.db.user.update({ where: { id: userId }, data: { coins: { increment: boostPrice } } })]
+            : []),
+          this.db.boost.update({ where: { id: boost.id }, data: { status: 'failed' } })
+        ]);
+        throw new BoostError('Failed to update server resources', 'UPDATE_FAILED');
+      }
 
       const formattedBoost = {
         ...boost,
@@ -405,21 +414,27 @@ class BoostManager {
       const refundPercent = (remaining / total) * 0.5;
       const refundAmount = Math.floor(boost.price * refundPercent);
 
-      // Revert server resources
+      // Revert server resources before committing cancellation/refund so a Skyport error keeps the boost active for retry
       const initialResources = JSON.parse(boost.initialLimits);
-      await this.revertServerResources(serverId, initialResources);
+      const reverted = await this.revertServerResources(serverId, initialResources);
+      if (!reverted) {
+        throw new BoostError('Failed to revert server resources', 'UPDATE_FAILED');
+      }
 
-      // Update boost status and user balance in transaction
-      const [updatedUser] = await this.db.$transaction([
-        this.db.user.update({
+      // Atomically claim cancellation before refunding so concurrent calls cannot double-refund
+      const updatedUser = await this.db.$transaction(async (tx) => {
+        const claimed = await tx.boost.updateMany({
+          where: { id: boostId, userId, status: 'active' },
+          data: { status: 'cancelled' }
+        });
+        if (claimed.count !== 1) {
+          throw new BoostError('Boost already cancelled or expired', 'BOOST_NOT_FOUND');
+        }
+        return tx.user.update({
           where: { id: userId },
           data: { coins: { increment: refundAmount } }
-        }),
-        this.db.boost.update({
-          where: { id: boostId },
-          data: { status: 'cancelled' }
-        })
-      ]);
+        });
+      });
 
       // Log cancellation
       await this.logBoostActivity(userId, serverId, 'cancelled', {
@@ -569,12 +584,16 @@ class BoostManager {
       const durationInHours = parseInt(duration.replace('h', ''));
       const durationMs = durationInHours * 60 * 60 * 1000;
 
-      const [updatedUser, boost] = await this.db.$transaction([
-        this.db.user.update({
-          where: { id: userId },
+      const { updatedUser, boost } = await this.db.$transaction(async (tx) => {
+        const debited = await tx.user.updateMany({
+          where: { id: userId, coins: { gte: boostPrice } },
           data: { coins: { decrement: boostPrice } }
-        }),
-        this.db.boost.create({
+        });
+        if (debited.count !== 1) {
+          throw new BoostError('Insufficient coins', 'INSUFFICIENT_COINS');
+        }
+        const nextUser = await tx.user.findUnique({ where: { id: userId }, select: { coins: true } });
+        const createdBoost = await tx.boost.create({
           data: {
             userId,
             serverId,
@@ -587,8 +606,9 @@ class BoostManager {
             scheduledFor: new Date(scheduledTime),
             initialLimits: JSON.stringify(serverAttributes.limits)
           }
-        })
-      ]);
+        });
+        return { updatedUser: nextUser, boost: createdBoost };
+      });
 
       const formattedBoost = {
         ...boost,
@@ -646,17 +666,20 @@ class BoostManager {
         throw new BoostError('Scheduled boost not found', 'BOOST_NOT_FOUND');
       }
 
-      // Refund full amount and update status in transaction
-      const [updatedUser] = await this.db.$transaction([
-        this.db.user.update({
+      // Atomically claim scheduled cancellation before refunding
+      const updatedUser = await this.db.$transaction(async (tx) => {
+        const claimed = await tx.boost.updateMany({
+          where: { id: scheduledBoostId, userId, status: 'scheduled' },
+          data: { status: 'cancelled' }
+        });
+        if (claimed.count !== 1) {
+          throw new BoostError('Scheduled boost already cancelled or applied', 'BOOST_NOT_FOUND');
+        }
+        return tx.user.update({
           where: { id: userId },
           data: { coins: { increment: boost.price } }
-        }),
-        this.db.boost.update({
-          where: { id: scheduledBoostId },
-          data: { status: 'cancelled' }
-        })
-      ]);
+        });
+      });
 
       // Log cancellation
       await this.logBoostActivity(userId, boost.serverId, 'scheduled_cancelled', {
@@ -747,31 +770,18 @@ class BoostManager {
     }
   }
 
-  // Helper function to update server resources via Pterodactyl API
+  // Helper function to update server resources via Skyport Application API
   async updateServerResources(serverId, newLimits) {
     try {
-      // Fetch current server details to get required fields that we shouldn't change or need to preserve
-      const serverResponse = await pteroApi.get(`/api/application/servers/${serverId}`);
-      const server = serverResponse.data.attributes;
-
-      await pteroApi.patch(`/api/application/servers/${serverId}/build`, {
-        allocation: server.allocation,
-        memory: newLimits.memory,
-        swap: server.limits.swap || 0,
-        disk: newLimits.disk,
-        io: server.limits.io || 500,
-        cpu: newLimits.cpu,
-        threads: server.limits.threads || null,
-        feature_limits: {
-          databases: server.feature_limits.databases,
-          allocations: server.feature_limits.allocations,
-          backups: server.feature_limits.backups
-        }
+      await skyport.application.servers.updateResources(serverId, {
+        memory_mib: newLimits.memory,
+        disk_mib: newLimits.disk,
+        cpu_limit: newLimits.cpu,
       });
-
       return true;
     } catch (err) {
-      console.error('[BOOST] Error updating server resources:', JSON.stringify(err.response?.data || err.message));
+      const parsed = extractSkyportError(err);
+      console.error("[BOOST] Error updating server resources:", parsed.message);
       return false;
     }
   }
@@ -871,12 +881,12 @@ module.exports.load = function (app, db) {
   });
 
   // Get boost history
-  app.get('/api/boosts/history', validate(schemas.emptyPayload, 'query'), boostsEnabled, async (req, res) => {
+  app.get('/api/boosts/history', validate(schemas.boostHistoryQuery, 'query'), boostsEnabled, async (req, res) => {
     try {
       if (!authz.hasUserSession(req)) return res.status(401).json({ error: 'Unauthorized' });
 
       const userId = authz.getSessionUser(req).id;
-      const limit = req.query.limit ? parseInt(req.query.limit) : 20;
+      const limit = req.query.limit ? Number(req.query.limit) : 20;
 
       const history = await boostManager.getBoostHistory(userId, limit);
 
@@ -897,35 +907,34 @@ module.exports.load = function (app, db) {
 
       // Fetch server info to get current resources
       try {
-        const serverInfoResponse = await pteroApi.get(`/api/application/servers/${serverId}`);
-        const serverInfo = serverInfoResponse.data;
+        const rawServer = await skyport.application.servers.get(serverId);
+        const serverInfo = adaptApplicationServer(rawServer);
 
-        // Verify server ownership
         const user = await db.user.findUnique({
           where: { id: userId },
-          select: { pterodactylId: true }
+          select: { skyportId: true },
         });
 
-        if (serverInfo.attributes.user !== user?.pterodactylId) {
-          return res.status(403).json({ error: 'You do not own this server', code: 'NOT_OWNER' });
+        if (serverInfo.attributes.user_id !== user?.skyportId) {
+          return res.status(403).json({ error: "You do not own this server", code: "NOT_OWNER" });
         }
 
         const result = await boostManager.applyBoost(
           userId,
-          serverId,
+          String(serverInfo.attributes.id),
           serverInfo.attributes,
           boostType,
-          duration
+          duration,
         );
 
         res.json({
           success: true,
           boost: result.boost,
-          newBalance: result.newBalance
+          newBalance: result.newBalance,
         });
       } catch (error) {
-        if (error.response?.status === 404) {
-          return res.status(404).json({ error: 'Server not found', code: 'SERVER_NOT_FOUND' });
+        if (extractSkyportError(error).status === 404) {
+          return res.status(404).json({ error: "Server not found", code: "SERVER_NOT_FOUND" });
         }
         throw error;
       }
@@ -1001,36 +1010,35 @@ module.exports.load = function (app, db) {
 
       // Fetch server info to get current resources
       try {
-        const serverInfoResponse = await pteroApi.get(`/api/application/servers/${serverId}`);
-        const serverInfo = serverInfoResponse.data;
+        const rawServer = await skyport.application.servers.get(serverId);
+        const serverInfo = adaptApplicationServer(rawServer);
 
-        // Verify server ownership
         const user = await db.user.findUnique({
           where: { id: userId },
-          select: { pterodactylId: true }
+          select: { skyportId: true },
         });
 
-        if (serverInfo.attributes.user !== user?.pterodactylId) {
-          return res.status(403).json({ error: 'You do not own this server', code: 'NOT_OWNER' });
+        if (serverInfo.attributes.user_id !== user?.skyportId) {
+          return res.status(403).json({ error: "You do not own this server", code: "NOT_OWNER" });
         }
 
         const result = await boostManager.scheduleBoost(
           userId,
-          serverId,
+          String(serverInfo.attributes.id),
           serverInfo.attributes,
           boostType,
           duration,
-          startTime
+          startTime,
         );
 
         res.json({
           success: true,
           scheduledBoost: result.scheduledBoost,
-          newBalance: result.newBalance
+          newBalance: result.newBalance,
         });
       } catch (error) {
-        if (error.response?.status === 404) {
-          return res.status(404).json({ error: 'Server not found', code: 'SERVER_NOT_FOUND' });
+        if (extractSkyportError(error).status === 404) {
+          return res.status(404).json({ error: "Server not found", code: "SERVER_NOT_FOUND" });
         }
         throw error;
       }
@@ -1068,7 +1076,10 @@ module.exports.load = function (app, db) {
   });
 
   // Initialize the scheduled boost processor
+  let isProcessingScheduledBoosts = false;
   const processScheduledBoosts = async () => {
+    if (isProcessingScheduledBoosts) return;
+    isProcessingScheduledBoosts = true;
     try {
       const dueBoosts = await db.boost.findMany({
         where: {
@@ -1080,26 +1091,28 @@ module.exports.load = function (app, db) {
       if (dueBoosts.length > 0) {
         // Process each due boost
         for (const boost of dueBoosts) {
+          let claimedForProcessing = false;
           try {
-            // Fetch server info
-            const serverInfoResponse = await pteroApi.get(`/api/application/servers/${boost.serverId}`);
-            const serverInfo = serverInfoResponse.data;
+            const claim = await db.boost.updateMany({
+              where: { id: boost.id, status: 'scheduled' },
+              data: { status: 'processing' },
+            });
+            if (claim.count !== 1) continue;
+            claimedForProcessing = true;
 
-            // Apply the boost
+            // Fetch server info
+            const rawServer = await skyport.application.servers.get(boost.serverId);
+            const serverInfo = adaptApplicationServer(rawServer);
+
+            // Apply the boost without charging a second time (paid at schedule time)
             await boostManager.applyBoost(
               boost.userId,
               boost.serverId,
               serverInfo.attributes,
               boost.boostType,
-              boost.duration
+              boost.duration,
+              { skipCharge: true },
             );
-
-            //update original scheduled boost record to avoid double-processing (applyBoost creates a NEW active boost record)
-            //applyBoost in the old version used to just set the status? 
-            //Looking at applyBoost, it created a new ID
-            //in original code, applyBoost was called and it created a NEW record in active-boosts
-            //then it logged scheduled_applied
-            //the scheduled boost was removed from scheduled-boosts array
 
             await db.boost.update({
               where: { id: boost.id },
@@ -1115,20 +1128,25 @@ module.exports.load = function (app, db) {
           } catch (err) {
             console.error(`[BOOST] Error applying scheduled boost:`, err);
 
-            // Refund the user
-            await db.user.update({
-              where: { id: boost.userId },
-              data: { coins: { increment: boost.price } }
-            });
-
-            await db.boost.update({
-              where: { id: boost.id },
-              data: { status: 'failed' }
-            });
+            if (claimedForProcessing) {
+              // Refund the user inside a transaction only for the row claimed by this run
+              await db.$transaction(async (tx) => {
+                const failedClaim = await tx.boost.updateMany({
+                  where: { id: boost.id, status: 'processing' },
+                  data: { status: 'failed' }
+                });
+                if (failedClaim.count === 1) {
+                  await tx.user.update({
+                    where: { id: boost.userId },
+                    data: { coins: { increment: boost.price } }
+                  });
+                }
+              });
+            }
 
             await boostManager.logBoostActivity(boost.userId, boost.serverId, 'scheduled_failed', {
               reason: err.message || 'Unknown error',
-              refundAmount: boost.price,
+              refundAmount: claimedForProcessing ? boost.price : 0,
               ...boost,
               initialLimits: JSON.parse(boost.initialLimits)
             });
@@ -1137,6 +1155,8 @@ module.exports.load = function (app, db) {
       }
     } catch (err) {
       console.error('[BOOST] Error processing scheduled boosts:', err);
+    } finally {
+      isProcessingScheduledBoosts = false;
     }
   };
 

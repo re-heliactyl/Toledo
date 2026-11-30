@@ -11,9 +11,30 @@ const { z } = require('zod');
 const { extendZodWithOpenApi } = require('@asteasolutions/zod-to-openapi');
 extendZodWithOpenApi(z);
 const net = require('net');
+const { THEME_IDS } = require('./themes');
 
 /**
- * Create validation middleware from Zod schema
+ * Apply parsed/coerced data back onto the Express request object
+ * @param {Object} req - Express request object
+ * @param {'body'|'query'|'params'} target - Request property to update
+ * @param {unknown} data - Validated data
+ */
+function applyValidatedTarget(req, target, data) {
+  if (target === 'query') {
+    req.validatedQuery = data;
+    Object.defineProperty(req, 'query', {
+      value: data,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    return;
+  }
+  req[target] = data;
+}
+
+/**
+ * Create validation middleware for request body, query, or params
  * @param {z.ZodSchema} schema - Zod schema to validate against
  * @param {'body'|'query'|'params'} target - Request property to validate
  * @returns {Function} Express middleware
@@ -34,7 +55,7 @@ function validate(schema, target = 'body') {
     }
 
     // Replace with parsed/coerced data
-    req[target] = result.data;
+    applyValidatedTarget(req, target, result.data);
     if (typeof next === "function") next();
   };
 }
@@ -58,7 +79,7 @@ function validateMultiple(schemas) {
           code: issue.code
         })));
       } else {
-        req[target] = result.data;
+        applyValidatedTarget(req, target, result.data);
       }
     }
 
@@ -76,6 +97,16 @@ function validateMultiple(schemas) {
 // ============================================
 // Common Validation Schemas
 // ============================================
+
+const discountCodeField = z.string()
+  .trim()
+  .min(3, 'Promo code must be at least 3 characters')
+  .max(32, 'Promo code must be at most 32 characters')
+  .regex(/^[A-Za-z0-9_-]+$/, 'Promo code may only contain letters, digits, - and _');
+
+const isoDateField = z.string().refine((v) => !Number.isNaN(Date.parse(v)), {
+  message: 'Must be a valid ISO 8601 date'
+});
 
 const schemas = {
   // Store purchases
@@ -189,8 +220,11 @@ const schemas = {
       .optional(),
     serverId: z.string()
       .regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format')
+      .optional(),
+    idOrIdentifier: z.string()
+      .regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format')
       .optional()
-  }).refine(data => Boolean(data.id || data.serverId), {
+  }).refine(data => Boolean(data.id || data.serverId || data.idOrIdentifier), {
     message: 'Server ID is required'
   }),
 
@@ -301,10 +335,11 @@ const schemas = {
   }),
 
   eggBatch: z.object({
-    ids: z.array(z.string().trim()).min(1, 'At least one egg ID is required'),
-    action: z.enum(['enable', 'disable', 'delete'], {
-      errorMap: () => ({ message: 'Action must be: enable, disable, or delete' })
-    })
+    ids: z.array(z.string().trim().min(1, 'Cargo ID cannot be empty')).min(1, 'At least one cargo ID is required'),
+    action: z.enum(['enable', 'disable', 'delete', 'setCategory', 'setMinimum'], {
+      errorMap: () => ({ message: 'Action must be: enable, disable, delete, setCategory, or setMinimum' })
+    }),
+    data: z.record(z.unknown()).optional()
   }),
 
   eggCategory: z.object({
@@ -332,14 +367,15 @@ const schemas = {
 
   nodeConfigUpdate: z.object({
     enabled: z.boolean().optional(),
-    goldOnly: z.boolean().optional()
+    goldOnly: z.boolean().optional(),
+    maxServers: z.union([z.null(), z.coerce.number().int().min(0).max(2147483647)]).optional()
   }),
 
   // Boost management
   boostApply: z.object({
-    serverId: z.string({ required_error: 'Server ID is required' }).min(1),
-    boostType: z.enum(['performance', 'cpu', 'memory'], {
-      errorMap: () => ({ message: 'Boost type must be: performance, cpu, or memory' })
+    serverId: z.string({ required_error: 'Server ID is required' }).trim().min(1),
+    boostType: z.enum(['performance', 'cpu', 'memory', 'storage', 'extreme'], {
+      errorMap: () => ({ message: 'Boost type must be: performance, cpu, memory, storage, or extreme' })
     }),
     duration: z.enum(['1h', '3h', '6h', '12h', '24h'], {
       errorMap: () => ({ message: 'Duration must be: 1h, 3h, 6h, 12h, or 24h' })
@@ -347,26 +383,26 @@ const schemas = {
   }),
 
   boostServer: z.object({
-    serverId: z.string({ required_error: 'Server ID is required' }).min(1)
+    serverId: z.string({ required_error: 'Server ID is required' }).trim().min(1)
   }),
 
   boostCancel: z.object({
-    serverId: z.string({ required_error: 'Server ID is required' }).min(1),
-    boostId: z.string({ required_error: 'Boost ID is required' }).min(1)
+    serverId: z.string({ required_error: 'Server ID is required' }).trim().min(1),
+    boostId: z.string({ required_error: 'Boost ID is required' }).trim().min(1)
   }),
 
   boostExtend: z.object({
-    serverId: z.string({ required_error: 'Server ID is required' }).min(1),
-    boostId: z.string({ required_error: 'Boost ID is required' }).min(1),
+    serverId: z.string({ required_error: 'Server ID is required' }).trim().min(1),
+    boostId: z.string({ required_error: 'Boost ID is required' }).trim().min(1),
     additionalDuration: z.enum(['1h', '3h', '6h', '12h', '24h'], {
       errorMap: () => ({ message: 'Duration must be: 1h, 3h, 6h, 12h, or 24h' })
     })
   }),
 
   boostSchedule: z.object({
-    serverId: z.string({ required_error: 'Server ID is required' }).min(1),
-    boostType: z.enum(['performance', 'cpu', 'memory'], {
-      errorMap: () => ({ message: 'Boost type must be: performance, cpu, or memory' })
+    serverId: z.string({ required_error: 'Server ID is required' }).trim().min(1),
+    boostType: z.enum(['performance', 'cpu', 'memory', 'storage', 'extreme'], {
+      errorMap: () => ({ message: 'Boost type must be: performance, cpu, memory, storage, or extreme' })
     }),
     duration: z.enum(['1h', '3h', '6h', '12h', '24h'], {
       errorMap: () => ({ message: 'Duration must be: 1h, 3h, 6h, 12h, or 24h' })
@@ -377,20 +413,21 @@ const schemas = {
   }),
 
   boostCancelScheduled: z.object({
-    scheduledBoostId: z.string({ required_error: 'Scheduled boost ID is required' }).min(1)
+    scheduledBoostId: z.string({ required_error: 'Scheduled boost ID is required' }).trim().min(1)
   }),
 
   // Authentication
   authRegister: z.object({
     username: z.string({ required_error: 'Username is required' })
+      .trim()
       .min(3, 'Username must be at least 3 characters')
       .max(32, 'Username cannot exceed 32 characters')
-      .regex(/^[a-zA-Z0-9_]+$/, 'Username can only contain letters, numbers, and underscores')
-      .trim(),
+      .regex(/^[a-zA-Z0-9_]+$/, 'Username can only contain letters, numbers, and underscores'),
     email: z.string({ required_error: 'Email is required' })
+      .trim()
+      .toLowerCase()
       .email('Invalid email format')
-      .max(255, 'Email cannot exceed 255 characters')
-      .trim(),
+      .max(255, 'Email cannot exceed 255 characters'),
     password: z.string({ required_error: 'Password is required' })
       .min(12, 'Password must be at least 12 characters')
       .max(128, 'Password cannot exceed 128 characters')
@@ -398,22 +435,22 @@ const schemas = {
       .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
       .regex(/[0-9]/, 'Password must contain at least one number')
       .regex(/[^A-Za-z0-9]/, 'Password must contain at least one special character'),
-    firstName: z.string().max(50).trim().optional(),
-    lastName: z.string().max(50).trim().optional()
+    firstName: z.string().trim().max(50).optional(),
+    lastName: z.string().trim().max(50).optional()
   }),
 
   authLogin: z.object({
-    email: z.string({ required_error: 'Email is required' }).email('Invalid email format').trim(),
+    email: z.string({ required_error: 'Email is required' }).trim().toLowerCase().email('Invalid email format'),
     password: z.string({ required_error: 'Password is required' }).min(1, 'Password is required'),
     remember: z.boolean().optional()
   }),
 
   authResetRequest: z.object({
-    email: z.string({ required_error: 'Email is required' }).email('Invalid email format').trim()
+    email: z.string({ required_error: 'Email is required' }).trim().toLowerCase().email('Invalid email format')
   }),
 
   authResetPassword: z.object({
-    token: z.string({ required_error: 'Token is required' }).min(1).trim(),
+    token: z.string({ required_error: 'Token is required' }).trim().min(1),
     password: z.string({ required_error: 'Password is required' })
       .min(12, 'Password must be at least 12 characters')
       .max(128, 'Password cannot exceed 128 characters')
@@ -424,7 +461,7 @@ const schemas = {
   }),
 
   authMagicLink: z.object({
-    email: z.string({ required_error: 'Email is required' }).email('Invalid email format').trim()
+    email: z.string({ required_error: 'Email is required' }).trim().toLowerCase().email('Invalid email format')
   }),
 
   // 2FA
@@ -438,19 +475,27 @@ const schemas = {
     currentPassword: z.string({ required_error: 'Current password is required' }).min(1, 'Current password is required')
   }),
 
-  // Password change (with current password)
+  // Password change (with current password) — satisfies Skyport Password::default()
   passwordChange: z.object({
     currentPassword: z.string({ required_error: 'Current password is required' }).min(1),
     newPassword: z.string({ required_error: 'New password is required' })
-      .min(8, 'Password must be at least 8 characters')
+      .min(12, 'Password must be at least 12 characters')
       .max(128, 'Password cannot exceed 128 characters')
+      .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
+      .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
+      .regex(/[0-9]/, 'Password must contain at least one number')
+      .regex(/[^A-Za-z0-9]/, 'Password must contain at least one special character')
   }),
 
   // Direct password change (no current password required - uses session)
   passwordChangeDirect: z.object({
     password: z.string({ required_error: 'Password is required' })
-      .min(8, 'Password must be at least 8 characters')
-      .max(128, 'Password cannot exceed 128 characters'),
+      .min(12, 'Password must be at least 12 characters')
+      .max(128, 'Password cannot exceed 128 characters')
+      .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
+      .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
+      .regex(/[0-9]/, 'Password must contain at least one number')
+      .regex(/[^A-Za-z0-9]/, 'Password must contain at least one special character'),
     confirmPassword: z.string({ required_error: 'Password confirmation is required' })
       .min(1, 'Password confirmation is required')
   }).refine((data) => data.password === data.confirmPassword, {
@@ -461,9 +506,9 @@ const schemas = {
   // Server management
   serverRename: z.object({
     name: z.string({ required_error: 'Server name is required' })
+      .trim()
       .min(1, 'Server name cannot be empty')
       .max(100, 'Server name cannot exceed 100 characters')
-      .trim()
   }),
 
   serverPower: z.object({
@@ -474,65 +519,116 @@ const schemas = {
 
   serverCommand: z.object({
     command: z.string({ required_error: 'Command is required' })
+      .trim()
       .min(1, 'Command cannot be empty')
       .max(1000, 'Command cannot exceed 1000 characters')
-      .trim()
   }),
 
   // File management
   fileDelete: z.object({
     root: z.string().trim().optional(),
-    files: z.array(z.string().trim()).min(1, 'At least one file path is required')
+    files: z.array(z.string().trim().min(1)).min(1, 'At least one file path is required')
   }),
 
   fileCompress: z.object({
     root: z.string().trim().optional(),
-    files: z.array(z.string().trim()).min(1, 'At least one file path is required')
+    files: z.array(z.string().trim().min(1)).min(1, 'At least one file path is required'),
+    name: z.string().trim().max(255).regex(/^[^/\\]+$/, 'Archive name cannot contain / or \\').refine((v) => v !== '.' && v !== '..', 'Invalid archive name').optional()
   }),
 
   fileDecompress: z.object({
     root: z.string().trim().optional(),
-    file: z.string({ required_error: 'File path is required' }).min(1).trim()
+    file: z.string({ required_error: 'File path is required' }).trim().min(1)
   }),
 
   fileWrite: z.object({
-    file: z.string({ required_error: 'File path is required' }).min(1).trim(),
+    file: z.string({ required_error: 'File path is required' }).trim().min(1),
     content: z.string({ required_error: 'Content is required' })
+  }),
+
+  fileCreateFile: z.object({
+    root: z.string().trim().optional(),
+    path: z.string().trim().optional(),
+    name: z.string({ required_error: 'File name is required' })
+      .trim()
+      .min(1, 'File name cannot be empty')
+      .max(255, 'File name cannot exceed 255 characters')
+      .regex(/^[^/\\]+$/, 'File name cannot contain / or \\')
+      .refine((v) => v !== '.' && v !== '..', 'File name cannot be . or ..')
   }),
 
   fileCreateFolder: z.object({
     root: z.string().trim().optional(),
+    path: z.string().trim().optional(),
     name: z.string({ required_error: 'Folder name is required' })
+      .trim()
       .min(1, 'Folder name cannot be empty')
       .max(255, 'Folder name cannot exceed 255 characters')
       .regex(/^[^/\\]+$/, 'Folder name cannot contain / or \\')
+      .refine((v) => v !== '.' && v !== '..', 'Folder name cannot be . or ..')
+  }),
+
+  fileMove: z.object({
+    paths: z.array(z.string().trim().min(1)).min(1, 'At least one file path is required'),
+    destination: z.string({ required_error: 'Destination path is required' }).trim()
+  }),
+
+  filePermissions: z.object({
+    paths: z.array(z.string().trim().min(1)).min(1, 'At least one file path is required'),
+    permissions: z.string({ required_error: 'Permissions are required' })
       .trim()
+      .regex(/^[0-7]{3,4}$/, 'Permissions must be a valid 3- or 4-digit octal mode (e.g. 644, 755)')
   }),
 
   // Subuser management
   subuserCreate: z.object({
-    email: z.string({ required_error: 'Email is required' }).email('Invalid email format').trim(),
-    permissions: z.array(z.string().trim()).min(1, 'At least one permission is required').optional()
+    email: z.string({ required_error: 'Email is required' }).trim().toLowerCase().email('Invalid email format'),
+    permissions: z.array(z.string().trim().min(1)).min(1, 'At least one permission is required').optional()
+  }),
+
+  subuserUpdate: z.object({
+    permissions: z.array(z.string().trim().min(1)).min(1, 'At least one permission is required')
   }),
 
   // Admin user management
   adminCreateUser: z.object({
     username: z.string({ required_error: 'Username is required' })
+      .trim()
       .min(3, 'Username must be at least 3 characters')
       .max(32, 'Username cannot exceed 32 characters')
-      .trim(),
-    email: z.string({ required_error: 'Email is required' }).email('Invalid email format').trim(),
-    first_name: z.string().max(50).trim().optional(),
-    last_name: z.string().max(50).trim().optional(),
-    password: z.string().min(8, 'Password must be at least 8 characters').optional()
+      .optional(),
+    name: z.string().trim().min(1).max(100).optional(),
+    email: z.string({ required_error: 'Email is required' }).trim().toLowerCase().email('Invalid email format'),
+    first_name: z.string().trim().max(50).optional(),
+    last_name: z.string().trim().max(50).optional(),
+    is_admin: z.boolean().optional(),
+    password: z.string()
+      .min(12, 'Password must be at least 12 characters')
+      .max(128, 'Password cannot exceed 128 characters')
+      .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
+      .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
+      .regex(/[0-9]/, 'Password must contain at least one number')
+      .regex(/[^A-Za-z0-9]/, 'Password must contain at least one special character')
+      .optional()
+  }).refine(data => Boolean(data.username || data.name || data.first_name), {
+    message: 'Username or name is required'
   }),
 
   adminUpdateUser: z.object({
-    email: z.string().email('Invalid email format').trim().optional(),
-    username: z.string().min(3).max(32).trim().optional(),
-    first_name: z.string().max(50).trim().optional(),
-    last_name: z.string().max(50).trim().optional(),
-    password: z.string().min(8).optional()
+    email: z.string().trim().toLowerCase().email('Invalid email format').optional(),
+    username: z.string().trim().min(3).max(32).optional(),
+    name: z.string().trim().min(1).max(100).optional(),
+    first_name: z.string().trim().max(50).optional(),
+    last_name: z.string().trim().max(50).optional(),
+    is_admin: z.boolean().optional(),
+    password: z.string()
+      .min(12, 'Password must be at least 12 characters')
+      .max(128, 'Password cannot exceed 128 characters')
+      .regex(/[A-Z]/, 'Password must contain at least one uppercase letter')
+      .regex(/[a-z]/, 'Password must contain at least one lowercase letter')
+      .regex(/[0-9]/, 'Password must contain at least one number')
+      .regex(/[^A-Za-z0-9]/, 'Password must contain at least one special character')
+      .optional()
   }),
 
   adminBanUser: z.object({
@@ -582,7 +678,8 @@ const schemas = {
   // Coin package purchase
   purchaseCoins: z.object({
     package_id: z.number({ invalid_type_error: 'Package ID must be a number' })
-      .int('Package ID must be a whole number')
+      .int('Package ID must be a whole number'),
+    discount_code: discountCodeField.optional()
   }),
 
   // Ticket status update
@@ -601,10 +698,33 @@ const schemas = {
 
   // Staking
   stakingCreate: z.object({
-    planId: z.string({ required_error: 'Plan ID is required' }).min(1, 'Plan ID cannot be empty').trim(),
+    planId: z.string({ required_error: 'Plan ID is required' }).trim().min(1, 'Plan ID cannot be empty'),
     amount: z.number({ required_error: 'Amount is required', invalid_type_error: 'Amount must be a number' })
+      .int('Amount must be a whole number of coins')
       .positive('Amount must be positive')
-      .min(0.01, 'Amount must be at least 0.01')
+      .min(1, 'Amount must be at least 1')
+  }),
+
+  stakeIdParam: z.object({
+    stakeId: z.string({ required_error: 'Stake ID is required' }).trim().min(1)
+  }),
+
+  stakingCalcQuery: z.object({
+    planId: z.string().trim().min(1).optional(),
+    amount: z.coerce.number().int().min(1).optional()
+  }).passthrough(),
+
+  boostHistoryQuery: z.object({
+    limit: z.coerce.number().int().min(1).max(200).optional()
+  }).passthrough(),
+
+  serverSuspend: z.object({
+    reason: z.string().trim().max(500).optional()
+  }).optional().default({}),
+
+  afkConfigUpdate: z.object({
+    enabled: z.boolean().optional(),
+    dailyCap: z.coerce.number().int().min(0).max(10000).optional()
   }),
 
   // Passkey registration
@@ -656,9 +776,77 @@ const schemas = {
     port: z.number({ required_error: 'Port is required' }).int().min(1).max(65535)
   }),
 
-  // Files copy
+  // Files copy (supports Skyport-native { paths, destination } and legacy { location })
   filesCopy: z.object({
-    location: z.string({ required_error: 'Location path is required' }).min(1).trim()
+    location: z.string().trim().min(1).optional(),
+    paths: z.array(z.string().trim().refine((val) => {
+      const cleaned = val.replace(/^\/+|\/+$/g, '');
+      return cleaned.length > 0 && cleaned !== '.';
+    }, 'Copy source path cannot be empty or root')).min(1).optional(),
+    destination: z.string().trim().optional()
+  }).refine(data => Boolean(data.location || (data.paths && data.paths.length > 0 && data.destination !== undefined)), {
+    message: 'Either location or paths with destination is required'
+  }),
+
+  // Server backup creation (Skyport accepts optional custom name)
+  backupCreate: z.object({
+    name: z.string().max(255).trim().optional()
+  }).optional().default({}),
+
+  // Server Docker image update (validated against Cargo docker_images in Skyport)
+  dockerImageUpdate: z.object({
+    docker_image: z.string({ required_error: 'Docker image is required' }).trim().min(1).max(255)
+  }),
+
+  // Server startup command override update (forwarded to Skyport Application API; null/empty resets to Cargo default)
+  startupCommandUpdate: z.object({
+    startup_command: z
+      .string({ invalid_type_error: 'Startup command must be a string' })
+      .max(1000, 'Startup command cannot exceed 1000 characters')
+      .trim()
+      .nullable()
+  }),
+
+  // Server database creation (Skyport native)
+  databaseCreate: z.object({
+    database: z.string({ required_error: 'Database name is required' })
+      .min(1, 'Database name cannot be empty')
+      .max(64, 'Database name cannot exceed 64 characters')
+      .regex(/^[a-zA-Z0-9_]+$/, 'Database name may only contain letters, numbers, and underscores')
+      .trim(),
+    remote: z.string().max(255).trim().optional(),
+    database_host_id: z.coerce.number({ invalid_type_error: 'Database host ID must be a number' }).int().positive()
+  }),
+
+  databaseIdParam: z.object({
+    id: z.string().regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format'),
+    databaseId: z.coerce.number().int().positive('Database ID must be a positive integer')
+  }),
+
+  // Server firewall rules (Skyport native)
+  firewallRuleCreate: z.object({
+    direction: z.enum(['inbound', 'outbound']),
+    action: z.enum(['allow', 'deny']),
+    protocol: z.enum(['tcp', 'udp', 'icmp']),
+    source: z.string({ required_error: 'Source CIDR or IP is required' }).min(1).max(255).trim(),
+    port_start: z.coerce.number().int().min(1).max(65535).nullable().optional(),
+    port_end: z.coerce.number().int().min(1).max(65535).nullable().optional(),
+    notes: z.string().max(255).trim().nullable().optional()
+  }),
+
+  firewallRuleIdParam: z.object({
+    id: z.string().regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format'),
+    ruleId: z.coerce.number().int().positive('Rule ID must be a positive integer')
+  }),
+
+  allocationIdParam: z.object({
+    id: z.string().regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format'),
+    allocationId: z.coerce.number().int().positive('Allocation ID must be a positive integer')
+  }),
+
+  subuserIdParam: z.object({
+    id: z.string().regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format'),
+    userId: z.string({ required_error: 'User ID is required' }).trim().regex(/^\d+$/, 'Subuser ID must be a positive integer')
   }),
 
   // Plugin install
@@ -725,7 +913,7 @@ const schemas = {
  
    // Subdomain deletion params
    subdomainIdParam: z.object({
-     id: z.string().min(1),
+     id: z.string().regex(/^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/, 'Invalid server ID format'),
      subdomainId: z.coerce.number().int().positive()
    }),
  
@@ -815,8 +1003,61 @@ const schemas = {
    bundleCheckout: z.object({
      type: z.enum(['auto_renew', 'upgraded_pack', 'god_pack'], {
        errorMap: () => ({ message: 'Invalid bundle type' })
-     })
+     }),
+     discount_code: discountCodeField.optional()
    }),
+
+  // --- Discounts & promotions ---
+  discountQuote: z.object({
+    code: discountCodeField
+  }),
+
+  discountCreate: z.object({
+    name: z.string().trim().min(1, 'Name is required').max(80),
+    description: z.string().trim().max(280).optional().nullable(),
+    code: discountCodeField.optional().nullable(),
+    type: z.enum(['percent', 'fixed']).default('percent'),
+    value: z.number().positive('Value must be greater than 0'),
+    targets: z.array(z.enum(['auto_renew', 'upgraded_pack', 'god_pack', 'coins'])).min(1, 'Select at least one product'),
+    maxUses: z.number().int().positive().optional().nullable(),
+    newUsersOnly: z.boolean().default(false),
+    showPublicly: z.boolean().default(true),
+    stripeCheckout: z.boolean().default(false),
+    startsAt: isoDateField.optional().nullable(),
+    expiresAt: isoDateField.optional().nullable()
+  }).refine((d) => d.type !== 'percent' || d.value <= 100, {
+    message: 'A percentage discount cannot exceed 100',
+    path: ['value']
+  }).refine((d) => !d.stripeCheckout || (Boolean(d.code) && !d.newUsersOnly &&
+    d.targets.some((t) => t !== 'coins')), {
+    message: 'Only promo codes for subscription packs that are open to all customers can be used on the Stripe payment page',
+    path: ['stripeCheckout']
+  }),
+
+  discountUpdate: z.object({
+    name: z.string().trim().min(1).max(80).optional(),
+    description: z.string().trim().max(280).optional().nullable(),
+    maxUses: z.number().int().positive().optional().nullable(),
+    newUsersOnly: z.boolean().optional(),
+    showPublicly: z.boolean().optional(),
+    stripeCheckout: z.boolean().optional(),
+    isActive: z.boolean().optional(),
+    expiresAt: isoDateField.optional().nullable()
+  }),
+
+  discountIdParam: z.object({
+    id: z.string().min(1).max(64)
+  }),
+
+  adminInvoicesQuery: z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    perPage: z.coerce.number().int().min(1).max(100).default(20),
+    search: z.string().trim().max(120).optional()
+  }),
+
+  apiV5DiscountList: z.object({
+    status: z.enum(['all', 'active']).default('all')
+  }).optional(),
  
    // Referral generation
    referralGenerate: z.object({
@@ -836,8 +1077,24 @@ const schemas = {
      webhookSecret: z.string().optional()
   }),
 
+  // UI themes: ids are restricted to the code-defined registry (handlers/themes.js)
+  userThemeUpdate: z.object({
+    theme: z.enum(THEME_IDS).nullable()
+  }).strict(),
+
+  adminThemeSettingsUpdate: z.object({
+    defaultTheme: z.enum(THEME_IDS).optional(),
+    allowUserThemes: z.boolean().optional()
+  }).strict().refine(
+    (value) => value.defaultTheme !== undefined || value.allowUserThemes !== undefined,
+    { message: 'At least one theme setting must be provided' }
+  ),
+
   // Empty payload schema for trigger routes
    emptyPayload: z.object({}).passthrough().optional(),
+
+  // Raw TOML configuration payload
+  rawConfigText: z.string({ required_error: 'Config text is required' }).min(1, 'Config text cannot be empty'),
  
    // Query for file path
    filePathQuery: z.object({
@@ -919,6 +1176,22 @@ const schemas = {
     }),
     type: z.literal('public-key'),
     clientExtensionResults: z.object({}).optional()
+  }),
+
+  desktopAuthStartQuery: z.object({
+    provider: z.enum(['discord', 'passkey']),
+    port: z.coerce.number().int().min(1024).max(65535),
+    state: z.string().min(16).max(128).regex(/^[A-Za-z0-9_-]+$/),
+    code_challenge: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/)
+  }),
+
+  desktopAuthErrorQuery: z.object({
+    error: z.string().min(1).max(128).optional()
+  }),
+
+  desktopAuthExchange: z.object({
+    code: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/),
+    codeVerifier: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/)
   })
 };
 

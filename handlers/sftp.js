@@ -1,9 +1,11 @@
-const SFTP_IP_MODE_KEY = 'sftp-ip-mode';
-const DEFAULT_SFTP_IP_MODE = 'node';
-const SFTP_IP_MODES = new Set(['node', 'allocation']);
+"use strict";
+
+const SFTP_IP_MODE_KEY = "sftp-ip-mode";
+const DEFAULT_SFTP_IP_MODE = "node";
+const SFTP_IP_MODES = new Set(["node", "allocation"]);
 
 function normalizeSftpIpMode(mode) {
-  if (typeof mode !== 'string') {
+  if (typeof mode !== "string") {
     return DEFAULT_SFTP_IP_MODE;
   }
 
@@ -43,45 +45,63 @@ async function setSftpIpMode(db, mode) {
 }
 
 function getPrimaryAllocation(server) {
-  const source = server?.attributes && typeof server.attributes === 'object'
-    ? server.attributes
-    : server;
-  const allocations = source?.relationships?.allocations?.data;
+  const source =
+    server?.attributes && typeof server.attributes === "object"
+      ? server.attributes
+      : server;
 
+  if (source?.allocation && typeof source.allocation === "object") {
+    return { attributes: source.allocation };
+  }
+
+  const allocations = source?.relationships?.allocations?.data || source?.allocations;
   if (!Array.isArray(allocations) || allocations.length === 0) {
     return null;
   }
 
-  return allocations.find((allocation) => allocation?.attributes?.is_default) || allocations[0];
+  return (
+    allocations.find((allocation) => {
+      const attrs = allocation?.attributes || allocation;
+      return Boolean(attrs?.is_primary || attrs?.is_default);
+    }) || allocations[0]
+  );
 }
 
 function resolveSftpHost(server, mode) {
   const normalizedMode = normalizeSftpIpMode(mode);
-  const source = server?.attributes && typeof server.attributes === 'object'
-    ? server.attributes
-    : server;
+  const source =
+    server?.attributes && typeof server.attributes === "object"
+      ? server.attributes
+      : server;
 
-  if (normalizedMode === 'allocation') {
+  if (normalizedMode === "allocation") {
     const allocation = getPrimaryAllocation(source);
-    const allocationIp = allocation?.attributes?.ip_alias || allocation?.attributes?.ip;
+    const attrs = allocation?.attributes || allocation;
+    const allocationIp = attrs?.ip_alias || attrs?.alias || attrs?.bind_ip || attrs?.ip;
 
     if (allocationIp) {
       return allocationIp;
     }
   }
 
-  return source?.sftp_details?.ip || null;
+  return (
+    source?.sftp_details?.host ||
+    source?.sftp_details?.ip ||
+    source?.node_details?.fqdn ||
+    source?.node?.fqdn ||
+    null
+  );
 }
 
 function applySftpIpMode(server, mode) {
-  if (!server || typeof server !== 'object') {
+  if (!server || typeof server !== "object") {
     return server;
   }
 
   const normalizedMode = normalizeSftpIpMode(mode);
   const resolvedHost = resolveSftpHost(server, normalizedMode);
 
-  if (server?.attributes && typeof server.attributes === 'object') {
+  if (server?.attributes && typeof server.attributes === "object") {
     return {
       ...server,
       attributes: {
@@ -89,6 +109,7 @@ function applySftpIpMode(server, mode) {
         sftp_details: {
           ...(server.attributes.sftp_details || {}),
           ip: resolvedHost,
+          host: resolvedHost,
           mode: normalizedMode,
         },
       },
@@ -100,6 +121,7 @@ function applySftpIpMode(server, mode) {
     sftp_details: {
       ...(server.sftp_details || {}),
       ip: resolvedHost,
+      host: resolvedHost,
       mode: normalizedMode,
     },
   };

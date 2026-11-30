@@ -34,7 +34,7 @@ const PERMISSION_CATEGORIES = {
   nodes: {
     id: 'nodes',
     name: 'Nodes & Locations',
-    description: 'Permissions to manage Pterodactyl nodes and locations',
+    description: 'Permissions to manage Skyport nodes and locations',
     permissions: [
       { key: 'admin.nodes.view', name: 'View Nodes', description: 'View nodes and locations' },
       { key: 'admin.nodes.manage', name: 'Manage Nodes', description: 'Sync and edit nodes and locations' },
@@ -43,8 +43,8 @@ const PERMISSION_CATEGORIES = {
   },
   eggs: {
     id: 'eggs',
-    name: 'Eggs & Nests',
-    description: 'Permissions to manage Pterodactyl eggs and nests',
+    name: 'Cargos & Categories',
+    description: 'Permissions to manage Skyport cargos and categories',
     permissions: [
       { key: 'admin.eggs.view', name: 'View Eggs', description: 'View eggs and egg categories' },
       { key: 'admin.eggs.manage', name: 'Manage Eggs', description: 'Sync, edit and categorize eggs' },
@@ -57,6 +57,15 @@ const PERMISSION_CATEGORIES = {
     permissions: [
       { key: 'admin.tickets.view', name: 'View Tickets', description: 'View all support tickets' },
       { key: 'admin.tickets.manage', name: 'Manage Tickets', description: 'Reply, change status or reassign tickets' },
+    ]
+  },
+  billing: {
+    id: 'billing',
+    name: 'Billing & Promotions',
+    description: 'Permissions to review revenue, invoices and subscribers, and to manage discounts',
+    permissions: [
+      { key: 'admin.billing.view', name: 'View Billing', description: 'View revenue, invoices, subscribers and discounts' },
+      { key: 'admin.billing.manage', name: 'Manage Discounts', description: 'Create, edit, disable and delete discounts and promo codes' },
     ]
   },
   roles: {

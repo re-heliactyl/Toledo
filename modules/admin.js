@@ -1,111 +1,58 @@
-const express = require('express');
-const { spawn } = require('child_process');
-const { exec } = require('child_process');
-const axios = require('axios');
-const path = require('path');
-const fs = require('fs').promises;
-const TOML = require('@iarna/toml');
-const log = require('../handlers/log.js');
-const cache = require('../handlers/cache.js');
-const loadConfig = require('../handlers/config.js');
-const settings = loadConfig('./config.toml');
-const { validate, schemas } = require('../handlers/validate');
-const { adminWriteRateLimit } = require('../handlers/rateLimit');
-const createAuthz = require('../handlers/authz');
-const { getSftpIpMode, setSftpIpMode } = require('../handlers/sftp');
-const { removeServerSubdomains } = require('./server/subdomains.js');
-const { getClientIp, normalizeIp } = require('../handlers/antiVpnAllowlist');
-
-// Pterodactyl API helper
-const pteroApi = axios.create({
-  baseURL: settings.pterodactyl.domain,
-  headers: {
-    'Content-Type': 'application/json',
-    'Authorization': `Bearer ${settings.pterodactyl.key}`
-  }
-});
-
-const pteroClientApi = axios.create({
-  baseURL: settings.pterodactyl.domain,
-  timeout: 5000,
-  headers: {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-    'Authorization': `Bearer ${settings.pterodactyl.client_key}`
-  }
-});
-
-async function getServerRuntimeStatus(serverIdentifier) {
-  if (!serverIdentifier || !settings.pterodactyl.client_key) {
-    return 'unknown';
-  }
-
-  return cache.getOrSet(
-    `admin:server-status:${serverIdentifier}`,
-    async () => {
-      try {
-        const response = await pteroClientApi.get(`/api/client/servers/${serverIdentifier}/resources`);
-        return response.data?.attributes?.current_state || 'unknown';
-      } catch (error) {
-        return 'unknown';
-      }
-    },
-    30
-  );
-}
-
-async function enrichServersWithRuntimeStatus(servers) {
-  const concurrency = 10;
-  const enrichedServers = [];
-
-  for (let index = 0; index < servers.length; index += concurrency) {
-    const batch = servers.slice(index, index + concurrency);
-    const enrichedBatch = await Promise.all(
-      batch.map(async (server) => {
-        const runtimeStatus = await getServerRuntimeStatus(server.attributes?.identifier);
-
-        return {
-          ...server,
-          attributes: {
-            ...server.attributes,
-            runtimeStatus,
-            isOnline: runtimeStatus === 'running'
-          }
-        };
-      })
-    );
-
-    enrichedServers.push(...enrichedBatch);
-  }
-
-  return enrichedServers;
-}
+const express = require("express");
+const { spawn } = require("child_process");
+const { exec } = require("child_process");
+const axios = require("axios");
+const path = require("path");
+const fs = require("fs").promises;
+const TOML = require("@iarna/toml");
+const log = require("../handlers/log.js");
+const cache = require("../handlers/cache.js");
+const loadConfig = require("../handlers/config.js");
+const settings = loadConfig("./config.toml");
+const { validate, validateMultiple, schemas } = require("../handlers/validate");
+const { adminWriteRateLimit } = require("../handlers/rateLimit");
+const createAuthz = require("../handlers/authz");
+const { getSftpIpMode, setSftpIpMode } = require("../handlers/sftp");
+const { removeServerSubdomains } = require("./server/subdomains.js");
+const { getClientIp, normalizeIp } = require("../handlers/antiVpnAllowlist");
+const {
+  getSuspendedServerIdSet,
+  markServerSuspended,
+  clearServerSuspension,
+} = require("../handlers/suspensions");
+const {
+  skyport,
+  adaptApplicationServer,
+  adaptUser,
+  adaptNode,
+  extractSkyportError,
+} = require("../handlers/skyportRuntime");
 
 const HeliactylModule = {
-  "name": "Admin",
-  "version": "1.1.0",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
-  "author": {
-    "name": "Matt James",
-    "email": "me@ether.pizza",
-    "url": "https://ether.pizza"
+  name: "Admin",
+  version: "1.2.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Administrative API module integrated with Skyport Panel v1",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
   },
-  "contributors": [
+  contributors: [
     {
-      "name": "aachul123",
-      "email": "ludo@overnode.fr",
-      "url": "https://achul123.pages.dev/"
-    }
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
   ],
-  "dependencies": [],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  dependencies: [],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 
 /* Module */
@@ -114,16 +61,13 @@ module.exports.load = async function (app, db) {
   let configNeedsReboot = false;
   const authz = createAuthz(db);
   const checkAdmin = (req, requiredPerm) => {
-    if (!requiredPerm) {
-      console.warn('[RBAC Warning] checkAdmin called without requiredPerm key');
-    }
-    return authz.hasPermission(req, requiredPerm || 'admin.access');
+    return authz.hasPermission(req, requiredPerm || "admin.access");
   };
   const banUserSelect = {
     id: true,
     username: true,
     email: true,
-    pterodactylId: true,
+    skyportId: true,
     isBanned: true,
     banReason: true,
     bannedAt: true,
@@ -140,16 +84,13 @@ module.exports.load = async function (app, db) {
   });
 
   const resolveLocalUser = async (userIdParam) => {
-    const parsedPterodactylId = Number.parseInt(userIdParam, 10);
+    const parsedSkyportId = Number.parseInt(userIdParam, 10);
 
     return db.user.findFirst({
-      where: Number.isNaN(parsedPterodactylId)
+      where: Number.isNaN(parsedSkyportId)
         ? { id: userIdParam }
         : {
-            OR: [
-              { id: userIdParam },
-              { pterodactylId: parsedPterodactylId },
-            ],
+            OR: [{ id: userIdParam }, { skyportId: parsedSkyportId }],
           },
       select: banUserSelect,
     });
@@ -165,9 +106,10 @@ module.exports.load = async function (app, db) {
     updatedAt: entry.updatedAt,
     users: (entry.users || []).map((link) => ({
       id: link.user?.id || link.userId,
-      username: link.user?.username || 'Unknown',
+      username: link.user?.username || "Unknown",
       email: link.user?.email || null,
-      pterodactylId: link.user?.pterodactylId || null,
+      skyportId: link.user?.skyportId || null,
+      pterodactylId: link.user?.skyportId || null,
       linkedAt: link.createdAt,
     })),
     audits: (entry.audits || []).map((audit) => ({
@@ -211,7 +153,8 @@ module.exports.load = async function (app, db) {
       const parsedConfig = TOML.parse(configContent);
 
       // Update name
-      parsedConfig.name = name;
+      parsedConfig.website = parsedConfig.website || {};
+      parsedConfig.website.name = name;
 
       // Convert back to TOML and write
       const updatedConfigContent = TOML.stringify(parsedConfig);
@@ -252,7 +195,8 @@ module.exports.load = async function (app, db) {
       const parsedConfig = TOML.parse(configContent);
 
       // Update logo
-      parsedConfig.logo = logo;
+      parsedConfig.website = parsedConfig.website || {};
+      parsedConfig.website.logo = logo;
 
       // Convert back to TOML and write
       const updatedConfigContent = TOML.stringify(parsedConfig);
@@ -398,17 +342,23 @@ module.exports.load = async function (app, db) {
 
   // Get specific backup
   app.get("/api/config/backups/:file", validate(schemas.fileParam, "params"), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const fileName = req.params.file.replace(/[^a-zA-Z0-9\-\.]/g, ''); // Basic sanitization
+      const fileName = path.basename(String(req.params.file || ''));
+      if (!/^config-\d+\.toml$/.test(fileName)) {
+        return res.status(400).json({ error: "Invalid backup filename" });
+      }
       const backupPath = path.join(process.cwd(), 'backups', fileName);
 
       const content = await fs.readFile(backupPath, 'utf8');
       res.type('text/plain').send(content);
     } catch (error) {
+      if (error?.code === 'ENOENT') {
+        return res.status(404).json({ error: "Backup file not found" });
+      }
       console.error("Error reading backup:", error);
       res.status(500).json({ error: "Internal server error" });
     }
@@ -416,12 +366,15 @@ module.exports.load = async function (app, db) {
 
   // Restore from backup
   app.post("/api/config/backups/:file/restore", validate(schemas.fileParam, 'params'), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const fileName = req.params.file.replace(/[^a-zA-Z0-9\-\.]/g, ''); // Basic sanitization
+      const fileName = path.basename(String(req.params.file || ''));
+      if (!/^config-\d+\.toml$/.test(fileName)) {
+        return res.status(400).json({ error: "Invalid backup filename" });
+      }
       const backupPath = path.join(process.cwd(), 'backups', fileName);
       const configPath = path.join(process.cwd(), 'config.toml');
 
@@ -454,6 +407,9 @@ module.exports.load = async function (app, db) {
         newBackup: newBackupPath
       });
     } catch (error) {
+      if (error?.code === 'ENOENT') {
+        return res.status(404).json({ error: "Backup file not found" });
+      }
       console.error("Error restoring backup:", error);
       res.status(500).json({ error: "Internal server error" });
     }
@@ -461,12 +417,15 @@ module.exports.load = async function (app, db) {
 
   // Delete backup
   app.delete("/api/config/backups/:file", validate(schemas.fileParam, 'params'), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const fileName = req.params.file.replace(/[^a-zA-Z0-9\-\.]/g, ''); // Basic sanitization
+      const fileName = path.basename(String(req.params.file || ''));
+      if (!/^config-\d+\.toml$/.test(fileName)) {
+        return res.status(400).json({ error: "Invalid backup filename" });
+      }
       const backupPath = path.join(process.cwd(), 'backups', fileName);
 
       // Verify backup exists
@@ -496,7 +455,7 @@ module.exports.load = async function (app, db) {
 
   // Check if reboot is needed
   app.get("/api/reboot/status", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -512,7 +471,7 @@ module.exports.load = async function (app, db) {
 
   // Improved reboot endpoint
   app.post("/api/reboot", validate(schemas.emptyPayload), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -606,7 +565,7 @@ module.exports.load = async function (app, db) {
   });
 
   // Get specific radar node
-  app.get("/api/radar/nodes/:id", validate(schemas.idParam, "params"), async (req, res) => {
+  app.get("/api/radar/nodes/:id", validate(schemas.stringIdParam, "params"), async (req, res) => {
     if (!await checkAdmin(req)) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -678,8 +637,11 @@ module.exports.load = async function (app, db) {
   });
 
   // Update radar node
-  app.patch("/api/radar/nodes/:id", validate(schemas.nodeUpdate), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+  app.patch(
+    "/api/radar/nodes/:id",
+    validateMultiple({ params: schemas.stringIdParam, body: schemas.nodeUpdate }),
+    async (req, res) => {
+    if (!await checkAdmin(req)) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -712,8 +674,8 @@ module.exports.load = async function (app, db) {
   });
 
   // Delete radar node
-  app.delete("/api/radar/nodes/:id", validate(schemas.idParam, 'params'), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+  app.delete("/api/radar/nodes/:id", validate(schemas.stringIdParam, 'params'), async (req, res) => {
+    if (!await checkAdmin(req)) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -742,7 +704,7 @@ module.exports.load = async function (app, db) {
 
   // Get analytics across all nodes
   app.get("/api/radar/analytics", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+    if (!await checkAdmin(req)) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -799,8 +761,8 @@ module.exports.load = async function (app, db) {
   });
 
   // Get detections from a specific node
-  app.get("/api/radar/nodes/:id/detections", validate(schemas.idParam, "params"), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+  app.get("/api/radar/nodes/:id/detections", validate(schemas.stringIdParam, "params"), async (req, res) => {
+    if (!await checkAdmin(req)) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -826,38 +788,58 @@ module.exports.load = async function (app, db) {
   });
 
   app.get("/api/servers", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+    if (!(await checkAdmin(req, "admin.servers.view"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      // Get servers with pagination
-      const page = parseInt(req.query.page) || 1;
-
-      const serversResponse = await pteroApi.get(`/api/application/servers?page=${page}&per_page=10000&include=user,node`);
-      const servers = serversResponse.data?.data || [];
-      const serversWithRuntimeStatus = await enrichServersWithRuntimeStatus(servers);
+      const rawServers = await skyport.application.servers.listAll({
+        include: "user,node,cargo,allocation",
+      });
+      const suspendedSet = await getSuspendedServerIdSet(
+        db,
+        rawServers.map((s) => String(s.attributes.id)),
+      );
+      const adaptedServers = rawServers.map((srv) =>
+        adaptApplicationServer(srv, {
+          suspended: suspendedSet.has(String(srv.attributes.id)),
+        }),
+      );
 
       res.json({
-        ...serversResponse.data,
-        data: serversWithRuntimeStatus
+        object: "list",
+        data: adaptedServers,
+        meta: {
+          pagination: {
+            total: adaptedServers.length,
+            count: adaptedServers.length,
+            per_page: adaptedServers.length || 25,
+            current_page: 1,
+            total_pages: 1,
+          },
+        },
       });
     } catch (error) {
-      console.error("Error fetching servers:", error);
+      console.error("Error fetching servers from Skyport:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
   app.get("/api/servers/:id", validate(schemas.serverIdParam, "params"), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+    if (!(await checkAdmin(req, "admin.servers.view"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const serverResponse = await pteroApi.get(`/api/application/servers/${req.params.id}?include=allocations,user,subusers,pack,nest,egg,variables,location,node,databases`);
-      res.json(serverResponse.data);
+      const rawServer = await skyport.application.servers.get(req.params.id);
+      const suspendedSet = await getSuspendedServerIdSet(db, [String(rawServer.attributes.id)]);
+      res.json(
+        adaptApplicationServer(rawServer, {
+          suspended: suspendedSet.has(String(rawServer.attributes.id)),
+        }),
+      );
     } catch (error) {
-      if (error.response?.status === 404) {
+      if (extractSkyportError(error).status === 404) {
         return res.status(404).json({ error: "Server not found" });
       }
       console.error("Error fetching server:", error);
@@ -865,27 +847,54 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  app.post("/api/servers/:id/suspend", validate(schemas.serverIdParam, 'params'), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+  app.post(
+    "/api/servers/:id/suspend",
+    validateMultiple({ params: schemas.serverIdParam, body: schemas.serverSuspend }),
+    async (req, res) => {
+    if (!(await checkAdmin(req, "admin.servers.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      await pteroApi.post(`/api/application/servers/${req.params.id}/suspend`);
+      const server = await skyport.application.servers.get(req.params.id);
+      const serverId = String(server.attributes.id);
+      const actor = authz.getSessionUser(req);
+      await markServerSuspended(db, serverId, {
+        reason: req.body?.reason || "Suspended by administrator",
+        suspendedBy: actor?.username || null,
+      });
+
+      // Best-effort stop signal via Skyport Client API so the container halts immediately
+      await skyport.client.servers.power(serverId, "stop").catch(() => {});
+
       res.json({ success: true });
     } catch (error) {
+      if (extractSkyportError(error).status === 404) {
+        return res.status(404).json({ error: "Server not found" });
+      }
       console.error("Error suspending server:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
-  app.post("/api/servers/:id/unsuspend", validate(schemas.serverIdParam, 'params'), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+  app.post("/api/servers/:id/unsuspend", validate(schemas.serverIdParam, "params"), async (req, res) => {
+    if (!(await checkAdmin(req, "admin.servers.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      await pteroApi.post(`/api/application/servers/${req.params.id}/unsuspend`);
+      let serverId = String(req.params.id);
+      try {
+        const server = await skyport.application.servers.get(serverId);
+        serverId = String(server.attributes.id);
+      } catch (err) {
+        if (extractSkyportError(err).status === 404) {
+          await clearServerSuspension(db, serverId);
+          return res.json({ success: true });
+        }
+        throw err;
+      }
+      await clearServerSuspension(db, serverId);
       res.json({ success: true });
     } catch (error) {
       console.error("Error unsuspending server:", error);
@@ -893,80 +902,160 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  app.delete("/api/servers/:id", validate(schemas.serverIdParam, 'params'), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+  app.delete("/api/servers/:id", validate(schemas.serverIdParam, "params"), async (req, res) => {
+    if (!(await checkAdmin(req, "admin.servers.delete"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const force = req.query.force === 'true';
-      const endpoint = force ?
-        `/api/application/servers/${req.params.id}/force` :
-        `/api/application/servers/${req.params.id}`;
+      let serverId = String(req.params.id);
+      let skyportOwnerId = null;
+      try {
+        const srv = await skyport.application.servers.get(serverId);
+        serverId = String(srv.attributes.id);
+        skyportOwnerId = srv.attributes.user_id ?? null;
+      } catch {
+        // Proceed with delete attempt if pre-lookup fails
+      }
 
-      await pteroApi.delete(endpoint);
+      await skyport.application.servers.delete(serverId);
+      await clearServerSuspension(db, serverId).catch(() => {});
 
       try {
-        await removeServerSubdomains(db, req.params.id);
+        await removeServerSubdomains(db, serverId);
       } catch (subdomainError) {
-        console.error('Failed to remove server subdomains:', subdomainError);
+        console.error("Failed to remove server subdomains:", subdomainError);
+      }
+
+      await db.serverRenewal.deleteMany({ where: { serverIdentifier: serverId } }).catch(() => {});
+      await db.installedPlugin.deleteMany({ where: { serverId } }).catch(() => {});
+      await db.boost.deleteMany({ where: { serverId } }).catch(() => {});
+
+      if (skyportOwnerId) {
+        const localOwner = await db.user.findUnique({
+          where: { skyportId: Number(skyportOwnerId) },
+          select: { id: true },
+        }).catch(() => null);
+        if (localOwner) {
+          await cache.del(`ptero:user:${localOwner.id}:servers`).catch(() => {});
+        }
       }
 
       res.json({ success: true });
     } catch (error) {
+      if (extractSkyportError(error).status === 404) {
+        return res.status(404).json({ error: "Server not found" });
+      }
       console.error("Error deleting server:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
-  // Nests endpoints
-  app.get("/api/nests", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+  // Cargo / Nests endpoints (Skyport uses flat Cargo templates; /api/nests kept for compatibility)
+  app.get("/api/cargo", validate(schemas.emptyPayload, "query"), async (req, res) => {
+    if (!(await checkAdmin(req, "admin.eggs.view"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const page = parseInt(req.query.page) || 1;
-
-      const response = await pteroApi.get(`/api/application/nests?page=${page}&per_page=10000`);
-      res.json(response.data);
+      const cargos = await skyport.application.cargo.listAll({ include_definition: true });
+      res.json({
+        object: "list",
+        data: cargos,
+        meta: {
+          pagination: {
+            total: cargos.length,
+            count: cargos.length,
+            per_page: cargos.length || 25,
+            current_page: 1,
+            total_pages: 1,
+          },
+        },
+      });
     } catch (error) {
-      console.error("Error fetching nests:", error);
+      console.error("Error fetching Skyport cargos:", error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.get("/api/nests", validate(schemas.emptyPayload, "query"), async (req, res) => {
+    if (!(await checkAdmin(req, "admin.eggs.view"))) {
+      return res.status(403).json({ error: "Unauthorized" });
+    }
+
+    try {
+      const cargos = await skyport.application.cargo.listAll({ include_definition: false });
+      res.json({
+        object: "list",
+        data: [
+          {
+            object: "nest",
+            attributes: {
+              id: 1,
+              name: "Skyport Cargos",
+              description: "Flat Skyport Cargo catalog",
+              cargo_count: cargos.length,
+            },
+          },
+        ],
+        meta: {
+          pagination: { total: 1, count: 1, per_page: 25, current_page: 1, total_pages: 1 },
+        },
+      });
+    } catch (error) {
+      console.error("Error fetching cargos/nests:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
   app.get("/api/nests/:id/eggs", validate(schemas.idParam, "params"), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+    if (!(await checkAdmin(req, "admin.eggs.view"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const page = parseInt(req.query.page) || 1;
-      const includes = req.query.include ? req.query.include.split(',').join(',') : 'nest,servers,config,script,variables';
-
-      const response = await pteroApi.get(`/api/application/nests/${req.params.id}/eggs?include=${includes}&page=${page}&per_page=10000`);
-      res.json(response.data);
+      const cargos = await skyport.application.cargo.listAll({ include_definition: true });
+      res.json({
+        object: "list",
+        data: cargos,
+        meta: {
+          pagination: {
+            total: cargos.length,
+            count: cargos.length,
+            per_page: cargos.length || 25,
+            current_page: 1,
+            total_pages: 1,
+          },
+        },
+      });
     } catch (error) {
-      if (error.response?.status === 404) {
-        return res.status(404).json({ error: "Nest not found" });
-      }
-      console.error("Error fetching eggs:", error);
+      console.error("Error fetching cargos:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
   // Users endpoints
   app.get("/api/users", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+    if (!(await checkAdmin(req, "admin.users.view"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const page = parseInt(req.query.page) || 1;
-
-      const response = await pteroApi.get(`/api/application/users?page=${page}&per_page=10000`);
-      res.json(response.data);
+      const rawUsers = await skyport.application.users.listAll();
+      const adapted = rawUsers.map((u) => adaptUser(u));
+      res.json({
+        object: "list",
+        data: adapted,
+        meta: {
+          pagination: {
+            total: adapted.length,
+            count: adapted.length,
+            per_page: adapted.length || 25,
+            current_page: 1,
+            total_pages: 1,
+          },
+        },
+      });
     } catch (error) {
       console.error("Error fetching users:", error);
       res.status(500).json({ error: "Internal server error" });
@@ -974,15 +1063,25 @@ module.exports.load = async function (app, db) {
   });
 
   app.get("/api/users/:id", validate(schemas.userIdParam, "params"), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+    if (!(await checkAdmin(req, "admin.users.view"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const response = await pteroApi.get(`/api/application/users/${req.params.id}?include=servers`);
-      res.json(response.data);
+      const [rawUser, rawServers] = await Promise.all([
+        skyport.application.users.get(req.params.id),
+        skyport.application.servers.listByUser(req.params.id, "node,cargo,allocation"),
+      ]);
+      const suspendedSet = await getSuspendedServerIdSet(
+        db,
+        rawServers.map((s) => String(s.attributes.id)),
+      );
+      const adaptedServers = rawServers.map((s) =>
+        adaptApplicationServer(s, { suspended: suspendedSet.has(String(s.attributes.id)) }),
+      );
+      res.json(adaptUser(rawUser, adaptedServers));
     } catch (error) {
-      if (error.response?.status === 404) {
+      if (extractSkyportError(error).status === 404) {
         return res.status(404).json({ error: "User not found" });
       }
       console.error("Error fetching user:", error);
@@ -991,76 +1090,104 @@ module.exports.load = async function (app, db) {
   });
 
   app.post("/api/users", validate(schemas.adminCreateUser), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+    if (!(await checkAdmin(req, "admin.users.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const { email, username, first_name, last_name, password } = req.body;
+      const { email, name, username, first_name, last_name, password } = req.body;
+      const resolvedName =
+        (name && String(name).trim()) ||
+        [first_name, last_name].filter(Boolean).join(" ").trim() ||
+        username ||
+        email.split("@")[0];
 
-      const response = await pteroApi.post('/api/application/users', {
+      const created = await skyport.application.users.create({
         email,
-        username,
-        first_name,
-        last_name,
+        name: resolvedName,
         password,
-        root_admin: false // Default to non-admin for safety
+        is_admin: false,
       });
 
-      res.status(201).json(response.data);
+      res.status(201).json(adaptUser(created));
     } catch (error) {
-      if (error.response) {
-        return res.status(error.response.status).json(error.response.data);
+      const err = extractSkyportError(error);
+      if (err.status >= 400 && err.status < 500) {
+        return res.status(err.status).json({ error: err.message, message: err.message });
       }
-      console.error("Error creating user:", error);
+      console.error("Error creating user:", err.message);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
-  app.patch("/api/users/:id", validate(schemas.adminUpdateUser), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+  app.patch(
+    "/api/users/:id",
+    validateMultiple({ params: schemas.userIdParam, body: schemas.adminUpdateUser }),
+    async (req, res) => {
+    if (!(await checkAdmin(req, "admin.users.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const updateData = req.body;
+      const { email, name, username, first_name, last_name, password, is_admin, root_admin } =
+        req.body;
+      const payload = {};
+      const composedName =
+        (name && String(name).trim()) ||
+        [first_name, last_name].filter(Boolean).join(" ").trim() ||
+        (username && String(username).trim());
 
-      const response = await pteroApi.patch(`/api/application/users/${req.params.id}`, updateData);
-      res.json(response.data);
+      if (composedName) payload.name = composedName;
+      if (email) payload.email = email;
+      if (password) payload.password = password;
+      if (typeof is_admin === "boolean" || typeof root_admin === "boolean") {
+        if (!(await authz.getAdminStatus(req))) {
+          return res.status(403).json({ error: "Only root admins may modify platform admin status" });
+        }
+        payload.is_admin = typeof is_admin === "boolean" ? is_admin : root_admin;
+      }
+
+      const updated = await skyport.application.users.update(req.params.id, payload);
+      if (typeof payload.is_admin === "boolean" && req.session?.adminStatusCache) {
+        delete req.session.adminStatusCache;
+      }
+      res.json(adaptUser(updated));
     } catch (error) {
-      if (error.response?.status === 404) {
+      const err = extractSkyportError(error);
+      if (err.status === 404) {
         return res.status(404).json({ error: "User not found" });
       }
-      if (error.response) {
-        return res.status(error.response.status).json(error.response.data);
+      if (err.status >= 400 && err.status < 500) {
+        return res.status(err.status).json({ error: err.message, message: err.message });
       }
-      console.error("Error updating user:", error);
+      console.error("Error updating user:", err.message);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
-  app.delete("/api/users/:id", validate(schemas.userIdParam, 'params'), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+  app.delete("/api/users/:id", validate(schemas.userIdParam, "params"), async (req, res) => {
+    if (!(await checkAdmin(req, "admin.users.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      await pteroApi.delete(`/api/application/users/${req.params.id}`);
+      await skyport.application.users.delete(req.params.id);
       res.status(204).send();
     } catch (error) {
-      if (error.response?.status === 404) {
+      const err = extractSkyportError(error);
+      if (err.status === 404) {
         return res.status(404).json({ error: "User not found" });
       }
-      if (error.response) {
-        return res.status(error.response.status).json(error.response.data);
+      if (err.status >= 400 && err.status < 500) {
+        return res.status(err.status).json({ error: err.message, message: err.message });
       }
-      console.error("Error deleting user:", error);
+      console.error("Error deleting user:", err.message);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
   app.get("/api/users/:id/anti-vpn-allowlist", validate(schemas.userIdParam, "params"), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, "admin.settings.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -1080,7 +1207,7 @@ module.exports.load = async function (app, db) {
           users: {
             include: {
               user: {
-                select: { id: true, username: true, email: true, pterodactylId: true }
+                select: { id: true, username: true, email: true, skyportId: true }
               }
             },
             orderBy: { createdAt: 'asc' }
@@ -1100,8 +1227,12 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  app.post("/api/users/:id/anti-vpn-allowlist", adminWriteRateLimit, validate(schemas.adminAntiVpnAllowlistCreate), async (req, res) => {
-    if (!await checkAdmin(req)) {
+  app.post(
+    "/api/users/:id/anti-vpn-allowlist",
+    adminWriteRateLimit,
+    validateMultiple({ params: schemas.userIdParam, body: schemas.adminAntiVpnAllowlistCreate }),
+    async (req, res) => {
+    if (!(await checkAdmin(req, "admin.settings.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -1180,7 +1311,7 @@ module.exports.load = async function (app, db) {
             users: {
               include: {
                 user: {
-                  select: { id: true, username: true, email: true, pterodactylId: true }
+                  select: { id: true, username: true, email: true, skyportId: true }
                 }
               },
               orderBy: { createdAt: 'asc' }
@@ -1206,7 +1337,7 @@ module.exports.load = async function (app, db) {
   });
 
   app.delete("/api/users/:id/anti-vpn-allowlist/:entryId", validate(schemas.userAllowlistParam, 'params'), adminWriteRateLimit, async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, "admin.settings.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -1268,15 +1399,26 @@ module.exports.load = async function (app, db) {
 
   // Nodes endpoints
   app.get("/api/nodes", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+    if (!(await checkAdmin(req, "admin.nodes.view"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const page = parseInt(req.query.page) || 1;
-
-      const response = await pteroApi.get(`/api/application/nodes?page=${page}&per_page=10000`);
-      res.json(response.data);
+      const nodes = await skyport.application.nodes.listAll({ include: "location" });
+      const adapted = nodes.map((n) => adaptNode(n));
+      res.json({
+        object: "list",
+        data: adapted,
+        meta: {
+          pagination: {
+            total: adapted.length,
+            count: adapted.length,
+            per_page: adapted.length || 25,
+            current_page: 1,
+            total_pages: 1,
+          },
+        },
+      });
     } catch (error) {
       console.error("Error fetching nodes:", error);
       res.status(500).json({ error: "Internal server error" });
@@ -1284,15 +1426,15 @@ module.exports.load = async function (app, db) {
   });
 
   app.get("/api/nodes/:id", validate(schemas.idParam, "params"), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+    if (!(await checkAdmin(req, "admin.nodes.view"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const response = await pteroApi.get(`/api/application/nodes/${req.params.id}?include=allocations,location,servers`);
-      res.json(response.data);
+      const node = await skyport.application.nodes.get(req.params.id, "location,allocations");
+      res.json(adaptNode(node));
     } catch (error) {
-      if (error.response?.status === 404) {
+      if (extractSkyportError(error).status === 404) {
         return res.status(404).json({ error: "Node not found" });
       }
       console.error("Error fetching node:", error);
@@ -1300,27 +1442,27 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  // Get node configuration details
+  // Generate node enrollment configuration token via Skyport Application API
   app.get("/api/nodes/:id/configuration", validate(schemas.idParam, "params"), async (req, res) => {
-    if (!await checkAdmin(req, res, settings, db)) {
+    if (!(await checkAdmin(req, "admin.nodes.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const response = await pteroApi.get(`/api/application/nodes/${req.params.id}/configuration`);
-      res.json(response.data);
+      const tokenRes = await skyport.application.nodes.configurationToken(req.params.id);
+      res.json(tokenRes);
     } catch (error) {
-      if (error.response?.status === 404) {
+      if (extractSkyportError(error).status === 404) {
         return res.status(404).json({ error: "Node not found" });
       }
-      console.error("Error fetching node configuration:", error);
+      console.error("Error generating node configuration token:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
   // Get multiple users' coins in bulk (MUST be before /api/users/:id/coins)
   app.get("/api/users/bulk/coins", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await authz.getAdminStatus(req)) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -1330,19 +1472,24 @@ module.exports.load = async function (app, db) {
         return res.status(400).json({ error: "Missing ids parameter" });
       }
 
-      const pterodactylIds = ids.split(',').map(id => id.trim()).filter(id => id).map(id => parseInt(id));
-      if (pterodactylIds.length === 0) {
+      const skyportIds = ids
+        .split(",")
+        .map((id) => id.trim())
+        .filter((id) => id)
+        .map((id) => parseInt(id, 10))
+        .filter((id) => !Number.isNaN(id));
+      if (skyportIds.length === 0) {
         return res.status(400).json({ error: "Invalid ids parameter" });
       }
 
       const users = await db.user.findMany({
-        where: { pterodactylId: { in: pterodactylIds } },
-        select: { pterodactylId: true, coins: true }
+        where: { skyportId: { in: skyportIds } },
+        select: { skyportId: true, coins: true },
       });
 
       const results = {};
       for (const user of users) {
-        results[user.pterodactylId] = user.coins;
+        results[user.skyportId] = user.coins;
       }
 
       res.json(results);
@@ -1354,7 +1501,7 @@ module.exports.load = async function (app, db) {
 
   // Get multiple users' resources in bulk (MUST be before /api/users/:id/resources)
   app.get("/api/users/bulk/resources", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await authz.getAdminStatus(req)) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -1364,23 +1511,28 @@ module.exports.load = async function (app, db) {
         return res.status(400).json({ error: "Missing ids parameter" });
       }
 
-      const pterodactylIds = ids.split(',').map(id => id.trim()).filter(id => id).map(id => parseInt(id));
-      if (pterodactylIds.length === 0) {
+      const skyportIds = ids
+        .split(",")
+        .map((id) => id.trim())
+        .filter((id) => id)
+        .map((id) => parseInt(id, 10))
+        .filter((id) => !Number.isNaN(id));
+      if (skyportIds.length === 0) {
         return res.status(400).json({ error: "Invalid ids parameter" });
       }
 
       const users = await db.user.findMany({
-        where: { pterodactylId: { in: pterodactylIds } },
-        select: { pterodactylId: true, extraRam: true, extraDisk: true, extraCpu: true, extraServers: true }
+        where: { skyportId: { in: skyportIds } },
+        select: { skyportId: true, extraRam: true, extraDisk: true, extraCpu: true, extraServers: true },
       });
 
       const results = {};
       for (const user of users) {
-        results[user.pterodactylId] = {
+        results[user.skyportId] = {
           ram: user.extraRam,
           disk: user.extraDisk,
           cpu: user.extraCpu,
-          servers: user.extraServers
+          servers: user.extraServers,
         };
       }
 
@@ -1392,7 +1544,7 @@ module.exports.load = async function (app, db) {
   });
 
   app.get("/api/users/bulk/ban-status", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await authz.getAdminStatus(req)) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -1402,30 +1554,30 @@ module.exports.load = async function (app, db) {
         return res.status(400).json({ error: "Missing ids parameter" });
       }
 
-      const pterodactylIds = ids
-        .split(',')
+      const skyportIds = ids
+        .split(",")
         .map((id) => id.trim())
         .filter((id) => id)
         .map((id) => Number.parseInt(id, 10))
         .filter((id) => !Number.isNaN(id));
 
-      if (pterodactylIds.length === 0) {
+      if (skyportIds.length === 0) {
         return res.status(400).json({ error: "Invalid ids parameter" });
       }
 
       const users = await db.user.findMany({
-        where: { pterodactylId: { in: pterodactylIds } },
+        where: { skyportId: { in: skyportIds } },
         select: banUserSelect,
       });
 
       const results = {};
-      for (const pterodactylId of pterodactylIds) {
-        results[pterodactylId] = serializeBanState(null);
+      for (const skyportId of skyportIds) {
+        results[skyportId] = serializeBanState(null);
       }
 
       for (const user of users) {
-        if (user.pterodactylId != null) {
-          results[user.pterodactylId] = serializeBanState(user);
+        if (user.skyportId != null) {
+          results[user.skyportId] = serializeBanState(user);
         }
       }
 
@@ -1438,19 +1590,19 @@ module.exports.load = async function (app, db) {
 
   // Get discord ID map for all users (used for admin search by discord ID)
   app.get("/api/users/bulk/discord-ids", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await authz.getAdminStatus(req)) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
       const users = await db.user.findMany({
-        where: { discordId: { not: null }, pterodactylId: { not: null } },
-        select: { pterodactylId: true, discordId: true }
+        where: { discordId: { not: null }, skyportId: { not: null } },
+        select: { skyportId: true, discordId: true },
       });
 
       const results = {};
       for (const user of users) {
-        results[user.pterodactylId] = user.discordId;
+        results[user.skyportId] = user.discordId;
       }
 
       res.json(results);
@@ -1461,7 +1613,7 @@ module.exports.load = async function (app, db) {
   });
 
   app.get("/api/users/:id/ban", validate(schemas.userIdParam, "params"), async (req, res) => {
-    if (!await authz.getAdminStatus(req)) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -1482,8 +1634,12 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  app.post("/api/users/:id/ban", adminWriteRateLimit, validate(schemas.adminBanUser), async (req, res) => {
-    if (!await authz.hasPermission(req, 'admin.users.ban')) {
+  app.post(
+    "/api/users/:id/ban",
+    adminWriteRateLimit,
+    validateMultiple({ params: schemas.userIdParam, body: schemas.adminBanUser }),
+    async (req, res) => {
+    if (!(await authz.hasPermission(req, "admin.users.ban"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -1510,21 +1666,30 @@ module.exports.load = async function (app, db) {
         select: banUserSelect,
       });
 
+      if (user.skyportId) {
+        await skyport.application.users.suspend(user.skyportId).catch((err) => {
+          console.warn(
+            `[Skyport] Could not suspend user #${user.skyportId} on ban:`,
+            extractSkyportError(err).message,
+          );
+        });
+      }
+
       await db.notification.create({
         data: {
           userId: user.id,
           action: "user:ban",
-          name: `Account banned by ${actor?.username || 'staff'}`,
-        }
+          name: `Account banned by ${actor?.username || "staff"}`,
+        },
       });
 
       log(
         "user banned",
-        `${actor?.username || 'staff'} banned ${updatedUser.username}: ${req.body.reason}`
+        `${actor?.username || "staff"} banned ${updatedUser.username}: ${req.body.reason}`,
       );
 
       if (app.afkManager) {
-        app.afkManager.disconnectUser(user.id, 'banned');
+        app.afkManager.disconnectUser(user.id, "banned");
       }
 
       res.json({
@@ -1539,8 +1704,8 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  app.delete("/api/users/:id/ban", validate(schemas.userIdParam, 'params'), adminWriteRateLimit, async (req, res) => {
-    if (!await authz.hasPermission(req, 'admin.users.ban')) {
+  app.delete("/api/users/:id/ban", validate(schemas.userIdParam, "params"), adminWriteRateLimit, async (req, res) => {
+    if (!(await authz.hasPermission(req, "admin.users.ban"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -1563,18 +1728,24 @@ module.exports.load = async function (app, db) {
         select: banUserSelect,
       });
 
+      if (user.skyportId) {
+        await skyport.application.users.unsuspend(user.skyportId).catch((err) => {
+          console.warn(
+            `[Skyport] Could not unsuspend user #${user.skyportId} on unban:`,
+            extractSkyportError(err).message,
+          );
+        });
+      }
+
       await db.notification.create({
         data: {
           userId: user.id,
           action: "user:unban",
-          name: `Account unbanned by ${actor?.username || 'staff'}`,
-        }
+          name: `Account unbanned by ${actor?.username || "staff"}`,
+        },
       });
 
-      log(
-        "user unbanned",
-        `${actor?.username || 'staff'} unbanned ${updatedUser.username}`
-      );
+      log("user unbanned", `${actor?.username || "staff"} unbanned ${updatedUser.username}`);
 
       res.json({
         success: true,
@@ -1590,15 +1761,18 @@ module.exports.load = async function (app, db) {
 
   // Get user coins
   app.get("/api/users/:id/coins", validate(schemas.userIdParam, "params"), async (req, res) => {
-    if (!await authz.getAdminStatus(req)) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const pterodactylId = req.params.id;
+      const targetId = req.params.id;
+      const parsedId = Number.parseInt(targetId, 10);
       const user = await db.user.findFirst({
-        where: { OR: [{ id: pterodactylId }, { pterodactylId: parseInt(pterodactylId) }] },
-        select: { coins: true }
+        where: Number.isNaN(parsedId)
+          ? { id: targetId }
+          : { OR: [{ id: targetId }, { skyportId: parsedId }] },
+        select: { coins: true },
       });
 
       if (!user) {
@@ -1614,15 +1788,18 @@ module.exports.load = async function (app, db) {
 
   // Get user resources
   app.get("/api/users/:id/resources", validate(schemas.userIdParam, "params"), async (req, res) => {
-    if (!await authz.getAdminStatus(req)) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const pterodactylId = req.params.id;
+      const targetId = req.params.id;
+      const parsedId = Number.parseInt(targetId, 10);
       const user = await db.user.findFirst({
-        where: { OR: [{ id: pterodactylId }, { pterodactylId: parseInt(pterodactylId) }] },
-        select: { extraRam: true, extraDisk: true, extraCpu: true, extraServers: true }
+        where: Number.isNaN(parsedId)
+          ? { id: targetId }
+          : { OR: [{ id: targetId }, { skyportId: parsedId }] },
+        select: { extraRam: true, extraDisk: true, extraCpu: true, extraServers: true },
       });
 
       if (!user) {
@@ -1633,7 +1810,7 @@ module.exports.load = async function (app, db) {
         ram: user.extraRam,
         disk: user.extraDisk,
         cpu: user.extraCpu,
-        servers: user.extraServers
+        servers: user.extraServers,
       });
     } catch (error) {
       console.error("Error fetching user resources:", error);
@@ -1641,135 +1818,164 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  app.get("/api/users/:id/addcoins/:coins", validate(schemas.userAddCoinsParam, 'params'), adminWriteRateLimit, async (req, res) => {
-    if (!await authz.hasPermission(req, 'admin.users.manage')) {
-      return res.status(403).json({ error: "Unauthorized" });
-    }
-
-    try {
-      const pterodactylId = req.params.id;
-      const user = await db.user.findFirst({
-        where: { OR: [{ id: pterodactylId }, { pterodactylId: parseInt(pterodactylId) }] }
-      });
-
-      if (!user) {
-        return res.status(404).json({ error: "User not found" });
+  app.get(
+    "/api/users/:id/addcoins/:coins",
+    validate(schemas.userAddCoinsParam, "params"),
+    adminWriteRateLimit,
+    async (req, res) => {
+      if (!(await authz.hasPermission(req, "admin.users.manage"))) {
+        return res.status(403).json({ error: "Unauthorized" });
       }
 
-      const coinsToAdd = parseInt(req.params.coins);
-      if (isNaN(coinsToAdd) || coinsToAdd < 0 || coinsToAdd > 999999999999999) {
-        return res.status(400).json({ error: "Invalid coin amount" });
+      try {
+        const targetId = req.params.id;
+        const parsedId = Number.parseInt(targetId, 10);
+        const user = await db.user.findFirst({
+          where: Number.isNaN(parsedId)
+            ? { id: targetId }
+            : { OR: [{ id: targetId }, { skyportId: parsedId }] },
+        });
+
+        if (!user) {
+          return res.status(404).json({ error: "User not found" });
+        }
+
+        const coinsToAdd = parseInt(req.params.coins, 10);
+        if (isNaN(coinsToAdd) || coinsToAdd < 0 || coinsToAdd > 999999999999999) {
+          return res.status(400).json({ error: "Invalid coin amount" });
+        }
+
+        const updatedUser = await db.user.update({
+          where: { id: user.id },
+          data: { coins: { increment: coinsToAdd } },
+        });
+
+        res.json({ success: true, coins: updatedUser.coins });
+      } catch (error) {
+        console.error("Error updating user coins:", error);
+        res.status(500).json({ error: "Internal server error" });
       }
-
-      const updatedUser = await db.user.update({
-        where: { id: user.id },
-        data: { coins: user.coins + coinsToAdd }
-      });
-
-      res.json({ success: true, coins: updatedUser.coins });
-    } catch (error) {
-      console.error("Error updating user coins:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
+    },
+  );
 
   // Update user coins
-  app.patch("/api/users/:id/coins", adminWriteRateLimit, validate(schemas.adminSetCoins), async (req, res) => {
-    if (!await authz.hasPermission(req, 'admin.users.manage')) {
-      return res.status(403).json({ error: "Unauthorized" });
-    }
-
-    try {
-      const pterodactylId = req.params.id;
-      const user = await db.user.findFirst({
-        where: { OR: [{ id: pterodactylId }, { pterodactylId: parseInt(pterodactylId) }] }
-      });
-
-      if (!user) {
-        return res.status(404).json({ error: "User not found" });
+  app.patch(
+    "/api/users/:id/coins",
+    adminWriteRateLimit,
+    validateMultiple({ params: schemas.userIdParam, body: schemas.adminSetCoins }),
+    async (req, res) => {
+      if (!(await authz.hasPermission(req, "admin.users.manage"))) {
+        return res.status(403).json({ error: "Unauthorized" });
       }
 
-      const { coins } = req.body;
-      await db.user.update({
-        where: { id: user.id },
-        data: { coins: coins }
-      });
+      try {
+        const targetId = req.params.id;
+        const parsedId = Number.parseInt(targetId, 10);
+        const user = await db.user.findFirst({
+          where: Number.isNaN(parsedId)
+            ? { id: targetId }
+            : { OR: [{ id: targetId }, { skyportId: parsedId }] },
+        });
 
-      log(
-        "coins updated",
-        `${req.session.userinfo.username} updated coins to ${coins} for user ID ${user.id}`
-      );
+        if (!user) {
+          return res.status(404).json({ error: "User not found" });
+        }
 
-      res.json({ success: true, coins });
-    } catch (error) {
-      console.error("Error updating user coins:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
+        const { coins } = req.body;
+        await db.user.update({
+          where: { id: user.id },
+          data: { coins },
+        });
+
+        log(
+          "coins updated",
+          `${req.session.userinfo.username} updated coins to ${coins} for user ID ${user.id}`,
+        );
+
+        res.json({ success: true, coins });
+      } catch (error) {
+        console.error("Error updating user coins:", error);
+        res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
 
   // Update user resources
-  app.patch("/api/users/:id/resources", adminWriteRateLimit, validate(schemas.adminSetResources), async (req, res) => {
-    if (!await authz.hasPermission(req, 'admin.users.manage')) {
-      return res.status(403).json({ error: "Unauthorized" });
-    }
-
-    try {
-      const pterodactylId = req.params.id;
-      const user = await db.user.findFirst({
-        where: { OR: [{ id: pterodactylId }, { pterodactylId: parseInt(pterodactylId) }] }
-      });
-
-      if (!user) {
-        return res.status(404).json({ error: "User not found" });
+  app.patch(
+    "/api/users/:id/resources",
+    adminWriteRateLimit,
+    validateMultiple({ params: schemas.userIdParam, body: schemas.adminSetResources }),
+    async (req, res) => {
+      if (!(await authz.hasPermission(req, "admin.users.manage"))) {
+        return res.status(403).json({ error: "Unauthorized" });
       }
 
-      const resources = req.body;
-      await db.user.update({
-        where: { id: user.id },
-        data: {
-          extraRam: resources.ram,
-          extraDisk: resources.disk,
-          extraCpu: resources.cpu,
-          extraServers: resources.servers
+      try {
+        const targetId = req.params.id;
+        const parsedId = Number.parseInt(targetId, 10);
+        const user = await db.user.findFirst({
+          where: Number.isNaN(parsedId)
+            ? { id: targetId }
+            : { OR: [{ id: targetId }, { skyportId: parsedId }] },
+        });
+
+        if (!user) {
+          return res.status(404).json({ error: "User not found" });
         }
-      });
 
-      await suspendIfNeeded(user.id, settings, db);
+        const resources = req.body;
+        await db.user.update({
+          where: { id: user.id },
+          data: {
+            extraRam: resources.ram,
+            extraDisk: resources.disk,
+            extraCpu: resources.cpu,
+            extraServers: resources.servers,
+          },
+        });
 
-      log(
-        "resources updated",
-        `${req.session.userinfo.username} updated resources for user ID ${user.id}`
-      );
+        await suspendIfNeeded(user.id, settings, db);
 
-      res.json({ success: true, ...resources });
-    } catch (error) {
-      console.error("Error updating user resources:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
+        log(
+          "resources updated",
+          `${req.session.userinfo.username} updated resources for user ID ${user.id}`,
+        );
+
+        res.json({ success: true, ...resources });
+      } catch (error) {
+        console.error("Error updating user resources:", error);
+        res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
 
   // Config management endpoints
   app.get("/api/config/raw", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await authz.getAdminStatus(req)) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const configPath = path.join(process.cwd(), 'config.toml');
-      const configContent = await fs.readFile(configPath, 'utf8');
-      res.type('text/plain').send(configContent);
+      const configPath = path.join(process.cwd(), "config.toml");
+      const configContent = await fs.readFile(configPath, "utf8");
+      res.type("text/plain").send(configContent);
     } catch (error) {
       console.error("Error reading config:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });
 
-  app.post("/api/config/raw", validate(schemas.emptyPayload), express.text(), async (req, res) => {
-    if (!await authz.getAdminStatus(req)) {
+  app.post(
+    "/api/config/raw",
+    express.text({ limit: "5mb", type: "*/*" }),
+    validate(schemas.rawConfigText),
+    async (req, res) => {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
+      let parsedConfig;
       try {
         parsedConfig = TOML.parse(req.body);
       } catch (parseError) {
@@ -1777,46 +1983,49 @@ module.exports.load = async function (app, db) {
           error: "Invalid TOML syntax",
           details: parseError.message,
           line: parseError.line,
-          column: parseError.column
+          column: parseError.column,
         });
       }
 
-      // Validate required config keys exist
-      const requiredKeys = [
-        { path: ['website', 'domain'], name: 'website.domain' },
-        { path: ['pterodactyl', 'domain'], name: 'pterodactyl.domain' },
-        { path: ['pterodactyl', 'key'], name: 'pterodactyl.key' }
-      ];
+      const hasWebsiteDomain = Boolean(parsedConfig?.website?.domain);
+      const hasPanelDomain = Boolean(
+        parsedConfig?.skyport?.domain || parsedConfig?.pterodactyl?.domain,
+      );
+      const hasPanelKey = Boolean(
+        parsedConfig?.skyport?.application_key ||
+          parsedConfig?.skyport?.key ||
+          parsedConfig?.pterodactyl?.key,
+      );
 
-      for (const { path, name } of requiredKeys) {
-        let value = parsedConfig;
-        for (const key of path) {
-          value = value?.[key];
-        }
-        if (!value) {
-          return res.status(400).json({
-            error: "Missing required configuration",
-            details: `Required key '${name}' is missing or empty`
-          });
-        }
+      if (!hasWebsiteDomain) {
+        return res.status(400).json({
+          error: "Missing required configuration",
+          details: "Required key 'website.domain' is missing or empty",
+        });
+      }
+      if (!hasPanelDomain) {
+        return res.status(400).json({
+          error: "Missing required configuration",
+          details: "Required key 'skyport.domain' is missing or empty",
+        });
+      }
+      if (!hasPanelKey) {
+        return res.status(400).json({
+          error: "Missing required configuration",
+          details: "Required key 'skyport.application_key' is missing or empty",
+        });
       }
 
-      const configPath = path.join(process.cwd(), 'config.toml');
-      const backupPath = path.join(process.cwd(), 'backups', `config-${Date.now()}.toml`);
+      const configPath = path.join(process.cwd(), "config.toml");
+      const backupPath = path.join(process.cwd(), "backups", `config-${Date.now()}.toml`);
 
-      // Create backup
-      await fs.mkdir(path.join(process.cwd(), 'backups'), { recursive: true });
+      await fs.mkdir(path.join(process.cwd(), "backups"), { recursive: true });
       await fs.copyFile(configPath, backupPath);
-
-      // Write validated config
-      await fs.writeFile(configPath, req.body, 'utf8');
+      await fs.writeFile(configPath, req.body, "utf8");
 
       configNeedsReboot = true;
 
-      log(
-        "config updated",
-        `${req.session.userinfo.username} updated dashboard configuration`
-      );
+      log("config updated", `${req.session.userinfo.username} updated dashboard configuration`);
 
       res.json({ success: true, backup: backupPath });
     } catch (error) {
@@ -1825,56 +2034,25 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  // Reboot management endpoints
-  app.get("/api/reboot/status", validate(schemas.emptyPayload, 'query'), async (req, res) => {
-    if (!await checkAdminStatus(req, res, settings, db)) {
-      return res.status(403).json({ error: "Unauthorized" });
-    }
-
-    res.json({ needsReboot: configNeedsReboot });
-  });
-
-  app.post("/api/reboot", validate(schemas.emptyPayload), async (req, res) => {
-    if (!await authz.getAdminStatus(req)) {
-      return res.status(403).json({ error: "Unauthorized" });
-    }
-
-    log(
-      "dashboard reboot",
-      `${req.session.userinfo.username} initiated a dashboard reboot`
-    );
-
-    res.json({ success: true, message: "Initiating reboot" });
-
-    // Reset reboot flag and handle restart
-    configNeedsReboot = false;
-    setTimeout(handleReboot, 1000);
-  });
-
   // Platform Statistics endpoint - accessible to all authenticated users
-  // Should be other place than admin modules because all users need access to it, not just admins
   app.get("/api/stats", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!req.session.pterodactyl) {
+    if (!authz.hasPanelSession(req)) {
       return res.status(401).json({ error: "Unauthorized" });
     }
 
     try {
-      // Fetch data from Pterodactyl + local DB
-      const [usersResponse, serversResponse, nodesResponse, enabledLocations] = await Promise.all([
-        pteroApi.get('/api/application/users?per_page=1'),
-        pteroApi.get('/api/application/servers?per_page=1'),
-        pteroApi.get('/api/application/nodes?per_page=1'),
-        db.locationConfig.count({ where: { enabled: true } })
+      const [overviewRes, enabledLocations] = await Promise.all([
+        skyport.application.overview(),
+        db.locationConfig.count({ where: { enabled: true } }),
       ]);
 
-      const stats = {
-        totalUsers: usersResponse.data.meta.pagination.total || 0,
-        totalServers: serversResponse.data.meta.pagination.total || 0,
-        totalNodes: nodesResponse.data.meta.pagination.total || 0,
-        totalLocations: enabledLocations
-      };
-
-      res.json(stats);
+      const counts = overviewRes?.attributes?.counts || {};
+      res.json({
+        totalUsers: counts.users || 0,
+        totalServers: counts.servers || 0,
+        totalNodes: counts.nodes || 0,
+        totalLocations: enabledLocations || counts.locations || 0,
+      });
     } catch (error) {
       console.error("Error fetching platform stats:", error);
       res.status(500).json({ error: "Internal server error" });
@@ -1882,43 +2060,62 @@ module.exports.load = async function (app, db) {
   });
 };
 
-
-// Utility function to check and handle server suspension
+// Utility function to check and handle over-resource server suspension
 async function suspendIfNeeded(userId, settings, db) {
+  if (!settings?.api?.client?.allow?.overresourcessuspend) {
+    return;
+  }
+
   const user = await db.user.findUnique({
     where: { id: userId },
-    select: { pterodactylId: true, packageName: true, extraRam: true, extraDisk: true, extraCpu: true, extraServers: true }
+    select: {
+      skyportId: true,
+      packageName: true,
+      extraRam: true,
+      extraDisk: true,
+      extraCpu: true,
+      extraServers: true,
+    },
   });
 
-  if (!user || !user.pterodactylId) return;
+  if (!user || !user.skyportId) return;
 
   try {
-    const userResponse = await pteroApi.get(`/api/application/users/${user.pterodactylId}?include=servers`);
+    const servers = await skyport.application.servers.listByUser(user.skyportId);
 
-    const userData = userResponse.data;
-    const servers = userData.attributes.relationships.servers.data;
+    const usage = servers.reduce(
+      (acc, server) => ({
+        ram: acc.ram + (server.attributes.memory_mib || 0),
+        disk: acc.disk + (server.attributes.disk_mib || 0),
+        cpu: acc.cpu + (server.attributes.cpu_limit || 0),
+      }),
+      { ram: 0, disk: 0, cpu: 0 },
+    );
 
-    // Calculate resource usage
-    const usage = servers.reduce((acc, server) => ({
-      ram: acc.ram + server.attributes.limits.memory,
-      disk: acc.disk + server.attributes.limits.disk,
-      cpu: acc.cpu + server.attributes.limits.cpu
-    }), { ram: 0, disk: 0, cpu: 0 });
+    const pkg =
+      settings.api.client.packages.list[user.packageName || settings.api.client.packages.default];
+    if (!pkg) return;
+    const extra = {
+      ram: user.extraRam,
+      disk: user.extraDisk,
+      cpu: user.extraCpu,
+      servers: user.extraServers,
+    };
 
-    // Get user's resource limits
-    const package = settings.api.client.packages.list[user.packageName || settings.api.client.packages.default];
-    const extra = { ram: user.extraRam, disk: user.extraDisk, cpu: user.extraCpu, servers: user.extraServers };
-
-    // Check if over limits
     const isOverLimit =
-      usage.ram > (package.ram + extra.ram) ||
-      usage.disk > (package.disk + extra.disk) ||
-      usage.cpu > (package.cpu + extra.cpu) ||
-      servers.length > (package.servers + extra.servers);
+      usage.ram > pkg.ram + extra.ram ||
+      usage.disk > pkg.disk + extra.disk ||
+      usage.cpu > pkg.cpu + extra.cpu ||
+      servers.length > pkg.servers + extra.servers;
 
-    // Suspend/unsuspend servers as needed
     for (const server of servers) {
-      await pteroApi.post(`/api/application/servers/${server.attributes.id}/${isOverLimit ? 'suspend' : 'unsuspend'}`);
+      const serverId = String(server.attributes.id);
+      if (isOverLimit) {
+        await markServerSuspended(db, serverId, { reason: "Account exceeds resource limits" });
+        await skyport.client.servers.power(serverId, "stop").catch(() => {});
+      } else {
+        await clearServerSuspension(db, serverId);
+      }
     }
   } catch (error) {
     console.error("Error in suspendIfNeeded:", error);

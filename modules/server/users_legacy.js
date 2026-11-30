@@ -1,34 +1,44 @@
-const { validate, schemas } = require('../../handlers/validate');
+"use strict";
+
 /* --------------------------------------------- */
-/* users_legacy                           */
+/* users_legacy                                  */
 /* --------------------------------------------- */
 
 const express = require("express");
+const { validate, schemas } = require("../../handlers/validate");
 const { isAuthenticated } = require("./core.js");
 const { updateSubuserInfo } = require("./users.js");
-const createAuthz = require('../../handlers/authz');
+const createAuthz = require("../../handlers/authz");
+const { skyport } = require("../../handlers/skyportRuntime");
 
 /* --------------------------------------------- */
-/* Heliactyl Next Module                                  */
+/* Heliactyl Next Module                         */
 /* --------------------------------------------- */
 const HeliactylModule = {
-  "name": "Server -> Users Legacy",
-  "version": "1.0.0",
-  "api_level": 4,
-  "target_platform": "10.0.0",
-  "description": "Core module",
-  "author": {
-    "name": "Matt James",
-    "email": "me@ether.pizza",
-    "url": "https://ether.pizza"
+  name: "Server -> Users Legacy",
+  version: "1.1.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Subuser server listing and synchronization endpoints",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
   },
-  "dependencies": [{ "name": "server/core", "optional": false }],
-  "permissions": [],
-  "routes": [],
-  "config": {},
-  "hooks": [],
-  "tags": ['core'],
-  "license": "MIT"
+  contributors: [
+    {
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
+  ],
+  dependencies: [{ name: "server/core", optional: false }],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
 };
 
 module.exports.HeliactylModule = HeliactylModule;
@@ -37,71 +47,75 @@ module.exports.load = async function (app, db) {
   const authz = createAuthz(db);
 
   // GET /api/subuser-servers - List servers where user is a subuser
-  router.get('/subuser-servers', isAuthenticated, validate(schemas.emptyPayload, 'query'), async (req, res) => {
-    try {
-      const sessionUser = authz.getSessionUser(req);
-      const results = await db.subuserServer.findMany({
-        where: { userId: sessionUser.id }
-      });
+  router.get(
+    "/subuser-servers",
+    isAuthenticated,
+    validate(schemas.emptyPayload, "query"),
+    async (req, res) => {
+      try {
+        const sessionUser = authz.getSessionUser(req);
+        const results = await db.subuserServer.findMany({
+          where: { userId: sessionUser.id },
+        });
 
-      const allServers = results.map(s => ({
-        id: s.serverId,
-        name: s.serverName,
-        ownerId: s.ownerId
-      }));
+        const allServers = results.map((s) => ({
+          id: s.serverId,
+          name: s.serverName,
+          ownerId: s.ownerId,
+        }));
 
-      res.json(allServers);
-    } catch (error) {
-      console.error('Error fetching subuser servers:', error);
-      res.status(500).json({ error: 'Internal server error' });
-    }
-  });
-
-  // POST /api/sync-user-servers - Sync user's servers and subuser permissions
-  router.post('/subuser-servers-sync', isAuthenticated, validate(schemas.emptyPayload), async (req, res) => {
-    try {
-      const sessionUser = authz.getSessionUser(req);
-      const pteroUser = authz.getPterodactylUser(req);
-      const pteroUsername = pteroUser.username;
-      const pteroId = pteroUser.id;
-      const userId = sessionUser.id;
-
-      // Update user mappings in User table
-      await db.user.update({
-        where: { id: userId },
-        data: { pteroUsername, pterodactylId: pteroId }
-      });
-
-      // Sync owned servers
-      const ownedServers = pteroUser.relationships.servers.data;
-      for (const server of ownedServers) {
-        await updateSubuserInfo(server.attributes.identifier, userId);
+        res.json(allServers);
+      } catch (error) {
+        console.error("Error fetching subuser servers:", error);
+        res.status(500).json({ error: "Internal server error" });
       }
+    },
+  );
 
-      // Fetch and sync subuser servers for the user from the database
-      const results = await db.subuserServer.findMany({
-        where: { userId: userId }
-      });
+  // POST /api/subuser-servers-sync - Sync user's servers and subuser permissions
+  router.post(
+    "/subuser-servers-sync",
+    isAuthenticated,
+    validate(schemas.emptyPayload),
+    async (req, res) => {
+      try {
+        const sessionUser = authz.getSessionUser(req);
+        const panelUser = authz.getPanelUser(req);
+        const panelUsername = panelUser.username || panelUser.name || sessionUser.username;
+        const skyportId = Number(panelUser.id);
+        const userId = sessionUser.id;
 
-      const allServers = results.map(s => ({
-        id: s.serverId,
-        ownerId: s.ownerId
-      }));
+        if (Number.isInteger(skyportId) && skyportId > 0) {
+          await db.user.update({
+            where: { id: userId },
+            data: { panelUsername, skyportId },
+          });
 
-      // Update all servers' subuser info from Pterodactyl
-      for (const server of allServers) {
-        await updateSubuserInfo(server.id, server.ownerId);
+          const ownedServers = await skyport.application.servers.listByUser(skyportId, "");
+          for (const server of ownedServers) {
+            await updateSubuserInfo(String(server.attributes.id), userId);
+          }
+        }
+
+        const results = await db.subuserServer.findMany({
+          where: { userId },
+        });
+
+        for (const server of results) {
+          await updateSubuserInfo(server.serverId, server.ownerId);
+        }
+
+        res.json({
+          success: true,
+          message: "User servers synced successfully",
+          servers: results.length,
+        });
+      } catch (error) {
+        console.error("Error syncing user servers:", error);
+        res.status(500).json({ error: "Internal server error" });
       }
+    },
+  );
 
-      res.json({
-        success: true,
-        message: 'User servers synced successfully',
-        servers: allServers.length
-      });
-    } catch (error) {
-      console.error('Error syncing user servers:', error);
-      res.status(500).json({ error: 'Internal server error' });
-    }
-  });
   app.use("/api", router);
 };

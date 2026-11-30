@@ -36,6 +36,14 @@ for (const arg of rawArgs) {
   prismaArgs.push(arg);
 }
 
+if (prismaArgs[0] === "db" && prismaArgs[1] === "push") {
+  for (let i = prismaArgs.length - 1; i >= 0; i--) {
+    if (prismaArgs[i] === "--skip-generate") {
+      prismaArgs.splice(i, 1);
+    }
+  }
+}
+
 if (!prismaArgs.length) {
   console.error("Usage: node scripts/prisma-runner.js <prisma args> [--provider=sqlite|mysql]");
   process.exit(1);
@@ -108,6 +116,12 @@ function adjustDatabaseUrl(url) {
 
 if (env.DATABASE_URL) {
   env.DATABASE_URL = adjustDatabaseUrl(env.DATABASE_URL);
+}
+
+// Prisma 7 requires --url explicitly when no prisma.config.ts exists.
+const URL_COMMANDS = new Set(["db", "migrate"]);
+if (URL_COMMANDS.has(prismaArgs[0]) && env.DATABASE_URL && !prismaArgs.some((a) => a === "--url" || a.startsWith("--url="))) {
+  prismaArgs.push("--url", env.DATABASE_URL);
 }
 
 const localPrisma = path.join(__dirname, "..", "node_modules", "prisma", "build", "index.js");
