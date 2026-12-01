@@ -117,6 +117,134 @@ console.log("✔ Manifest validation passed");
   );
 
   console.log("✔ All permission hierarchy test assertions passed successfully!");
+
+  // 3. Route validation & string ID handling for toggle endpoints
+  const express = require("express");
+  const http = require("http");
+
+  const mockLocations = {
+    "2": { id: "2", name: "Frankfurt", enabled: true },
+  };
+  const mockNodes = {
+    "6": { id: "6", name: "Node-6", enabled: true, goldOnly: false },
+  };
+
+  function assertStringId(where) {
+    assert.strictEqual(
+      typeof where?.id,
+      "string",
+      `Expected string ID in Prisma where clause, got ${typeof where?.id}`,
+    );
+  }
+
+  const routeDb = {
+    user: {
+      findUnique: async () => ({
+        id: "admin-1",
+        roles: [
+          {
+            role: {
+              permissions: JSON.stringify(["admin.nodes.edit"]),
+            },
+          },
+        ],
+      }),
+    },
+    locationConfig: {
+      findUnique: async ({ where }) => {
+        assertStringId(where);
+        return mockLocations[where.id] || null;
+      },
+      update: async ({ where, data }) => {
+        assertStringId(where);
+        mockLocations[where.id] = { ...mockLocations[where.id], ...data };
+        return mockLocations[where.id];
+      },
+    },
+    nodeConfig: {
+      findUnique: async ({ where }) => {
+        assertStringId(where);
+        return mockNodes[where.id] || null;
+      },
+      update: async ({ where, data }) => {
+        assertStringId(where);
+        mockNodes[where.id] = { ...mockNodes[where.id], ...data };
+        return mockNodes[where.id];
+      },
+    },
+  };
+
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    req.session = {
+      userinfo: { id: "admin-1", username: "AdminUser" },
+      skyport: { id: 1 },
+      adminStatusCache: { isAdmin: true, source: "skyport", timestamp: Date.now() },
+    };
+    next();
+  });
+
+  await locationsNodes.load(app, routeDb);
+
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  try {
+    const patch = async (path) => {
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+        method: "PATCH",
+      });
+      const text = await response.text();
+      let body;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        throw new Error(`Expected JSON from ${path} (${response.status}), got: ${text}`);
+      }
+      return { status: response.status, body };
+    };
+
+    const goldRes1 = await patch("/api/admin/nodes/6/toggle-gold");
+    assert.strictEqual(goldRes1.status, 200);
+    assert.deepStrictEqual(goldRes1.body, {
+      success: true,
+      goldOnly: true,
+      enabled: true,
+    });
+
+    const goldRes2 = await patch("/api/admin/nodes/6/toggle-gold");
+    assert.strictEqual(goldRes2.status, 200);
+    assert.deepStrictEqual(goldRes2.body, {
+      success: true,
+      goldOnly: false,
+      enabled: true,
+    });
+
+    const nodeToggleRes = await patch("/api/admin/nodes/6/toggle");
+    assert.strictEqual(nodeToggleRes.status, 200);
+    assert.deepStrictEqual(nodeToggleRes.body, {
+      success: true,
+      enabled: false,
+      goldOnly: false,
+    });
+
+    const locToggleRes = await patch("/api/admin/locations/2/toggle");
+    assert.strictEqual(locToggleRes.status, 200);
+    assert.deepStrictEqual(locToggleRes.body, {
+      success: true,
+      enabled: false,
+    });
+
+    const missingNodeRes = await patch("/api/admin/nodes/999/toggle-gold");
+    assert.strictEqual(missingNodeRes.status, 404);
+
+    console.log("✔ Toggle routes preserve string IDs and return expected responses!");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+
   process.exit(0);
 })();
 

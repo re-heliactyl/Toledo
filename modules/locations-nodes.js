@@ -401,14 +401,14 @@ module.exports.load = async function (app, db) {
 
   router.patch(
     "/admin/locations/:id/toggle",
-    validate(schemas.idParam, "params"),
+    validate(schemas.stringIdParam, "params"),
     async (req, res) => {
       if (!(await checkAdminStatus(req, res, db, "admin.nodes.edit"))) {
         return res.status(403).json({ error: "Unauthorized" });
       }
 
       try {
-        const locationId = req.params.id;
+        const locationId = String(req.params.id);
         const existing = await db.locationConfig.findUnique({ where: { id: locationId } });
 
         if (!existing) {
@@ -475,13 +475,13 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  router.patch("/admin/nodes/:id/toggle", validate(schemas.idParam, "params"), async (req, res) => {
+  router.patch("/admin/nodes/:id/toggle", validate(schemas.stringIdParam, "params"), async (req, res) => {
     if (!(await checkAdminStatus(req, res, db, "admin.nodes.edit"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
-      const nodeId = req.params.id;
+      const nodeId = String(req.params.id);
       const existing = await db.nodeConfig.findUnique({ where: { id: nodeId } });
 
       if (!existing) {
@@ -502,14 +502,14 @@ module.exports.load = async function (app, db) {
 
   router.patch(
     "/admin/nodes/:id/toggle-gold",
-    validate(schemas.idParam, "params"),
+    validate(schemas.stringIdParam, "params"),
     async (req, res) => {
       if (!(await checkAdminStatus(req, res, db, "admin.nodes.edit"))) {
         return res.status(403).json({ error: "Unauthorized" });
       }
 
       try {
-        const nodeId = req.params.id;
+        const nodeId = String(req.params.id);
         const existing = await db.nodeConfig.findUnique({ where: { id: nodeId } });
 
         if (!existing) {
@@ -521,9 +521,10 @@ module.exports.load = async function (app, db) {
           data: { goldOnly: !existing.goldOnly },
         });
 
+        const actorUsername = req.session?.userinfo?.username || "Admin";
         log(
           "node_gold_only_toggled",
-          `${req.session.userinfo.username} set Gold Only to ${node.goldOnly} on node ${node.name}`,
+          `${actorUsername} set Gold Only to ${node.goldOnly} on node ${node.name}`,
         );
 
         res.json({ success: true, goldOnly: node.goldOnly, enabled: node.enabled });
