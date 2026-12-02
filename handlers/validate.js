@@ -165,10 +165,10 @@ const schemas = {
   // Server creation
   serverCreate: z.object({
     name: z.string({ required_error: 'Server name is required' })
+      .trim()
       .min(1, 'Server name cannot be empty')
       .max(100, 'Server name cannot exceed 100 characters')
-      .regex(/^[a-zA-Z0-9\s\-_]+$/, 'Server name can only contain letters, numbers, spaces, hyphens, and underscores')
-      .trim(),
+      .regex(/^[a-zA-Z0-9\s\-_.]+$/, 'Server name can only contain letters, numbers, spaces, hyphens, underscores, and periods'),
     egg: z.string({ required_error: 'Egg/server type is required' })
       .min(1, 'Egg cannot be empty')
       .trim(),
