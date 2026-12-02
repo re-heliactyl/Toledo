@@ -11,6 +11,7 @@ const axios = require("axios");
 const LRU = require("lru-cache");
 const createAuthz = require("../handlers/authz");
 const { getPerkFlags } = require("../handlers/packPerks");
+const { isStakingEnabled } = require("../handlers/stakingConfig");
 const log = require("../handlers/log.js");
 const { suspend: suspendIfNeeded } = require("./admin.js");
 const {
@@ -132,11 +133,12 @@ async function fetchLatestAppRelease() {
   }
 }
 
-function getPublicSettings() {
+async function getPublicSettings(db) {
   const cached = settingsCache.get('public');
   if (cached) return cached;
 
   const isDesktopAppEnabled = settings.desktop_app?.enabled !== false;
+  const stakingEnabled = await isStakingEnabled(db);
 
   const panelDomain = skyport.getConfig().domain;
 
@@ -150,6 +152,7 @@ function getPublicSettings() {
     features: {
       coinTransfer: settings.api?.client?.coins?.transfer?.enabled ?? true,
       boosts: settings.api?.client?.coins?.boosts?.enabled ?? true,
+      staking: stakingEnabled,
       desktopApp: isDesktopAppEnabled,
       christmasEffects: settings.seasonal?.christmas_effects === true,
       adventCalendar: settings.advent_calendar?.enabled === true,
@@ -166,7 +169,7 @@ function getPublicSettings() {
 
 const HeliactylModule = {
   "name": "API v5",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "api_level": 4,
   "target_platform": "11.0.0",
   "description": "Core API v5 module integrated with Skyport Panel v1",
@@ -259,8 +262,12 @@ module.exports.load = async function (app, db) {
     }
   });
 
+  app.locals.invalidatePublicSettingsCache = () => {
+    settingsCache.delete('public');
+  };
+
   app.get("/api/v5/settings", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    res.json(getPublicSettings());
+    res.json(await getPublicSettings(db));
   });
 
   app.get("/api/v5/skyport/health", validate(schemas.emptyPayload, "query"), async (req, res) => {
@@ -541,7 +548,7 @@ module.exports.load = async function (app, db) {
         admin: isAdmin,
         permissions: userPerms.permissions,
         roles: userPerms.roles,
-        settings: getPublicSettings(),
+        settings: await getPublicSettings(db),
         servers,
         subuserServers,
       });

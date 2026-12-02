@@ -733,6 +733,10 @@ const schemas = {
     dailyCap: z.coerce.number().int().min(0).max(10000).optional()
   }),
 
+  stakingConfigUpdate: z.object({
+    enabled: z.boolean({ required_error: 'Enabled flag is required' })
+  }),
+
   // Passkey registration
   passkeyRegistration: z.object({
     name: z.string({ required_error: 'Passkey name is required' })

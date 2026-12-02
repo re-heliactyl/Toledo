@@ -3,10 +3,13 @@ const loadConfig = require("../handlers/config.js");
 const settings = loadConfig("./config.toml");
 const { validate, schemas } = require('../handlers/validate');
 const createAuthz = require('../handlers/authz');
+const { adminWriteRateLimit } = require('../handlers/rateLimit');
+const log = require('../handlers/log');
+const { getStakingConfig, setStakingConfig, isStakingEnabled } = require('../handlers/stakingConfig');
 
 const HeliactylModule = {
   "name": "Staking",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "api_level": 4,
   "target_platform": "11.0.0",
   "description": "Core module",
@@ -108,6 +111,10 @@ class StakingManager {
 
   async processAllStakingRewards() {
     try {
+      if (!(await isStakingEnabled(this.db))) {
+        return;
+      }
+
       // Get all active stakes
       const activeStakes = await this.db.stake.findMany({
         where: { status: 'active' }
@@ -328,6 +335,94 @@ class StakingManager {
     };
   }
 
+  async refundAllActiveStakes() {
+    const activeStakes = await this.db.stake.findMany({
+      where: { status: 'active' },
+      orderBy: { createdAt: 'asc' }
+    });
+
+    let refundedStakesCount = 0;
+    const refundedUserIds = new Set();
+    let totalPrincipalRefunded = 0;
+    let totalRewardsRefunded = 0;
+    let totalCoinsRefunded = 0;
+    const now = new Date();
+
+    for (const stake of activeStakes) {
+      const accruedRewards = Number(stake.accruedRewards || 0);
+      const refundAmount = Math.max(stake.amount, Math.floor(stake.amount + accruedRewards));
+
+      const refunded = await this.db.$transaction(async (tx) => {
+        const stakeUpdate = await tx.stake.updateMany({
+          where: { id: stake.id, status: 'active' },
+          data: {
+            status: 'cancelled',
+            claimedAt: now,
+            returnedAmount: refundAmount,
+            penalty: 0
+          }
+        });
+
+        if (stakeUpdate.count === 0) {
+          return false;
+        }
+
+        await tx.user.update({
+          where: { id: stake.userId },
+          data: { coins: { increment: refundAmount } }
+        });
+
+        await tx.transaction.create({
+          data: {
+            userId: stake.userId,
+            type: 'stake_refund',
+            amount: refundAmount,
+            description: `Saving disabled refund (${stake.amount} staked + ${Math.max(0, refundAmount - stake.amount)} rewards)`,
+            details: JSON.stringify({
+              stakeId: stake.id,
+              planId: stake.planId,
+              amount: stake.amount,
+              rewards: accruedRewards,
+              penalty: 0,
+              totalReturned: refundAmount,
+              reason: 'staking_disabled'
+            })
+          }
+        });
+
+        return true;
+      });
+
+      if (!refunded) continue;
+
+      refundedStakesCount += 1;
+      refundedUserIds.add(stake.userId);
+      totalPrincipalRefunded += stake.amount;
+      totalCoinsRefunded += refundAmount;
+      totalRewardsRefunded += Math.max(0, refundAmount - stake.amount);
+
+      try {
+        await this.db.notification.create({
+          data: {
+            userId: stake.userId,
+            action: 'staking:disabled_refund',
+            name: `Saving disabled: ${refundAmount.toLocaleString()} coins refunded to your wallet`
+          }
+        });
+      } catch (err) {
+        console.error('[STAKING] Error creating refund notification:', err);
+      }
+    }
+
+    return {
+      refundedStakesCount,
+      refundedUsersCount: refundedUserIds.size,
+      totalPrincipalRefunded,
+      totalRewardsRefunded,
+      totalCoinsRefunded
+    };
+  }
+
   async logWalletTransaction(userId, type, description, amount, details) {
     try {
       await this.db.transaction.create({
@@ -382,8 +477,11 @@ module.exports.load = function (app, db) {
       if (!authz.hasUserSession(req)) return res.status(401).json({ error: 'Unauthorized' });
 
       const userId = authz.getSessionUser(req).id;
-      const summary = await stakingManager.getStakingSummary(userId);
-      res.json(summary);
+      const [summary, enabled] = await Promise.all([
+        stakingManager.getStakingSummary(userId),
+        isStakingEnabled(db)
+      ]);
+      res.json({ ...summary, enabled });
     } catch (error) {
       console.error('[API] [STAKING] Error getting summary:', error);
       res.status(500).json({ error: 'Internal server error', message: error.message });
@@ -394,6 +492,13 @@ module.exports.load = function (app, db) {
   app.post('/api/staking/stakes', validate(schemas.stakingCreate), async (req, res) => {
     try {
       if (!authz.hasUserSession(req)) return res.status(401).json({ error: 'Unauthorized' });
+
+      if (!(await isStakingEnabled(db))) {
+        return res.status(403).json({
+          error: 'Saving is currently disabled by the administrator',
+          code: 'STAKING_DISABLED'
+        });
+      }
 
       const userId = authz.getSessionUser(req).id;
       const { planId, amount } = req.body;
@@ -448,7 +553,7 @@ module.exports.load = function (app, db) {
       const transactions = await db.transaction.findMany({
         where: {
           userId,
-          type: { in: ['stake_create', 'stake_claim'] }
+          type: { in: ['stake_create', 'stake_claim', 'stake_refund'] }
         },
         orderBy: { createdAt: 'desc' }
       });
@@ -507,6 +612,78 @@ module.exports.load = function (app, db) {
       });
     } catch (error) {
       console.error(' Error calculating earnings:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // Get staking config and active stats (admin only)
+  app.get('/api/admin/staking/config', validate(schemas.emptyPayload, 'query'), async (req, res) => {
+    try {
+      if (!await authz.hasPermission(req, 'admin.settings.manage')) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+
+      const [config, activeStakes] = await Promise.all([
+        getStakingConfig(db),
+        db.stake.findMany({
+          where: { status: 'active' },
+          select: { userId: true, amount: true, accruedRewards: true }
+        })
+      ]);
+
+      const activeUsers = new Set(activeStakes.map((s) => s.userId));
+      const totalStakedCoins = activeStakes.reduce((sum, s) => sum + (s.amount || 0), 0);
+      const totalAccruedRewards = activeStakes.reduce((sum, s) => sum + (s.accruedRewards || 0), 0);
+
+      res.json({
+        enabled: config.enabled,
+        activeStakesCount: activeStakes.length,
+        activeUsersCount: activeUsers.size,
+        totalStakedCoins,
+        totalAccruedRewards
+      });
+    } catch (error) {
+      console.error(' Error getting staking config:', error);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
+  // Enable/disable saving/staking; disabling refunds all active stakes without penalty (admin only)
+  app.post('/api/admin/staking/config', adminWriteRateLimit, validate(schemas.stakingConfigUpdate), async (req, res) => {
+    try {
+      if (!await authz.hasPermission(req, 'admin.settings.manage')) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+
+      const { enabled } = req.body;
+      const previous = await getStakingConfig(db);
+
+      // Persist disabled state first so new stakes cannot be created during the refund sweep
+      const updatedConfig = await setStakingConfig(db, { enabled });
+      if (typeof app.locals?.invalidatePublicSettingsCache === 'function') {
+        app.locals.invalidatePublicSettingsCache();
+      }
+
+      let refundSummary = null;
+      if (!updatedConfig.enabled) {
+        refundSummary = await stakingManager.refundAllActiveStakes();
+        const actor = authz.getSessionUser(req)?.username || 'Admin';
+        log(
+          'staking disabled',
+          `${actor} disabled Saving/Staking and refunded ${refundSummary.totalCoinsRefunded} coins across ${refundSummary.refundedStakesCount} stake(s) for ${refundSummary.refundedUsersCount} user(s).`
+        );
+      } else if (!previous.enabled && updatedConfig.enabled) {
+        const actor = authz.getSessionUser(req)?.username || 'Admin';
+        log('staking enabled', `${actor} enabled Saving/Staking.`);
+      }
+
+      res.json({
+        success: true,
+        config: updatedConfig,
+        refundSummary
+      });
+    } catch (error) {
+      console.error(' Error updating staking config:', error);
       res.status(500).json({ error: 'Internal server error' });
     }
   });

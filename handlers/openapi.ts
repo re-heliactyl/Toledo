@@ -233,6 +233,8 @@
    { method: 'get', path: '/api/store/resources', tag: 'Store', summary: 'Get current user resources and costs', security: 'sessionAuth' },
    { method: 'post', path: '/api/store/buy', tag: 'Store', summary: 'Purchase extra server resources with coins', body: schemas.storeBuy, security: 'sessionAuth' },
    { method: 'post', path: '/api/coins/transfer', tag: 'Store', summary: 'Transfer coins to another user', body: schemas.coinTransfer, security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/staking/config', tag: 'Staking', summary: 'Get Saving/Staking enabled status and active stakes summary', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/staking/config', tag: 'Staking', summary: 'Enable or disable Saving/Staking (disabling refunds all active stakes without penalty)', body: schemas.stakingConfigUpdate, bodyRequired: true, security: 'sessionAuth' },
    { method: 'post', path: '/api/bundles/create-checkout', tag: 'Billing', summary: 'Create Stripe checkout session for bundle or VIP pack', body: schemas.bundleCheckout, security: 'sessionAuth' },
    { method: 'post', path: '/api/v5/billing/purchase-coins', tag: 'Billing', summary: 'Buy a coin package with wallet credit (optional promo code)', body: schemas.purchaseCoins, security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/billing/transactions', tag: 'Billing', summary: 'Get billing payment history', security: 'sessionAuth' },
