@@ -6,7 +6,7 @@ import * as stakingModule from "../modules/staking.ts";
 // 1. Manifest version verification
 assert.strictEqual(billingModule.HeliactylModule.version, "1.1.2", "billing module version bumped");
 assert.strictEqual(dailyModule.HeliactylModule.version, "1.0.2", "daily module version bumped");
-assert.strictEqual(stakingModule.HeliactylModule.version, "1.0.3", "staking module version bumped");
+assert.strictEqual(stakingModule.HeliactylModule.version, "1.1.0", "staking module version bumped");
 console.log("PASS: Manifest version validation passed");
 
 (async () => {
