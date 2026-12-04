@@ -193,7 +193,7 @@ async function runTests() {
     session: {
       skyport: true,
       userinfo: { id: "admin_1", username: "Admin" },
-      adminStatusCache: { isAdmin: true, source: "skyport", timestamp: Date.now() }
+      adminStatusCache: { isAdmin: true, source: "skyport", userId: "admin_1", timestamp: Date.now() }
     }
   };
   let toggleResponse = null;
@@ -223,7 +223,7 @@ async function runTests() {
     session: {
       skyport: true,
       userinfo: { id: "admin_1", username: "Admin" },
-      adminStatusCache: { isAdmin: true, source: "skyport", timestamp: Date.now() }
+      adminStatusCache: { isAdmin: true, source: "skyport", userId: "admin_1", timestamp: Date.now() }
     }
   };
   let patchResponse = null;

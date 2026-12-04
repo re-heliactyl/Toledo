@@ -101,10 +101,41 @@ assert.strictEqual(authDesktopModule.HeliactylModule.version, "1.0.0");
   assert.strictEqual(startReq.session.desktopAuth.codeChallenge, codeChallenge);
   console.log("PASS: GET /auth/desktop/start initializes desktopAuth session and redirects");
 
-  // 2. Complete desktop flow issues one-time hashed code
-  const completeReq = {
+  // 2. GET /auth/desktop/complete renders explicit consent page (no silent code minting)
+  const consentReq = {
     session: {
       desktopAuth: startReq.session.desktopAuth,
+      userinfo: { id: "user-desktop-1", username: "desktop_user", email: "desktop@example.com" },
+    },
+  };
+  let consentHtml = null;
+  let consentRedirect = null;
+  const consentRes = {
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    setHeader() {},
+    send(body) {
+      consentHtml = body;
+      return this;
+    },
+    redirect(url) {
+      consentRedirect = url;
+    },
+  };
+  await routes["GET /auth/desktop/complete"](consentReq, consentRes);
+  assert.strictEqual(consentRedirect, null, "GET /auth/desktop/complete must not silently redirect");
+  assert.ok(consentHtml && consentHtml.includes('method="POST" action="/auth/desktop/complete"'));
+  assert.ok(consentReq.session.desktopAuth.consentNonce, "Consent nonce must be set");
+  console.log("PASS: GET /auth/desktop/complete renders explicit POST consent page");
+
+  // 2b. POST /auth/desktop/complete with valid nonce issues one-time hashed code
+  const completeReq = {
+    body: { nonce: consentReq.session.desktopAuth.consentNonce },
+    headers: { "sec-fetch-site": "same-origin" },
+    session: {
+      desktopAuth: consentReq.session.desktopAuth,
       userinfo: { id: "user-desktop-1", username: "desktop_user", email: "desktop@example.com" },
     },
   };
@@ -122,14 +153,14 @@ assert.strictEqual(authDesktopModule.HeliactylModule.version, "1.0.0");
       completeRedirect = url;
     },
   };
-  await routes["GET /auth/desktop/complete"](completeReq, completeRes);
+  await routes["POST /auth/desktop/complete"](completeReq, completeRes);
   assert.ok(completeRedirect.startsWith("http://127.0.0.1:45123/callback?"));
   const callbackUrl = new URL(completeRedirect);
   const rawCode = callbackUrl.searchParams.get("code");
   assert.ok(rawCode && rawCode.length === 64);
   assert.strictEqual(callbackUrl.searchParams.get("state"), state);
   assert.strictEqual(completeReq.session.desktopAuth, undefined);
-  console.log("PASS: GET /auth/desktop/complete issues PKCE-bound one-time code");
+  console.log("PASS: POST /auth/desktop/complete issues PKCE-bound one-time code");
 
   // 3. Exchange rejects wrong codeVerifier
   const badExchangeReq = {

@@ -109,6 +109,15 @@ function createAuthz(db) {
 
     try {
       const user = await getFreshSessionUserRecord(req);
+      if (!user) {
+        if (req.session && typeof req.session.destroy === "function") {
+          req.session.destroy(() => {});
+        }
+        if (typeof res.clearCookie === "function") {
+          res.clearCookie("connect.sid");
+        }
+        return res.status(401).json({ error: "Not authenticated" });
+      }
       if (!isUserBanned(user)) {
         return next();
       }
@@ -140,23 +149,39 @@ function createAuthz(db) {
       return false;
     }
 
+    const sessionUser = getSessionUser(req);
+    const panelUser = getPanelUser(req);
+    const sessionId = req.sessionID || null;
     const cacheKey = "adminStatusCache";
     const cacheExpiry = 60 * 1000;
     const cached = req.session?.[cacheKey];
 
-    if (cached?.source === "skyport" && cached?.timestamp && Date.now() - cached.timestamp < cacheExpiry) {
+    if (
+      cached?.source === "skyport" &&
+      cached?.userId === sessionUser.id &&
+      (!cached.skyportId || !panelUser?.id || cached.skyportId === panelUser.id) &&
+      (cached.sessionId === undefined || cached.sessionId === sessionId) &&
+      cached?.timestamp &&
+      Date.now() - cached.timestamp < cacheExpiry
+    ) {
       return cached.isAdmin === true;
     }
 
     try {
-      const sessionUser = getSessionUser(req);
       const user = await db.user.findUnique({
         where: { id: sessionUser.id },
         select: { skyportId: true },
       });
 
       if (!user?.skyportId) {
-        req.session[cacheKey] = { isAdmin: false, source: "skyport", timestamp: Date.now() };
+        req.session[cacheKey] = {
+          isAdmin: false,
+          source: "skyport",
+          userId: sessionUser.id,
+          skyportId: null,
+          sessionId,
+          timestamp: Date.now(),
+        };
         return false;
       }
 
@@ -166,6 +191,9 @@ function createAuthz(db) {
       req.session[cacheKey] = {
         isAdmin,
         source: "skyport",
+        userId: sessionUser.id,
+        skyportId: user.skyportId,
+        sessionId,
         timestamp: Date.now(),
       };
 
@@ -283,6 +311,47 @@ function createAuthz(db) {
     }
   }
 
+  function regenerateSession(req, preserveKeys = []) {
+    const preserved = {};
+    if (req.session) {
+      for (const key of preserveKeys) {
+        if (req.session[key] !== undefined) {
+          preserved[key] = req.session[key];
+        }
+      }
+    }
+
+    const clearAuthKeys = () => {
+      if (!req.session) return;
+      delete req.session.adminStatusCache;
+      delete req.session.userinfo;
+      delete req.session.skyport;
+      delete req.session.pterodactyl;
+      delete req.session.twoFactorPending;
+      delete req.session.twoFactorUserId;
+      delete req.session.twoFactorSetup;
+      delete req.session.tempUserInfo;
+      delete req.session.passkeyRegistrationChallenge;
+      delete req.session.passkeyAuthenticationChallenge;
+    };
+
+    return new Promise((resolve, reject) => {
+      if (req.session && typeof req.session.regenerate === "function") {
+        req.session.regenerate((err) => {
+          if (err) return reject(err);
+          Object.assign(req.session, preserved);
+          resolve();
+        });
+      } else {
+        clearAuthKeys();
+        if (req.session) {
+          Object.assign(req.session, preserved);
+        }
+        resolve();
+      }
+    });
+  }
+
   return {
     getSessionUser,
     getPanelUser,
@@ -305,6 +374,7 @@ function createAuthz(db) {
     requirePermission,
     requireAdmin,
     clearAdminCache,
+    regenerateSession,
   };
 }
 

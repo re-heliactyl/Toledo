@@ -481,6 +481,16 @@ const schemas = {
     currentPassword: z.string({ required_error: 'Current password is required' }).min(1, 'Current password is required')
   }),
 
+  stepUpBody: z.object({
+    currentPassword: z.string().min(1).optional(),
+    totpCode: z.string().length(6, 'Code must be exactly 6 digits').regex(/^\d+$/, 'Code must contain only digits').optional(),
+    twoFactorCode: z.string().length(6, 'Code must be exactly 6 digits').regex(/^\d+$/, 'Code must contain only digits').optional()
+  }),
+
+  desktopAuthConsent: z.object({
+    nonce: z.string({ required_error: 'Consent nonce is required' }).min(1, 'Consent nonce is required')
+  }),
+
   // Password change (with current password) — satisfies Skyport Password::default()
   passwordChange: z.object({
     currentPassword: z.string({ required_error: 'Current password is required' }).min(1),
@@ -742,7 +752,10 @@ const schemas = {
     name: z.string({ required_error: 'Passkey name is required' })
       .min(1, 'Name cannot be empty')
       .max(100, 'Name cannot exceed 100 characters')
-      .trim()
+      .trim(),
+    currentPassword: z.string().min(1).optional(),
+    totpCode: z.string().length(6, 'Code must be exactly 6 digits').regex(/^\d+$/, 'Code must contain only digits').optional(),
+    twoFactorCode: z.string().length(6, 'Code must be exactly 6 digits').regex(/^\d+$/, 'Code must contain only digits').optional()
   }),
 
   // Server startup configuration

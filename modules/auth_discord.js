@@ -423,20 +423,12 @@ module.exports.load = async function (app, db) {
                 },
               });
 
-              req.session.userinfo = {
-                id: user.id,
-                username: user.username,
-                email: user.email,
-                global_name: userData.global_name || userData.username,
-              };
-              req.session.sessionIp = clientIp;
-              req.session.userAgent = req.headers["user-agent"] || "";
-              req.session.createdAt = Date.now();
-
               return authz.denyBannedRequest(req, res, bannedUser);
             }
           }
         }
+
+        await authz.regenerateSession(req, ["desktopAuth"]);
 
         if (user.twoFactorEnabled) {
           req.session.twoFactorPending = true;

@@ -9,6 +9,7 @@ const getPteroUser = require("../handlers/getPteroUser");
 const cache = require("../handlers/cache");
 const log = require("../handlers/log");
 const createAuthz = require("../handlers/authz");
+const { revokeUserSessions } = require("../handlers/sessionStore");
 const createIpCheck = require("../handlers/ipCheck");
 const { getClientIp } = require("../handlers/antiVpnAllowlist");
 const { removeServerRenewal } = require("./server/renewals");
@@ -298,6 +299,8 @@ module.exports.load = async function (app, db) {
       }
     }
 
+    await authz.regenerateSession(req, ["desktopAuth"]);
+
     if (user.twoFactorEnabled) {
       req.session.twoFactorPending = true;
       req.session.twoFactorUserId = user.id;
@@ -445,6 +448,8 @@ module.exports.load = async function (app, db) {
         data: { password: hashedPassword },
       });
 
+      await revokeUserSessions(req, app, db, resetInfo.userId);
+
       res.json({ message: "Password reset successful" });
     },
   );
@@ -531,15 +536,12 @@ module.exports.load = async function (app, db) {
       if (clientIp && user.discordId) {
         const ipCheckResult = await ipCheck.checkAndRecordIp(clientIp, user.discordId, user.id);
         if (!ipCheckResult.allowed) {
-          setSessionUser(req, user);
-          req.session.sessionIp = clientIp;
-          req.session.userAgent = req.headers["user-agent"] || "";
-          req.session.createdAt = Date.now();
-
           const bannedUser = await getBanAwareUser(user.id);
           return authz.denyBannedRequest(req, res, bannedUser);
         }
       }
+
+      await authz.regenerateSession(req, ["desktopAuth"]);
 
       if (user.twoFactorEnabled) {
         req.session.twoFactorPending = true;
@@ -719,6 +721,7 @@ module.exports.load = async function (app, db) {
       );
 
       await db.user.delete({ where: { id: user.id } });
+      await revokeUserSessions(req, app, db, user.id, { excludeSid: req.sessionID });
       await cache.del(`ptero:user:${user.id}:servers`);
       await cache.delPattern(`ptero:user:${user.id}:*`);
 

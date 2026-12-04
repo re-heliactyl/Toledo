@@ -208,7 +208,7 @@ async function runTests() {
     session: {
       userinfo: { id: "u2", username: "bob" },
       skyport: { id: 2, is_admin: false },
-      adminStatusCache: { isAdmin: false, source: "skyport", timestamp: Date.now() },
+      adminStatusCache: { isAdmin: false, source: "skyport", userId: "u2", timestamp: Date.now() },
     },
     ip: "127.0.0.1",
     app,
@@ -223,7 +223,7 @@ async function runTests() {
       userinfo: { id: "u1", username: "alice" },
       skyport: { id: 1, is_admin: true },
       pterodactyl: { id: 1, root_admin: true, attributes: { is_admin: true } },
-      adminStatusCache: { isAdmin: true, source: "skyport", timestamp: Date.now() },
+      adminStatusCache: { isAdmin: true, source: "skyport", userId: "u1", timestamp: Date.now() },
     },
     ip: "127.0.0.1",
     app,

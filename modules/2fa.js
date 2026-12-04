@@ -8,6 +8,8 @@ const { getClientIp } = require("../handlers/antiVpnAllowlist");
 const { validate, schemas } = require("../handlers/validate");
 const { loginRateLimit } = require("../handlers/rateLimit");
 const createAuthz = require("../handlers/authz");
+const { revokeUserSessions } = require("../handlers/sessionStore");
+const { verifyStepUp } = require("../handlers/stepUp");
 const { skyport, adaptUser, adaptApplicationServer } = require("../handlers/skyportRuntime");
 
 const HeliactylModule = {
@@ -92,11 +94,22 @@ module.exports.load = async function (app, db) {
   app.post(
     "/api/2fa/setup",
     isAuthenticated,
-    validate(schemas.emptyPayload),
+    validate(schemas.stepUpBody),
     async (req, res) => {
       try {
         const sessionUser = authz.getSessionUser(req);
         const username = sessionUser.username;
+
+        const stepUp = await verifyStepUp(req, db, sessionUser.id, {
+          requirePassword: true,
+          requireMfa: false,
+        });
+        if (!stepUp.ok) {
+          return res.status(stepUp.status).json({ error: stepUp.error });
+        }
+        if (stepUp.user.twoFactorEnabled) {
+          return res.status(400).json({ error: "Two-factor authentication is already enabled" });
+        }
 
         const secret = speakeasy.generateSecret({
           length: 20,
@@ -108,6 +121,8 @@ module.exports.load = async function (app, db) {
         req.session.twoFactorSetup = {
           secret: secret.base32,
           tempSecret: secret.base32,
+          userId: sessionUser.id,
+          stepUpVerified: true,
         };
 
         res.json({
@@ -134,8 +149,24 @@ module.exports.load = async function (app, db) {
           return res.status(400).json({ error: "Secret is required" });
         }
 
-        if (!req.session.twoFactorSetup || req.session.twoFactorSetup.tempSecret !== secret) {
+        if (
+          !req.session.twoFactorSetup ||
+          req.session.twoFactorSetup.tempSecret !== secret ||
+          req.session.twoFactorSetup.userId !== userId ||
+          req.session.twoFactorSetup.stepUpVerified !== true
+        ) {
           return res.status(400).json({ error: "Invalid setup session" });
+        }
+
+        const existingUser = await db.user.findUnique({
+          where: { id: userId },
+          select: { twoFactorEnabled: true },
+        });
+        if (!existingUser) {
+          return res.status(404).json({ error: "User not found" });
+        }
+        if (existingUser.twoFactorEnabled) {
+          return res.status(400).json({ error: "Two-factor authentication is already enabled" });
         }
 
         const verified = speakeasy.totp.verify({
@@ -162,6 +193,8 @@ module.exports.load = async function (app, db) {
         });
 
         delete req.session.twoFactorSetup;
+
+        await revokeUserSessions(req, app, db, userId, { excludeSid: req.sessionID });
 
         await db.notification.create({
           data: {
@@ -216,6 +249,8 @@ module.exports.load = async function (app, db) {
           },
         });
 
+        await revokeUserSessions(req, app, db, userId, { excludeSid: req.sessionID });
+
         await db.notification.create({
           data: {
             userId,
@@ -235,16 +270,20 @@ module.exports.load = async function (app, db) {
   app.post(
     "/api/2fa/backup-codes",
     isAuthenticated,
-    validate(schemas.emptyPayload),
+    validate(schemas.stepUpBody),
     async (req, res) => {
       try {
         const userId = authz.getSessionUser(req).id;
 
-        const user = await db.user.findUnique({
-          where: { id: userId },
-          select: { twoFactorEnabled: true },
+        const stepUp = await verifyStepUp(req, db, userId, {
+          requirePassword: true,
+          requireMfa: true,
         });
+        if (!stepUp.ok) {
+          return res.status(stepUp.status).json({ error: stepUp.error });
+        }
 
+        const user = stepUp.user;
         if (!user || !user.twoFactorEnabled) {
           return res.status(400).json({ error: "Two-factor authentication is not enabled" });
         }
@@ -257,6 +296,8 @@ module.exports.load = async function (app, db) {
             backupCodes: JSON.stringify(backupCodes),
           },
         });
+
+        await revokeUserSessions(req, app, db, userId, { excludeSid: req.sessionID });
 
         await db.notification.create({
           data: {
@@ -317,8 +358,7 @@ module.exports.load = async function (app, db) {
           },
         });
 
-        delete req.session.twoFactorPending;
-        delete req.session.twoFactorUserId;
+        await authz.regenerateSession(req, ["desktopAuth"]);
 
         req.session.userinfo = {
           id: user.id,
@@ -353,8 +393,7 @@ module.exports.load = async function (app, db) {
         return res.status(400).json({ error: "Invalid verification code" });
       }
 
-      delete req.session.twoFactorPending;
-      delete req.session.twoFactorUserId;
+      await authz.regenerateSession(req, ["desktopAuth"]);
 
       req.session.userinfo = {
         id: user.id,

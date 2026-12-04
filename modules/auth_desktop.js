@@ -33,6 +33,7 @@ const HeliactylModule = {
     { path: "/auth/desktop/start", method: "GET" },
     { path: "/auth/desktop/passkey", method: "GET" },
     { path: "/auth/desktop/complete", method: "GET" },
+    { path: "/auth/desktop/complete", method: "POST" },
     { path: "/auth/desktop/error", method: "GET" },
     { path: "/api/v5/auth/desktop/exchange", method: "POST" },
   ],
@@ -445,6 +446,98 @@ function renderTwoFactorPromptPage(siteName, siteLogo) {
 </html>`;
 }
 
+function renderDesktopConsentPage(siteName, siteLogo, sessionUser, desktopAuth, consentNonce) {
+  const safeName = escapeHtml(siteName || "Heliactyl");
+  const safeLogo = escapeHtml(siteLogo || "");
+  const safeUsername = escapeHtml(sessionUser?.username || sessionUser?.email || "User");
+  const safeEmail = escapeHtml(sessionUser?.email || "");
+  const safePort = escapeHtml(desktopAuth?.port);
+  const safeProvider = escapeHtml(desktopAuth?.provider || "passkey");
+  const safeNonce = escapeHtml(consentNonce);
+
+  return `<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Authorize Desktop App - ${safeName}</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #090a0e;
+      --card: #11131a;
+      --border: #242936;
+      --text: #f5f7fa;
+      --muted: #8e98a8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 440px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px;
+    }
+    .logo { height: 34px; width: auto; margin-bottom: 16px; border-radius: 6px; }
+    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
+    p { margin: 0 0 18px; font-size: 14px; line-height: 1.5; color: var(--muted); }
+    .details {
+      background: #0b0d13;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-size: 13px;
+      margin-bottom: 18px;
+      line-height: 1.6;
+    }
+    .actions { display: flex; flex-direction: column; gap: 10px; }
+    button {
+      width: 100%;
+      height: 42px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .btn-primary { background: #ffffff; color: #090a0e; }
+    .btn-secondary { background: transparent; color: var(--muted); border-color: var(--border); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    ${safeLogo ? `<img class="logo" src="${safeLogo}" alt="${safeName}" />` : ""}
+    <h1>Authorize ${safeName} Desktop</h1>
+    <p>Confirm that you want to sign in to the local desktop application with your account.</p>
+    <div class="details">
+      <div><strong>Account:</strong> ${safeUsername}${safeEmail ? ` (${safeEmail})` : ""}</div>
+      <div><strong>Callback:</strong> http://127.0.0.1:${safePort}/callback</div>
+      <div><strong>Method:</strong> ${safeProvider}</div>
+    </div>
+    <form method="POST" action="/auth/desktop/complete">
+      <input type="hidden" name="nonce" value="${safeNonce}" />
+      <div class="actions">
+        <button class="btn-primary" type="submit">Authorize Desktop App</button>
+        <button class="btn-secondary" type="button" onclick="window.location.href='/auth/desktop/error?error=cancelled'">Cancel</button>
+      </div>
+    </form>
+  </div>
+</body>
+</html>`;
+}
+
 module.exports.HeliactylModule = HeliactylModule;
 module.exports.load = async function (app, db) {
   const authz = createAuthz(db);
@@ -458,6 +551,7 @@ module.exports.load = async function (app, db) {
       state,
       codeChallenge,
       provider,
+      consentNonce: crypto.randomBytes(24).toString("hex"),
       createdAt: Date.now(),
     };
 
@@ -528,7 +622,7 @@ module.exports.load = async function (app, db) {
     return res.redirect(`/auth?error=${encodeURIComponent(reason)}`);
   });
 
-  // Finalize browser authentication and issue a short-lived PKCE-bound one-time code
+  // Render explicit user consent confirmation before issuing PKCE handoff code
   app.get("/auth/desktop/complete", validate(schemas.emptyPayload, "query"), async (req, res) => {
     const desktopAuth = req.session?.desktopAuth;
     if (!isFreshDesktopAuth(desktopAuth)) {
@@ -546,6 +640,76 @@ module.exports.load = async function (app, db) {
       const callbackUrl = buildDesktopCallbackUrl(desktopAuth, { error: "not_authenticated" });
       delete req.session.desktopAuth;
       return res.redirect(callbackUrl || "/auth");
+    }
+
+    try {
+      const banRecord = await authz.getFreshSessionUserRecord(req);
+      if (authz.isUserBanned(banRecord)) {
+        const callbackUrl = buildDesktopCallbackUrl(desktopAuth, { error: "user_banned" });
+        delete req.session.desktopAuth;
+        return res.redirect(callbackUrl || "/banned");
+      }
+
+      if (!desktopAuth.consentNonce) {
+        desktopAuth.consentNonce = crypto.randomBytes(24).toString("hex");
+      }
+
+      const sessionUser = authz.getSessionUser(req);
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      return res.send(
+        renderDesktopConsentPage(
+          settings.website?.name,
+          settings.website?.logo,
+          sessionUser,
+          desktopAuth,
+          desktopAuth.consentNonce,
+        ),
+      );
+    } catch (error) {
+      console.error("[DesktopAuth] Failed to render desktop consent:", error);
+      const callbackUrl = buildDesktopCallbackUrl(desktopAuth, { error: "desktop_handoff_failed" });
+      delete req.session.desktopAuth;
+      return res.redirect(callbackUrl || "/auth?error=desktop_handoff_failed");
+    }
+  });
+
+  // Finalize browser authentication after explicit POST consent and issue a short-lived PKCE-bound one-time code
+  app.post("/auth/desktop/complete", validate(schemas.desktopAuthConsent), async (req, res) => {
+    const desktopAuth = req.session?.desktopAuth;
+    if (!isFreshDesktopAuth(desktopAuth)) {
+      if (req.session?.desktopAuth) {
+        delete req.session.desktopAuth;
+      }
+      return res.redirect("/auth?error=desktop_session_expired");
+    }
+
+    if (req.session?.twoFactorPending) {
+      return res.redirect("/auth/2fa");
+    }
+
+    if (!authz.hasUserSession(req)) {
+      const callbackUrl = buildDesktopCallbackUrl(desktopAuth, { error: "not_authenticated" });
+      delete req.session.desktopAuth;
+      return res.redirect(callbackUrl || "/auth");
+    }
+
+    const secFetchSite = req.headers?.["sec-fetch-site"];
+    if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+      delete req.session.desktopAuth;
+      return res.status(403).send("Cross-site desktop handoff rejected.");
+    }
+
+    const submittedNonce = String(req.body?.nonce || "");
+    const expectedNonce = String(desktopAuth.consentNonce || "");
+    const nonceBufA = Buffer.from(submittedNonce, "utf8");
+    const nonceBufB = Buffer.from(expectedNonce, "utf8");
+    if (
+      !expectedNonce ||
+      nonceBufA.length !== nonceBufB.length ||
+      !crypto.timingSafeEqual(nonceBufA, nonceBufB)
+    ) {
+      delete req.session.desktopAuth;
+      return res.status(403).send("Invalid or expired desktop consent confirmation.");
     }
 
     try {

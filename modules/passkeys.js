@@ -3,6 +3,8 @@ const settings = loadConfig("./config.toml");
 const { validate, schemas } = require("../handlers/validate");
 const { loginRateLimit } = require("../handlers/rateLimit");
 const createAuthz = require("../handlers/authz");
+const { revokeUserSessions } = require("../handlers/sessionStore");
+const { verifyStepUp } = require("../handlers/stepUp");
 const { getClientIp } = require("../handlers/antiVpnAllowlist");
 const { skyport, adaptUser, adaptApplicationServer } = require("../handlers/skyportRuntime");
 
@@ -80,6 +82,14 @@ module.exports.load = async function (app, db) {
       const userId = sessionUser.id;
       const { name } = req.body;
 
+      const stepUp = await verifyStepUp(req, db, userId, {
+        requirePassword: true,
+        requireMfa: true,
+      });
+      if (!stepUp.ok) {
+        return res.status(stepUp.status).json({ error: stepUp.error });
+      }
+
       // Get existing passkeys for this user
       const existingPasskeys = await db.passkey.findMany({
         where: { userId }
@@ -104,7 +114,7 @@ module.exports.load = async function (app, db) {
         excludeCredentials,
         authenticatorSelection: {
           residentKey: 'preferred',
-          userVerification: 'discouraged'
+          userVerification: 'required'
         },
         supportedAlgorithmIDs: [-7, -257] // ES256 and RS256
       });
@@ -113,7 +123,8 @@ module.exports.load = async function (app, db) {
       req.session.passkeyRegistrationChallenge = {
         challenge: options.challenge,
         name,
-        userId // Add userId to the session data to ensure it's available during verification
+        userId, // Add userId to the session data to ensure it's available during verification
+        stepUpVerified: true
       };
 
       res.json(options);
@@ -131,10 +142,15 @@ module.exports.load = async function (app, db) {
         return res.status(400).json({ error: 'No passkey registration in progress' });
       }
 
-      const { challenge, name, userId } = req.session.passkeyRegistrationChallenge;
+      const { challenge, name, userId, stepUpVerified } = req.session.passkeyRegistrationChallenge;
+      const sessionUserId = authz.getSessionUser(req).id;
+
+      if (!stepUpVerified || (userId && userId !== sessionUserId)) {
+        return res.status(403).json({ error: 'Invalid or unverified passkey registration session' });
+      }
 
       // Make sure we're using the same userId from the registration process
-      const registrationUserId = userId || authz.getSessionUser(req).id;
+      const registrationUserId = userId || sessionUserId;
 
       // Update verification parameters to match our registration options
       const verification = await verifyRegistrationResponse({
@@ -142,7 +158,7 @@ module.exports.load = async function (app, db) {
         expectedChallenge: challenge,
         expectedOrigin,
         expectedRPID: rpID,
-        requireUserVerification: false
+        requireUserVerification: true
       });
 
       if (!verification.verified || !verification.registrationInfo) {
@@ -183,6 +199,8 @@ module.exports.load = async function (app, db) {
       // Clean up session
       delete req.session.passkeyRegistrationChallenge;
 
+      await revokeUserSessions(req, app, db, registrationUserId, { excludeSid: req.sessionID });
+
       await db.notification.create({ data: { userId: registrationUserId, action: "security:passkey", name: `Passkey "${name}" registered` } });
 
       const passkeys = await db.passkey.findMany({
@@ -201,10 +219,18 @@ module.exports.load = async function (app, db) {
   });
 
   // Remove a passkey
-  app.delete('/api/passkey/:id', validate(schemas.stringIdParam, 'params'), authz.requireSession, async (req, res) => {
+  app.delete('/api/passkey/:id', validate(schemas.stringIdParam, 'params'), authz.requireSession, validate(schemas.stepUpBody), async (req, res) => {
     try {
       const userId = authz.getSessionUser(req).id;
       const passkeyId = req.params.id;
+
+      const stepUp = await verifyStepUp(req, db, userId, {
+        requirePassword: true,
+        requireMfa: true,
+      });
+      if (!stepUp.ok) {
+        return res.status(stepUp.status).json({ error: stepUp.error });
+      }
 
       const passkey = await db.passkey.findUnique({
         where: { id: passkeyId }
@@ -231,6 +257,8 @@ module.exports.load = async function (app, db) {
         });
       }
 
+      await revokeUserSessions(req, app, db, userId, { excludeSid: req.sessionID });
+
       await db.notification.create({ data: { userId, action: "security:passkey", name: `Passkey "${passkey.name}" removed` } });
 
       const passkeys = await db.passkey.findMany({
@@ -251,10 +279,10 @@ module.exports.load = async function (app, db) {
   // Generate authentication options (for login)
   app.get('/auth/passkey/options', validate(schemas.emptyPayload, 'query'), async (req, res) => {
     try {
-      // Generate authentication options with relaxed verification requirements
+      // Generate authentication options with required user verification
       const options = await generateAuthenticationOptions({
         rpID,
-        userVerification: 'discouraged',
+        userVerification: 'required',
         allowCredentials: [] // Allow any passkey (for discoverable credentials)
       });
 
@@ -300,7 +328,7 @@ module.exports.load = async function (app, db) {
         expectedChallenge,
         expectedOrigin,
         expectedRPID: rpID,
-        requireUserVerification: false,
+        requireUserVerification: true,
         credential: {
           id: passkey.credentialID,
           publicKey: Buffer.from(passkey.credentialPublicKey, 'base64url'),
@@ -318,6 +346,9 @@ module.exports.load = async function (app, db) {
         where: { id: passkey.id },
         data: { counter: verification.authenticationInfo.newCounter }
       });
+
+      // Regenerate session before setting authenticated principal
+      await authz.regenerateSession(req, ["desktopAuth"]);
 
       // Set session
       req.session.userinfo = {
