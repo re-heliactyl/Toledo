@@ -1,5 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { Application } from "express";
-import type { HTTPRequest } from "puppeteer";
+import type { Browser, HTTPRequest } from "puppeteer-core";
 import loadConfig from "../handlers/config.ts";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 
@@ -108,15 +110,77 @@ interface BuildHtmlParams {
   currency?: string;
 }
 
-type PuppeteerModule = typeof import("puppeteer");
+type PuppeteerModule = typeof import("puppeteer-core");
 
 let puppeteerMod: PuppeteerModule | null = null;
 
 async function getPuppeteer(): Promise<PuppeteerModule> {
   if (!puppeteerMod) {
-    puppeteerMod = await import("puppeteer");
+    puppeteerMod = await import("puppeteer-core");
   }
   return puppeteerMod;
+}
+
+function resolveBrowserExecutablePath(): string {
+  const envPath =
+    process.env.CHROME_PATH?.trim() || process.env.PUPPETEER_EXECUTABLE_PATH?.trim();
+
+  if (envPath) {
+    if (fs.existsSync(envPath)) {
+      return envPath;
+    }
+    throw new Error(
+      `Configured browser executable not found at "${envPath}" (from CHROME_PATH / PUPPETEER_EXECUTABLE_PATH). ` +
+        "Install Chrome/Chromium or update the environment variable for PDF invoice generation.",
+    );
+  }
+
+  const candidates: string[] = [];
+
+  if (process.platform === "linux") {
+    candidates.push(
+      "/usr/bin/chromium",
+      "/usr/bin/chromium-browser",
+      "/usr/bin/google-chrome",
+      "/usr/bin/google-chrome-stable",
+      "/snap/bin/chromium",
+      "/usr/bin/microsoft-edge",
+      "/usr/bin/microsoft-edge-stable",
+    );
+  } else if (process.platform === "darwin") {
+    candidates.push(
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      "/Applications/Chromium.app/Contents/MacOS/Chromium",
+      "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+      "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    );
+  } else if (process.platform === "win32") {
+    const roots = [
+      process.env.PROGRAMFILES,
+      process.env["PROGRAMFILES(X86)"],
+      process.env.LOCALAPPDATA,
+    ].filter((dir): dir is string => Boolean(dir));
+
+    for (const root of roots) {
+      candidates.push(
+        path.join(root, "Google", "Chrome", "Application", "chrome.exe"),
+        path.join(root, "Chromium", "Application", "chrome.exe"),
+        path.join(root, "Microsoft", "Edge", "Application", "msedge.exe"),
+        path.join(root, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+      );
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  throw new Error(
+    "No Chrome/Chromium/Edge executable found for PDF invoice generation. " +
+      "Install system Chromium/Chrome or set CHROME_PATH or PUPPETEER_EXECUTABLE_PATH.",
+  );
 }
 
 export async function load(_app?: Application, _db?: PrismaClient): Promise<void> {}
@@ -627,15 +691,28 @@ class InvoiceGenerator {
 
   private async _htmlToPdf(html: string): Promise<Buffer> {
     const puppeteer = await getPuppeteer();
-    const browser = await puppeteer.launch({
-      headless: true,
-      args: [
-        "--no-sandbox",
-        "--disable-setuid-sandbox",
-        "--disable-dev-shm-usage",
-        "--disable-gpu",
-      ],
-    });
+    const executablePath = resolveBrowserExecutablePath();
+
+    let browser: Browser;
+    try {
+      browser = await puppeteer.launch({
+        executablePath,
+        headless: true,
+        args: [
+          "--no-sandbox",
+          "--disable-setuid-sandbox",
+          "--disable-dev-shm-usage",
+          "--disable-gpu",
+        ],
+      });
+    } catch (error: unknown) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Failed to launch browser at "${executablePath}" for PDF invoice generation (${reason}). ` +
+          "Ensure system Chromium/Chrome is installed or set CHROME_PATH / PUPPETEER_EXECUTABLE_PATH.",
+        { cause: error },
+      );
+    }
 
     try {
       const page = await browser.newPage();

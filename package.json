@@ -33,7 +33,7 @@
     "multer": "^2.5.0",
     "nocache": "^4.0.0",
     "pg": "^8.23.1",
-    "puppeteer": "^25.16.0",
+    "puppeteer-core": "^26.0.0",
     "qrcode": "^1.5.4",
     "speakeasy": "^2.0.0",
     "stripe": "^20.4.1",
