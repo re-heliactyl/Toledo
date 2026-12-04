@@ -8,6 +8,7 @@ const express = require("express");
 const { validate, schemas } = require("../../handlers/validate");
 const { isAuthenticated, requireServerPermission } = require("./core.js");
 const { recordServerActivity } = require("../../handlers/activityLog");
+const { isServerSuspended } = require("../../handlers/suspensions");
 const { skyport, extractSkyportError } = require("../../handlers/skyportRuntime");
 
 const HeliactylModule = {
@@ -64,6 +65,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { direction, action, protocol, source, port_start, port_end, notes } = req.body;
 
         const created = await skyport.client.firewall.create(serverId, {
@@ -102,6 +106,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { ruleId } = req.params;
 
         await skyport.client.firewall.delete(serverId, ruleId);

@@ -9,6 +9,7 @@ const { isAuthenticated, requireServerPermission } = require("./core.js");
 const { validate, schemas } = require("../../handlers/validate");
 const cache = require("../../handlers/cache");
 const { recordServerActivity } = require("../../handlers/activityLog");
+const { isServerSuspended } = require("../../handlers/suspensions");
 const {
   skyport,
   normalizeSkyportPath,
@@ -66,6 +67,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const rawFile = String(req.query.file || req.query.path || "").trim();
         if (!rawFile) {
           return res.status(400).json({ error: "File parameter is required" });
@@ -112,6 +116,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const dirPath = normalizeSkyportPath(req.body.path ?? req.body.root ?? "");
         const { name } = req.body;
 
@@ -142,6 +149,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { root, path: rawPath, name } = req.body;
         const dirPath = normalizeSkyportPath(rawPath ?? root ?? "");
 
@@ -172,6 +182,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { root, files } = req.body;
 
         for (const item of files) {
@@ -216,6 +229,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { paths, destination } = req.body;
 
         await skyport.client.files.move(serverId, paths, destination);
@@ -244,6 +260,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { paths, permissions } = req.body;
 
         await skyport.client.files.permissions(serverId, paths, permissions);

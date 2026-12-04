@@ -134,7 +134,7 @@ module.exports.load = async function (app, db) {
     requireServerPermission("file.create"),
     async (req, res, next) => {
       const serverId = req.serverIdentifier || req.params.id;
-      if (await isServerSuspended(db, serverId)) {
+      if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
         return res.status(403).json({ error: "Server is suspended" });
       }
       upload.fields([
@@ -218,6 +218,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { location, paths, destination } = req.body;
 
         if (Array.isArray(paths) && paths.length > 0 && destination !== undefined) {

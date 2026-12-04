@@ -9,6 +9,7 @@ const { validate, schemas } = require("../../handlers/validate");
 const { isAuthenticated, requireServerPermission, isServerOwner } = require("./core.js");
 const cache = require("../../handlers/cache");
 const { recordServerActivity } = require("../../handlers/activityLog");
+const { isServerSuspended } = require("../../handlers/suspensions");
 const {
   skyport,
   adaptAllocation,
@@ -96,6 +97,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const created = await skyport.client.allocations.create(serverId);
         const adapted = adaptAllocation(created.attributes);
 
@@ -132,6 +136,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const allocationId = String(req.params.allocationId);
 
         const allocationsResponse = await skyport.client.allocations.list(serverId);
@@ -177,6 +184,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const allocationId = Number(req.params.allocationId);
         if (!Number.isInteger(allocationId) || allocationId <= 0) {
           return res.status(400).json({ error: "Invalid allocation ID" });
