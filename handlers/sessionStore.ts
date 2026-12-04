@@ -1,5 +1,8 @@
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
+import Database from "better-sqlite3";
+import session from "express-session";
 import type { Express, Request } from "express";
 import loadConfig from "./config.ts";
 
@@ -26,6 +29,7 @@ export interface SessionStoreLike {
   };
   quotedTable?: () => string;
   tableName?: string;
+  getAllActiveRows?: (now?: number) => SessionRow[];
   get?: (sid: string, cb: (err: Error | null, sess?: Record<string, unknown> | null) => void) => void;
   destroy?: (sid: string, cb: (err?: Error | null) => void) => void;
 }
@@ -46,9 +50,157 @@ interface ParsedSessionPayload {
   twoFactorUserId?: number | string;
 }
 
-async function loadSqlite3() {
-  const mod = await import("sqlite3");
-  return mod.default ?? mod;
+export interface BetterSqlite3SessionStoreOptions {
+  dbPath: string;
+  table?: string;
+  cleanupIntervalMs?: number;
+}
+
+/**
+ * express-session Store backed by better-sqlite3, schema-compatible with connect-sqlite3
+ * (`sessions(sid TEXT PRIMARY KEY, expired INTEGER, sess TEXT)`).
+ */
+export class BetterSqlite3SessionStore extends session.Store {
+  private readonly sqliteDb: Database.Database;
+  readonly table: string;
+  private readonly cleanupTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(options: BetterSqlite3SessionStoreOptions) {
+    super();
+    const tableName = options.table ?? "sessions";
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(tableName)) {
+      throw new Error(`Invalid session table name: ${tableName}`);
+    }
+    this.table = tableName;
+    fs.mkdirSync(path.dirname(options.dbPath), { recursive: true });
+    this.sqliteDb = new Database(options.dbPath);
+    this.sqliteDb.pragma("journal_mode = WAL");
+    this.sqliteDb.exec(
+      `CREATE TABLE IF NOT EXISTS ${this.table} (sid TEXT PRIMARY KEY, expired INTEGER, sess TEXT)`,
+    );
+
+    const cleanupMs = options.cleanupIntervalMs ?? 15 * 60 * 1000;
+    if (cleanupMs > 0) {
+      this.cleanupTimer = setInterval(() => {
+        this.clearExpired();
+      }, cleanupMs);
+      this.cleanupTimer.unref();
+    }
+  }
+
+  private computeExpiredMs(sessData: session.SessionData): number {
+    const expires = sessData.cookie?.expires;
+    if (expires) {
+      const ms = new Date(expires).getTime();
+      if (Number.isFinite(ms)) return ms;
+    }
+    const maxAge = sessData.cookie?.maxAge;
+    if (typeof maxAge === "number" && Number.isFinite(maxAge)) {
+      return Date.now() + maxAge;
+    }
+    return Date.now() + 86_400_000;
+  }
+
+  clearExpired(now = Date.now()): void {
+    try {
+      this.sqliteDb.prepare(`DELETE FROM ${this.table} WHERE expired < ?`).run(now);
+    } catch {
+      // Ignore periodic cleanup errors
+    }
+  }
+
+  getAllActiveRows(now = Date.now()): SessionRow[] {
+    return this.sqliteDb
+      .prepare(`SELECT sid, expired, sess FROM ${this.table} WHERE ? <= expired`)
+      .all(now) as SessionRow[];
+  }
+
+  override get(
+    sid: string,
+    callback: (err: unknown, session?: session.SessionData | null) => void,
+  ): void {
+    try {
+      const row = this.sqliteDb
+        .prepare(`SELECT sess FROM ${this.table} WHERE sid = ? AND ? <= expired`)
+        .get(sid, Date.now()) as { sess: string } | undefined;
+      if (!row) {
+        callback(null, null);
+        return;
+      }
+      const parsed = JSON.parse(row.sess) as session.SessionData;
+      callback(null, parsed);
+    } catch (err) {
+      callback(err);
+    }
+  }
+
+  override set(
+    sid: string,
+    sessData: session.SessionData,
+    callback?: (err?: unknown) => void,
+  ): void {
+    try {
+      const expired = this.computeExpiredMs(sessData);
+      this.sqliteDb
+        .prepare(`INSERT OR REPLACE INTO ${this.table} (sid, expired, sess) VALUES (?, ?, ?)`)
+        .run(sid, expired, JSON.stringify(sessData));
+      callback?.();
+    } catch (err) {
+      callback?.(err);
+    }
+  }
+
+  override destroy(sid: string, callback?: (err?: unknown) => void): void {
+    try {
+      this.sqliteDb.prepare(`DELETE FROM ${this.table} WHERE sid = ?`).run(sid);
+      callback?.();
+    } catch (err) {
+      callback?.(err);
+    }
+  }
+
+  override touch(
+    sid: string,
+    sessData: session.SessionData,
+    callback?: (err?: unknown) => void,
+  ): void {
+    try {
+      const expired = this.computeExpiredMs(sessData);
+      this.sqliteDb
+        .prepare(`UPDATE ${this.table} SET expired = ? WHERE sid = ?`)
+        .run(expired, sid);
+      callback?.();
+    } catch (err) {
+      callback?.(err);
+    }
+  }
+
+  override length(callback: (err: unknown, length?: number) => void): void {
+    try {
+      const row = this.sqliteDb
+        .prepare(`SELECT COUNT(*) AS count FROM ${this.table} WHERE ? <= expired`)
+        .get(Date.now()) as { count: number } | undefined;
+      callback(null, row?.count ?? 0);
+    } catch (err) {
+      callback(err);
+    }
+  }
+
+  override clear(callback?: (err?: unknown) => void): void {
+    try {
+      this.sqliteDb.prepare(`DELETE FROM ${this.table}`).run();
+      callback?.();
+    } catch (err) {
+      callback?.(err);
+    }
+  }
+
+  close(): void {
+    if (this.cleanupTimer) {
+      clearInterval(this.cleanupTimer);
+    }
+    this.sqliteDb.close();
+  }
 }
 
 export function getStore(
@@ -88,6 +240,10 @@ export async function fetchActiveSessionRows(
   sessionsDbPath: string,
   now = Date.now(),
 ): Promise<SessionRow[]> {
+  if (store && typeof store.getAllActiveRows === "function") {
+    return store.getAllActiveRows(now);
+  }
+
   if (store?.db && typeof store.db.all === "function") {
     const dbAll = store.db.all.bind(store.db);
     const table = store.table || "sessions";
@@ -138,25 +294,14 @@ export async function fetchActiveSessionRows(
     return [];
   }
 
-  const sqlite3 = await loadSqlite3();
-  return new Promise((resolve, reject) => {
-    const conn = new sqlite3.Database(
-      sessionsDbPath,
-      sqlite3.OPEN_READONLY,
-      (err: Error | null) => {
-        if (err) return reject(err);
-        conn.all(
-          "SELECT sid, expired, sess FROM sessions WHERE ? <= expired",
-          [now],
-          (qErr: Error | null, rows: SessionRow[]) => {
-            conn.close();
-            if (qErr) return reject(qErr);
-            resolve(rows || []);
-          },
-        );
-      },
-    );
-  });
+  const conn = new Database(sessionsDbPath, { readonly: true });
+  try {
+    return conn
+      .prepare("SELECT sid, expired, sess FROM sessions WHERE ? <= expired")
+      .all(now) as SessionRow[];
+  } finally {
+    conn.close();
+  }
 }
 
 export async function fetchSingleSession(
@@ -195,30 +340,20 @@ export async function fetchSingleSession(
     return null;
   }
 
-  const sqlite3 = await loadSqlite3();
-  return new Promise((resolve, reject) => {
-    const conn = new sqlite3.Database(
-      sessionsDbPath,
-      sqlite3.OPEN_READONLY,
-      (err: Error | null) => {
-        if (err) return reject(err);
-        conn.get(
-          "SELECT sess FROM sessions WHERE sid = ?",
-          [sid],
-          (qErr: Error | null, row: { sess: string } | undefined) => {
-            conn.close();
-            if (qErr) return reject(qErr);
-            if (!row) return resolve(null);
-            try {
-              resolve(JSON.parse(row.sess) as Record<string, unknown>);
-            } catch {
-              resolve(null);
-            }
-          },
-        );
-      },
-    );
-  });
+  const conn = new Database(sessionsDbPath, { readonly: true });
+  try {
+    const row = conn
+      .prepare("SELECT sess FROM sessions WHERE sid = ?")
+      .get(sid) as { sess: string } | undefined;
+    if (!row) return null;
+    try {
+      return JSON.parse(row.sess) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  } finally {
+    conn.close();
+  }
 }
 
 export async function deleteSessionRecord(
@@ -250,21 +385,12 @@ export async function deleteSessionRecord(
     return;
   }
 
-  const sqlite3 = await loadSqlite3();
-  return new Promise((resolve, reject) => {
-    const conn = new sqlite3.Database(
-      sessionsDbPath,
-      sqlite3.OPEN_READWRITE,
-      (err: Error | null) => {
-        if (err) return reject(err);
-        conn.run("DELETE FROM sessions WHERE sid = ?", [sid], (qErr: Error | null) => {
-          conn.close();
-          if (qErr) return reject(qErr);
-          resolve();
-        });
-      },
-    );
-  });
+  const conn = new Database(sessionsDbPath);
+  try {
+    conn.prepare("DELETE FROM sessions WHERE sid = ?").run(sid);
+  } finally {
+    conn.close();
+  }
 }
 
 /**

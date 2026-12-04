@@ -4,19 +4,19 @@
  */
 
 import { Redis } from "ioredis";
-import LRUCache from "lru-cache";
+import { LRUCache } from "lru-cache";
 import loadConfig from "./config.ts";
 
 const settings = loadConfig("./config.toml");
 
 export class CacheManager {
   private redis: Redis | null = null;
-  private readonly memoryCache: LRUCache<string, unknown>;
+  private readonly memoryCache: LRUCache<string, NonNullable<unknown>>;
   private isConnected = false;
   private fallbackMode = false;
 
   constructor() {
-    this.memoryCache = new LRUCache<string, unknown>({
+    this.memoryCache = new LRUCache<string, NonNullable<unknown>>({
       max: 500,
       ttl: 1000 * 60 * 5, // 5 minutes default
       updateAgeOnGet: true,
@@ -108,12 +108,20 @@ export class CacheManager {
       }
 
       // Always set in memory cache as backup
-      this.memoryCache.set(key, value, { ttl: ttl * 1000 });
+      if (value !== null && value !== undefined) {
+        this.memoryCache.set(key, value as NonNullable<unknown>, { ttl: ttl * 1000 });
+      } else {
+        this.memoryCache.delete(key);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error("[Cache] Set error:", message);
       // Fallback to memory only
-      this.memoryCache.set(key, value, { ttl: ttl * 1000 });
+      if (value !== null && value !== undefined) {
+        this.memoryCache.set(key, value as NonNullable<unknown>, { ttl: ttl * 1000 });
+      } else {
+        this.memoryCache.delete(key);
+      }
     }
   }
 

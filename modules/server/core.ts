@@ -5,7 +5,7 @@
 import WebSocket from "ws";
 import path from "path";
 import dbClient from "../../db.ts";
-import NodeCache from "node-cache";
+import { LRUCache } from "lru-cache";
 import createAuthz from "../../handlers/authz.ts";
 import {
   skyport,
@@ -59,7 +59,8 @@ declare global {
 }
 
 let db: PrismaClient | undefined;
-const serverCache = new NodeCache({ stdTTL: 60 });
+const userServersCache = new LRUCache<string, AdaptedServer[]>({ max: 2000, ttl: 60_000 });
+const serverSubusersCache = new LRUCache<string, ServerSubuserList>({ max: 2000, ttl: 60_000 });
 let authz: AuthzHandler | null = null;
 
 export function invalidateServerAccessCache(serverId: string | number | null | undefined): void {
@@ -67,7 +68,7 @@ export function invalidateServerAccessCache(serverId: string | number | null | u
     return;
   }
 
-  serverCache.del(`server_subusers_${serverId}`);
+  serverSubusersCache.delete(`server_subusers_${serverId}`);
 }
 
 export const workflowsFilePath = path.join(import.meta.dirname, "../../storage/workflows.json");
@@ -151,7 +152,7 @@ export async function findOwnedServer(
   if (!panelUser?.id || !serverId) return null;
   const target = String(serverId).trim().toLowerCase();
   const cacheKey = `user_servers_${panelUser.id}`;
-  let ownedServers = serverCache.get<AdaptedServer[]>(cacheKey);
+  let ownedServers = userServersCache.get(cacheKey);
 
   if (!ownedServers) {
     const rawServers = await skyport.application.servers.listByUser(
@@ -159,7 +160,7 @@ export async function findOwnedServer(
       "node,cargo,allocation",
     );
     ownedServers = rawServers.map((envelope) => adaptApplicationServer(envelope));
-    serverCache.set(cacheKey, ownedServers);
+    userServersCache.set(cacheKey, ownedServers);
   }
 
   return (
@@ -189,7 +190,7 @@ export async function invalidateOwnershipCache(
   userIdOrSkyportId: string | number | null | undefined,
 ): Promise<void> {
   if (!userIdOrSkyportId) return;
-  serverCache.del(`user_servers_${userIdOrSkyportId}`);
+  userServersCache.delete(`user_servers_${userIdOrSkyportId}`);
 
   try {
     const activeDb = db || dbClient;
@@ -198,7 +199,7 @@ export async function invalidateOwnershipCache(
       select: { skyportId: true },
     });
     if (user?.skyportId) {
-      serverCache.del(`user_servers_${user.skyportId}`);
+      userServersCache.delete(`user_servers_${user.skyportId}`);
     }
   } catch {
     // Ignore db lookup failures when db is not initialized
@@ -209,7 +210,7 @@ export async function invalidateOwnershipCache(
 export async function fetchServerSubusers(serverId: string | number): Promise<ServerSubuserList> {
   const key = String(serverId);
   const cacheKey = `server_subusers_${key}`;
-  const cached = serverCache.get<ServerSubuserList>(cacheKey);
+  const cached = serverSubusersCache.get(cacheKey);
   if (cached) {
     return cached;
   }
@@ -219,7 +220,7 @@ export async function fetchServerSubusers(serverId: string | number): Promise<Se
     const serverUsers: ServerSubuserList = rawSubusers.map((entry) => adaptSubuser(entry));
     serverUsers.clientServerId = key;
     serverUsers.fetchOk = true;
-    serverCache.set(cacheKey, serverUsers);
+    serverSubusersCache.set(cacheKey, serverUsers);
     return serverUsers;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

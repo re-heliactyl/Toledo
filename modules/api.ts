@@ -1,7 +1,7 @@
 import type { Express, NextFunction, Request, Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import axios from "axios";
-import LRU from "lru-cache";
+import { LRUCache } from "lru-cache";
 import { validate, schemas } from "../handlers/validate.ts";
 import { removeServerSubdomains } from "./server/subdomains.ts";
 import { removeServerRenewal } from "./server/renewals.ts";
@@ -109,12 +109,12 @@ interface ExpressWithAfk extends Express {
   };
 }
 
-const settingsCache = new LRU<string, PublicSettingsPayload>({
+const settingsCache = new LRUCache<string, PublicSettingsPayload>({
   max: 1,
   ttl: 1000 * 30, // 30s
 });
 
-const appReleaseCache = new LRU<string, DesktopReleasePayload>({
+const appReleaseCache = new LRUCache<string, DesktopReleasePayload>({
   max: 5,
   ttl: 1000 * 60, // 1 minute
 });

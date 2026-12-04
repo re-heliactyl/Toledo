@@ -21,7 +21,7 @@
  *  - Per-user entitlement + preference: 60 s, invalidated locally on writes.
  */
 
-import LRU from "lru-cache";
+import { LRUCache } from "lru-cache";
 
 export type ThemeId = "toledo" | "skyport";
 export type ThemeLayout = "classic" | "inset";
@@ -200,8 +200,8 @@ export function createThemeService(
   const userTtlMs = options.userTtlMs ?? 60 * 1000;
   const now = options.now ?? (() => new Date());
 
-  const settingsCache = new LRU<string, ThemeSettings>({ max: 1, ttl: settingsTtlMs });
-  const userCache = new LRU<string, UserThemeState>({
+  const settingsCache = new LRUCache<string, ThemeSettings>({ max: 1, ttl: settingsTtlMs });
+  const userCache = new LRUCache<string, UserThemeState>({
     max: options.userCacheSize ?? 10000,
     ttl: userTtlMs,
   });

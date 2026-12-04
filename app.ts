@@ -15,6 +15,7 @@ import createAuthz from "./handlers/authz.ts";
 import db, { disconnect } from "./db.ts";
 import ModuleLoader from "./handlers/modules.ts";
 import createSessionIpCheck from "./handlers/sessionIpCheck.ts";
+import { BetterSqlite3SessionStore } from "./handlers/sessionStore.ts";
 
 const startTime = process.hrtime();
 
@@ -99,8 +100,6 @@ if (isPostgres) {
   pgStore.pool = pool;
   sessionStore = pgStore;
 } else {
-  const connectSqlite3 = (await import("connect-sqlite3")).default;
-  const SQLiteStore = connectSqlite3(session);
   let sessionDb = "sessions.db";
   if (settings.session && typeof settings.session.db === "string") {
     sessionDb = settings.session.db;
@@ -108,9 +107,7 @@ if (isPostgres) {
   const resolvedSessionDb = path.isAbsolute(sessionDb)
     ? sessionDb
     : path.resolve(import.meta.dirname, sessionDb);
-  const sessionDir = path.dirname(resolvedSessionDb);
-  const sessionFile = path.basename(resolvedSessionDb);
-  sessionStore = new SQLiteStore({ db: sessionFile, dir: sessionDir }) as unknown as session.Store;
+  sessionStore = new BetterSqlite3SessionStore({ dbPath: resolvedSessionDb });
 }
 app.set("sessionStore", sessionStore);
 
