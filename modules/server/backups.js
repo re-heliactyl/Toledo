@@ -257,6 +257,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const resolvedBackupId = await resolveBackupId(serverId, req.params.backupId);
         if (!resolvedBackupId) {
           return res.status(404).json({ error: "Backup not found" });
@@ -288,6 +291,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const resolvedBackupId = await resolveBackupId(serverId, req.params.backupId);
         if (!resolvedBackupId) {
           return res.status(404).json({ error: "Backup not found" });

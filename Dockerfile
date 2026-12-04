@@ -5,13 +5,13 @@ RUN apt-get update && apt-get install -y git python3 make g++ openssl && rm -rf 
 
 WORKDIR /app
 
-COPY server/package.json server/pnpm-lock.yaml* server/package-lock.json* server/pnpm-workspace.yaml* ./
+COPY server/package.json server/pnpm-lock.yaml server/pnpm-workspace.yaml* ./
 COPY server/prisma/ ./prisma/
 COPY server/prisma/ ./prisma_backup/
 COPY server/scripts/ ./scripts/
 
 ENV PUPPETEER_SKIP_DOWNLOAD=true
-RUN npm install -g pnpm@9 && pnpm install --frozen-lockfile || npm install
+RUN npm install -g pnpm@9 && pnpm install --frozen-lockfile
 # Prebuilt sqlite3 binaries need a newer glibc than node:20-slim ships: compile every copy from source
 RUN for dir in /app/node_modules/.pnpm/sqlite3@*/node_modules/sqlite3 /app/node_modules/sqlite3; do \
       if [ -d "$dir" ]; then (cd "$dir" && npm run rebuild) || exit 1; fi; \

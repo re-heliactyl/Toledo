@@ -223,31 +223,12 @@ async function resolveDiscount(db, { userId, target, code, priceEur }) {
 }
 
 /**
- * Records a redemption inside a Prisma transaction. The usage counter is
- * incremented atomically and the (discountId, userId) unique key guarantees
- * one use per customer. Returns false if the redemption already existed.
+ * Records a redemption inside a Prisma transaction. Delegates to claimRedemption
+ * so active/expiry/new-user checks, global maxUses caps, and per-user
+ * single-use enforcement are always applied atomically.
  */
 async function recordRedemption(tx, { discount, userId, target, pricing }) {
-  const existing = await tx.discountRedemption.findUnique({
-    where: { discountId_userId: { discountId: discount.id, userId } },
-    select: { id: true },
-  });
-  if (existing) return false;
-
-  await tx.discountRedemption.create({
-    data: {
-      discountId: discount.id,
-      userId,
-      target,
-      originalCents: pricing.originalCents,
-      savedCents: pricing.savedCents,
-    },
-  });
-  await tx.discount.update({
-    where: { id: discount.id },
-    data: { usedCount: { increment: 1 } },
-  });
-  return true;
+  return claimRedemption(tx, { discount, userId, target, pricing });
 }
 
 /**

@@ -868,13 +868,63 @@ module.exports.load = async function (app, db) {
           return res.status(403).json({ error: "Cannot modify a suspended server" });
         }
 
+        const targetServerIds = [
+          String(serverId),
+          server.attributes.identifier ? String(server.attributes.identifier) : null,
+        ].filter(Boolean);
+        const activeBoostForTarget = await db.boost.findFirst({
+          where: {
+            serverId: { in: targetServerIds },
+            status: "active",
+            expiresAt: { gt: new Date() },
+          },
+        });
+        if (activeBoostForTarget) {
+          return res.status(409).json({
+            error: "Cannot modify server resources while a boost is active",
+          });
+        }
+
+        const activeUserBoosts = await db.boost.findMany({
+          where: {
+            userId: sessionUser.id,
+            status: "active",
+            expiresAt: { gt: new Date() },
+          },
+          select: {
+            serverId: true,
+            memoryDelta: true,
+            diskDelta: true,
+            cpuDelta: true,
+          },
+        });
+        const boostDeltaByServer = new Map();
+        for (const b of activeUserBoosts) {
+          const key = String(b.serverId);
+          const prev = boostDeltaByServer.get(key) || { ram: 0, disk: 0, cpu: 0 };
+          boostDeltaByServer.set(key, {
+            ram: prev.ram + (b.memoryDelta || 0),
+            disk: prev.disk + (b.diskDelta || 0),
+            cpu: prev.cpu + (b.cpuDelta || 0),
+          });
+        }
+
         const usage = user.attributes.relationships.servers.data.reduce(
           (acc, s) => {
             if (String(s.attributes.id) !== String(serverId)) {
+              const sId = String(s.attributes.id);
+              const sIdent = s.attributes.identifier ? String(s.attributes.identifier) : null;
+              const delta =
+                boostDeltaByServer.get(sId) ||
+                (sIdent ? boostDeltaByServer.get(sIdent) : null) ||
+                { ram: 0, disk: 0, cpu: 0 };
+              const rawRam = s.attributes.limits?.memory ?? s.attributes.memory_mib ?? 0;
+              const rawDisk = s.attributes.limits?.disk ?? s.attributes.disk_mib ?? 0;
+              const rawCpu = s.attributes.limits?.cpu ?? s.attributes.cpu_limit ?? 0;
               return {
-                ram: acc.ram + (s.attributes.limits?.memory ?? s.attributes.memory_mib ?? 0),
-                disk: acc.disk + (s.attributes.limits?.disk ?? s.attributes.disk_mib ?? 0),
-                cpu: acc.cpu + (s.attributes.limits?.cpu ?? s.attributes.cpu_limit ?? 0),
+                ram: acc.ram + Math.max(0, rawRam - delta.ram),
+                disk: acc.disk + Math.max(0, rawDisk - delta.disk),
+                cpu: acc.cpu + Math.max(0, rawCpu - delta.cpu),
               };
             }
             return acc;

@@ -6,9 +6,55 @@
 
 const express = require("express");
 const { validate, schemas } = require("../../handlers/validate");
-const { isAuthenticated, requireServerPermission } = require("./core.js");
+const { isAuthenticated, requireServerPermission, expandPermissions } = require("./core.js");
 const { recordServerActivity } = require("../../handlers/activityLog");
 const { skyport, extractSkyportError } = require("../../handlers/skyportRuntime");
+const { isServerSuspended } = require("../../handlers/suspensions");
+
+function canViewDatabasePassword(req) {
+  if (req.isOwner) return true;
+  const perms = req.serverPermissions || [];
+  if (perms.includes("*") || perms.includes("admin")) return true;
+  return expandPermissions(perms).has("database.view_password");
+}
+
+function redactDatabaseEntry(entry) {
+  if (!entry || typeof entry !== "object") return entry;
+  const next = { ...entry };
+  if (next.attributes && typeof next.attributes === "object") {
+    const attrs = { ...next.attributes };
+    if ("password" in attrs) {
+      attrs.password = null;
+    }
+    if (attrs.relationships?.password) {
+      attrs.relationships = {
+        ...attrs.relationships,
+        password: null,
+      };
+    }
+    next.attributes = attrs;
+  }
+  if ("password" in next) {
+    next.password = null;
+  }
+  return next;
+}
+
+function sanitizeDatabasePayload(payload, allowPassword) {
+  if (allowPassword || !payload || typeof payload !== "object") {
+    return payload;
+  }
+  if (Array.isArray(payload.data)) {
+    return {
+      ...payload,
+      data: payload.data.map(redactDatabaseEntry),
+      ...(payload.meta && typeof payload.meta === "object"
+        ? { meta: { ...payload.meta, can_view_password: false } }
+        : {}),
+    };
+  }
+  return redactDatabaseEntry(payload);
+}
 
 const HeliactylModule = {
   name: "Server -> Databases",
@@ -44,7 +90,7 @@ module.exports.load = async function (app, db) {
       try {
         const serverId = req.serverIdentifier || req.params.id;
         const response = await skyport.client.databases.list(serverId, { per_page: 100 });
-        res.json(response);
+        res.json(sanitizeDatabasePayload(response, canViewDatabasePassword(req)));
       } catch (error) {
         const extracted = extractSkyportError(error);
         console.error("Error listing server databases:", extracted.message);
@@ -84,6 +130,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { database, remote, database_host_id } = req.body;
 
         const created = await skyport.client.databases.create(serverId, {
@@ -97,7 +146,7 @@ module.exports.load = async function (app, db) {
           database_host_id,
         });
 
-        res.status(201).json(created);
+        res.status(201).json(sanitizeDatabasePayload(created, canViewDatabasePassword(req)));
       } catch (error) {
         const extracted = extractSkyportError(error);
         console.error("Error creating server database:", extracted.message);
@@ -116,6 +165,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { databaseId } = req.params;
 
         const rotated = await skyport.client.databases.rotatePassword(serverId, databaseId);
@@ -124,7 +176,7 @@ module.exports.load = async function (app, db) {
           databaseId,
         });
 
-        res.json(rotated);
+        res.json(sanitizeDatabasePayload(rotated, canViewDatabasePassword(req)));
       } catch (error) {
         const extracted = extractSkyportError(error);
         console.error("Error rotating database password:", extracted.message);
@@ -145,6 +197,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { databaseId } = req.params;
 
         await skyport.client.databases.delete(serverId, databaseId);

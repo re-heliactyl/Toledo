@@ -4,12 +4,20 @@ const { exec } = require("child_process");
 const axios = require("axios");
 const path = require("path");
 const fs = require("fs").promises;
+const dns = require("dns").promises;
+const net = require("net");
 const TOML = require("@iarna/toml");
 const log = require("../handlers/log.js");
 const cache = require("../handlers/cache.js");
 const loadConfig = require("../handlers/config.js");
 const settings = loadConfig("./config.toml");
-const { validate, validateMultiple, schemas } = require("../handlers/validate");
+const {
+  validate,
+  validateMultiple,
+  schemas,
+  isSafeRadarHost,
+  isBlockedIp,
+} = require("../handlers/validate");
 const { adminWriteRateLimit } = require("../handlers/rateLimit");
 const createAuthz = require("../handlers/authz");
 const { getSftpIpMode, setSftpIpMode } = require("../handlers/sftp");
@@ -264,7 +272,7 @@ module.exports.load = async function (app, db) {
 
   // Get config backups
   app.get("/api/config/backups", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await checkAdmin(req, 'admin.settings.manage')) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -290,7 +298,7 @@ module.exports.load = async function (app, db) {
   });
 
   app.get("/api/config", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await checkAdmin(req, 'admin.settings.manage')) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -343,7 +351,7 @@ module.exports.load = async function (app, db) {
 
   // Get specific backup
   app.get("/api/config/backups/:file", validate(schemas.fileParam, "params"), async (req, res) => {
-    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -367,7 +375,7 @@ module.exports.load = async function (app, db) {
 
   // Restore from backup
   app.post("/api/config/backups/:file/restore", validate(schemas.fileParam, 'params'), async (req, res) => {
-    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -418,7 +426,7 @@ module.exports.load = async function (app, db) {
 
   // Delete backup
   app.delete("/api/config/backups/:file", validate(schemas.fileParam, 'params'), async (req, res) => {
-    if (!(await checkAdmin(req, 'admin.settings.manage'))) {
+    if (!(await authz.getAdminStatus(req))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -529,8 +537,35 @@ module.exports.load = async function (app, db) {
     }
   });
 
+  async function assertSafeRadarTarget(fqdn, port) {
+    const trimmedHost = typeof fqdn === "string" ? fqdn.trim() : "";
+    const parsedPort = Number(port);
+    if (!isSafeRadarHost(trimmedHost)) {
+      throw new Error("Invalid or disallowed Radar node FQDN");
+    }
+    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+      throw new Error("Invalid Radar node port");
+    }
+    if (net.isIP(trimmedHost) === 0) {
+      const addresses = await dns.lookup(trimmedHost, { all: true });
+      if (!addresses || addresses.length === 0 || addresses.some((a) => isBlockedIp(a.address))) {
+        throw new Error("Radar node FQDN resolves to a disallowed IP address");
+      }
+    }
+    const formattedHost = net.isIPv6(trimmedHost) ? `[${trimmedHost}]` : trimmedHost;
+    return `http://${formattedHost}:${parsedPort}`;
+  }
+
+  async function fetchRadarNode(node, endpointPath) {
+    const baseUrl = await assertSafeRadarTarget(node.fqdn, node.port);
+    return axios.get(`${baseUrl}${endpointPath}`, {
+      timeout: 5000,
+      maxRedirects: 0,
+    });
+  }
+
   app.get("/api/radar/nodes", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, "admin.nodes.view"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -541,9 +576,7 @@ module.exports.load = async function (app, db) {
       // Check status of each node
       const nodesWithStatus = await Promise.all(nodes.map(async (node) => {
         try {
-          const response = await axios.get(`http://${node.fqdn}:${node.port}/api/stats`, {
-            timeout: 5000
-          });
+          const response = await fetchRadarNode(node, "/api/stats");
           return {
             ...node,
             status: "online",
@@ -567,7 +600,7 @@ module.exports.load = async function (app, db) {
 
   // Get specific radar node
   app.get("/api/radar/nodes/:id", validate(schemas.stringIdParam, "params"), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, "admin.nodes.view"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -579,9 +612,7 @@ module.exports.load = async function (app, db) {
       if (!node) return res.status(404).json({ error: "Node not found" });
 
       try {
-        const response = await axios.get(`http://${node.fqdn}:${node.port}/api/stats`, {
-          timeout: 5000
-        });
+        const response = await fetchRadarNode(node, "/api/stats");
         res.json({
           ...node,
           status: "online",
@@ -602,12 +633,18 @@ module.exports.load = async function (app, db) {
 
   // Add new radar node
   app.post("/api/radar/nodes", validate(schemas.nodeCreate), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, "admin.nodes.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
     try {
       const { name, fqdn, port, webhookUrl } = req.body;
+
+      try {
+        await assertSafeRadarTarget(fqdn, port);
+      } catch (ssrfErr) {
+        return res.status(400).json({ error: ssrfErr.message });
+      }
 
       const result = await db.heliactyl.findUnique({ where: { key: "radar-nodes" } });
       const nodes = JSON.parse(result?.value || "[]");
@@ -642,7 +679,7 @@ module.exports.load = async function (app, db) {
     "/api/radar/nodes/:id",
     validateMultiple({ params: schemas.stringIdParam, body: schemas.nodeUpdate }),
     async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, "admin.nodes.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -658,6 +695,12 @@ module.exports.load = async function (app, db) {
         ...req.body,
         id: nodes[nodeIndex].id // Prevent ID from being changed
       };
+
+      try {
+        await assertSafeRadarTarget(updatedNode.fqdn, updatedNode.port);
+      } catch (ssrfErr) {
+        return res.status(400).json({ error: ssrfErr.message });
+      }
 
       nodes[nodeIndex] = updatedNode;
       await db.heliactyl.upsert({ where: { key: "radar-nodes" }, create: { key: "radar-nodes", value: JSON.stringify(nodes) }, update: { value: JSON.stringify(nodes) } });
@@ -676,7 +719,7 @@ module.exports.load = async function (app, db) {
 
   // Delete radar node
   app.delete("/api/radar/nodes/:id", validate(schemas.stringIdParam, 'params'), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, "admin.nodes.manage"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -705,7 +748,7 @@ module.exports.load = async function (app, db) {
 
   // Get analytics across all nodes
   app.get("/api/radar/analytics", validate(schemas.emptyPayload, "query"), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, "admin.nodes.view"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -716,9 +759,7 @@ module.exports.load = async function (app, db) {
       // Collect stats from all online nodes
       const nodeStats = await Promise.all(nodes.map(async (node) => {
         try {
-          const response = await axios.get(`http://${node.fqdn}:${node.port}/api/stats`, {
-            timeout: 5000
-          });
+          const response = await fetchRadarNode(node, "/api/stats");
           return {
             node: node.name,
             status: "online",
@@ -763,7 +804,7 @@ module.exports.load = async function (app, db) {
 
   // Get detections from a specific node
   app.get("/api/radar/nodes/:id/detections", validate(schemas.stringIdParam, "params"), async (req, res) => {
-    if (!await checkAdmin(req)) {
+    if (!(await checkAdmin(req, "admin.nodes.view"))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
 
@@ -775,9 +816,7 @@ module.exports.load = async function (app, db) {
       if (!node) return res.status(404).json({ error: "Node not found" });
 
       try {
-        const response = await axios.get(`http://${node.fqdn}:${node.port}/api/detections`, {
-          timeout: 5000
-        });
+        const response = await fetchRadarNode(node, "/api/detections");
         res.json(response.data);
       } catch (error) {
         res.status(502).json({ error: "Unable to connect to Radar node" });
@@ -1111,6 +1150,14 @@ module.exports.load = async function (app, db) {
     }
 
     try {
+      const isCallerRootAdmin = await authz.getAdminStatus(req);
+      if (!isCallerRootAdmin) {
+        const targetUser = await skyport.application.users.get(req.params.id);
+        if (targetUser?.attributes?.is_admin === true) {
+          return res.status(403).json({ error: "Only root admins may modify root admin accounts" });
+        }
+      }
+
       const { email, name, username, first_name, last_name, password, is_admin, root_admin } =
         req.body;
       const payload = {};
@@ -1123,7 +1170,7 @@ module.exports.load = async function (app, db) {
       if (email) payload.email = email;
       if (password) payload.password = password;
       if (typeof is_admin === "boolean" || typeof root_admin === "boolean") {
-        if (!(await authz.getAdminStatus(req))) {
+        if (!isCallerRootAdmin) {
           return res.status(403).json({ error: "Only root admins may modify platform admin status" });
         }
         payload.is_admin = typeof is_admin === "boolean" ? is_admin : root_admin;
@@ -1153,6 +1200,14 @@ module.exports.load = async function (app, db) {
     }
 
     try {
+      const isCallerRootAdmin = await authz.getAdminStatus(req);
+      if (!isCallerRootAdmin) {
+        const targetUser = await skyport.application.users.get(req.params.id);
+        if (targetUser?.attributes?.is_admin === true) {
+          return res.status(403).json({ error: "Only root admins may delete root admin accounts" });
+        }
+      }
+
       await skyport.application.users.delete(req.params.id);
       res.status(204).send();
     } catch (error) {
@@ -1800,9 +1855,9 @@ module.exports.load = async function (app, db) {
     }
   });
 
-  app.get(
+  app.post(
     "/api/users/:id/addcoins/:coins",
-    validate(schemas.userAddCoinsParam, "params"),
+    validateMultiple({ params: schemas.userAddCoinsParam, body: schemas.emptyPayload }),
     adminWriteRateLimit,
     async (req, res) => {
       if (!(await authz.hasPermission(req, "admin.users.manage"))) {

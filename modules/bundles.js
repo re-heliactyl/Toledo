@@ -200,7 +200,7 @@ class BundleManager {
         await tx.userPack.create({ data: { userId: uid, type, status: 'active', expiresAt: exp, stripeSubscriptionId: subscriptionId, stripeCustomerId: customerId } });
       }
 
-      if (discount) {
+      if (discount && !opts.discountReserved) {
         await recordRedemption(tx, { discount, userId: uid, target: type, pricing });
       }
 
@@ -319,10 +319,6 @@ class BundleManager {
         if (redemption?.id) metadata.redemptionId = redemption.id;
         metadata.discountReserved = 'true';
         params.discounts = [{ coupon }];
-      } else {
-        // No discount applied yet: let the customer type a promo code on the Stripe page.
-        // Stripe does not allow both `discounts` and `allow_promotion_codes`.
-        params.allow_promotion_codes = true;
       }
     }
 
@@ -403,7 +399,8 @@ class BundleManager {
     const result = await this.activatePack(session.metadata.userId, session.metadata.bundleType, session.subscription?.id || null, session.customer?.toString() || null, {
       amountPaidEur: typeof session.amount_total === 'number' ? session.amount_total / 100 : undefined,
       walletCredit: session.metadata.usedWalletCredit === 'true',
-      discountId
+      discountId,
+      discountReserved: session.metadata.discountReserved === 'true'
     });
     if (discountId) {
       // Deactivate the Stripe promo code once the usage limit is reached.
@@ -858,9 +855,19 @@ module.exports.load = function (app, db) {
     } catch (e) { res.status(500).json({ error: 'Internal server error' }); }
   });
 
-  app.post('/api/bundles/create-checkout', validate(schemas.bundleCheckout), async (req, res) => {
+  const requireSessionAndTos = (req, res, next) => {
+    if (!authz.hasUserSession(req)) return res.status(401).json({ error: 'Unauthorized' });
+    if (req.body?.tosAccepted !== true) {
+      return res.status(400).json({
+        error: 'Terms of Service acceptance is required before making a purchase',
+        code: 'TOS_NOT_ACCEPTED',
+      });
+    }
+    next();
+  };
+
+  app.post('/api/bundles/create-checkout', requireSessionAndTos, validate(schemas.bundleCheckout), async (req, res) => {
     try {
-      if (!authz.hasUserSession(req)) return res.status(401).json({ error: 'Unauthorized' });
       const su = authz.getSessionUser(req);
       const { type, discount_code } = req.body;
       if (!['auto_renew', 'upgraded_pack', 'god_pack'].includes(type)) return res.status(400).json({ error: 'Invalid type', code: 'INVALID_TYPE' });

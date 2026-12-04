@@ -163,12 +163,14 @@ async function fetchServerSubusers(serverId) {
     const rawSubusers = await skyport.client.subusers.listAll(key);
     serverUsers = rawSubusers.map((entry) => adaptSubuser(entry));
     serverUsers.clientServerId = key;
+    serverUsers.fetchOk = true;
     serverCache.set(cacheKey, serverUsers);
     return serverUsers;
   } catch (error) {
     console.error("Error fetching server subusers from Skyport:", error.message);
     const empty = [];
     empty.clientServerId = key;
+    empty.fetchOk = false;
     return empty;
   }
 }
@@ -187,6 +189,7 @@ async function fetchSubuserPermissions(panelUser, serverId) {
   if (matched) {
     return {
       isSubuser: true,
+      fetchOk: Boolean(subusers.fetchOk),
       permissions: Array.isArray(matched.attributes?.permissions)
         ? matched.attributes.permissions
         : [],
@@ -195,6 +198,7 @@ async function fetchSubuserPermissions(panelUser, serverId) {
   }
   return {
     isSubuser: false,
+    fetchOk: Boolean(subusers.fetchOk),
     permissions: [],
     serverIdentifier: subusers.clientServerId || String(serverId),
   };
@@ -283,40 +287,24 @@ const ownsServer = async (req, res, next) => {
       return next();
     }
 
-    // FALLBACK DATABASE CHECK: Check if registered in local db
-    let dbSubuser = false;
-    try {
-      const userId = sessionUser.id;
-      const orConditions = [{ userId }];
-      if (panelUser.email) {
-        orConditions.push({ user: { email: String(panelUser.email).trim().toLowerCase() } });
+    // Prune stale local subuser rows when Skyport authoritatively reports non-membership
+    if (subuserResult.fetchOk) {
+      try {
+        const userId = sessionUser.id;
+        const orConditions = [{ userId }];
+        if (panelUser.email) {
+          orConditions.push({ user: { email: String(panelUser.email).trim().toLowerCase() } });
+        }
+        await db.subuserServer.deleteMany({
+          where: {
+            serverId: String(serverId),
+            source: "subuser",
+            OR: orConditions,
+          },
+        });
+      } catch (error) {
+        console.error("Error pruning stale subuser access in database:", error);
       }
-
-      const exists = await db.subuserServer.findFirst({
-        where: {
-          serverId: String(serverId),
-          source: "subuser",
-          OR: orConditions,
-        },
-      });
-      if (exists) {
-        dbSubuser = true;
-      }
-    } catch (error) {
-      console.error("Error checking subuser access in database:", error);
-    }
-
-    if (dbSubuser) {
-      req.isOwner = false;
-      req.serverPermissions = subuserResult.permissions || [];
-      const rawId = subuserResult.serverIdentifier || String(serverId);
-      const canonicalIdentifier = /^\d+$/.test(String(rawId)) ? String(Number(rawId)) : String(rawId);
-      req.serverIdentifier = canonicalIdentifier;
-      if (req.params) {
-        if (req.params.id) req.params.id = canonicalIdentifier;
-        if (req.params.serverId) req.params.serverId = canonicalIdentifier;
-      }
-      return next();
     }
 
     return res.status(403).json({ error: "You do not have permission to access this server" });

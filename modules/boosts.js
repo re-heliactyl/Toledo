@@ -1,5 +1,6 @@
 const loadConfig = require("../handlers/config.js");
 const settings = loadConfig("./config.toml");
+const getPteroUser = require("../handlers/getPteroUser");
 const { validate, schemas } = require("../handlers/validate");
 const createAuthz = require("../handlers/authz");
 const {
@@ -168,9 +169,14 @@ class BoostManager {
       });
 
       for (const boost of expiredBoosts) {
-        // Handle boost expiration (revert server to original resources)
+        // Handle boost expiration (revert server to original resources, clamped to remaining quota)
         const initialResources = JSON.parse(boost.initialLimits);
-        await this.revertServerResources(boost.serverId, initialResources);
+        const clampedResources = await this.clampRevertResourcesToQuota(
+          boost.userId,
+          boost.serverId,
+          initialResources,
+        );
+        await this.revertServerResources(boost.serverId, clampedResources);
 
         // Update boost status
         await this.db.boost.update({
@@ -416,7 +422,12 @@ class BoostManager {
 
       // Revert server resources before committing cancellation/refund so a Skyport error keeps the boost active for retry
       const initialResources = JSON.parse(boost.initialLimits);
-      const reverted = await this.revertServerResources(serverId, initialResources);
+      const clampedResources = await this.clampRevertResourcesToQuota(
+        userId,
+        serverId,
+        initialResources,
+      );
+      const reverted = await this.revertServerResources(serverId, clampedResources);
       if (!reverted) {
         throw new BoostError('Failed to revert server resources', 'UPDATE_FAILED');
       }
@@ -783,6 +794,90 @@ class BoostManager {
       const parsed = extractSkyportError(err);
       console.error("[BOOST] Error updating server resources:", parsed.message);
       return false;
+    }
+  }
+
+  async clampRevertResourcesToQuota(userId, serverId, initialLimits) {
+    try {
+      const userRecord = await this.db.user.findUnique({
+        where: { id: userId },
+        select: {
+          packageName: true,
+          extraRam: true,
+          extraDisk: true,
+          extraCpu: true,
+        },
+      });
+      if (!userRecord) return initialLimits;
+
+      const list = settings.api?.client?.packages?.list || {};
+      const fallbackName = settings.api?.client?.packages?.default;
+      const pkg =
+        (userRecord.packageName && list[userRecord.packageName]) ||
+        (fallbackName && list[fallbackName]) ||
+        Object.values(list)[0] ||
+        { ram: 0, disk: 0, cpu: 0 };
+
+      const maxRam = (pkg.ram || 0) + (userRecord.extraRam || 0);
+      const maxDisk = (pkg.disk || 0) + (userRecord.extraDisk || 0);
+      const maxCpu = (pkg.cpu || 0) + (userRecord.extraCpu || 0);
+
+      const pteroUser = await getPteroUser(userId, this.db);
+      const servers = pteroUser?.attributes?.relationships?.servers?.data || [];
+
+      const activeBoosts = await this.db.boost.findMany({
+        where: {
+          userId,
+          status: "active",
+          expiresAt: { gt: new Date() },
+        },
+        select: { serverId: true, memoryDelta: true, diskDelta: true, cpuDelta: true },
+      });
+      const deltaByServer = new Map();
+      for (const b of activeBoosts) {
+        const key = String(b.serverId);
+        const prev = deltaByServer.get(key) || { ram: 0, disk: 0, cpu: 0 };
+        deltaByServer.set(key, {
+          ram: prev.ram + (b.memoryDelta || 0),
+          disk: prev.disk + (b.diskDelta || 0),
+          cpu: prev.cpu + (b.cpuDelta || 0),
+        });
+      }
+
+      const targetId = String(serverId);
+      const otherUsage = servers.reduce(
+        (acc, s) => {
+          const sId = String(s.attributes?.id ?? "");
+          const sIdent = s.attributes?.identifier ? String(s.attributes.identifier) : "";
+          if (sId === targetId || sIdent === targetId) return acc;
+          const delta =
+            deltaByServer.get(sId) ||
+            (sIdent ? deltaByServer.get(sIdent) : null) ||
+            { ram: 0, disk: 0, cpu: 0 };
+          const rawRam = s.attributes?.limits?.memory ?? s.attributes?.memory_mib ?? 0;
+          const rawDisk = s.attributes?.limits?.disk ?? s.attributes?.disk_mib ?? 0;
+          const rawCpu = s.attributes?.limits?.cpu ?? s.attributes?.cpu_limit ?? 0;
+          return {
+            ram: acc.ram + Math.max(0, rawRam - delta.ram),
+            disk: acc.disk + Math.max(0, rawDisk - delta.disk),
+            cpu: acc.cpu + Math.max(0, rawCpu - delta.cpu),
+          };
+        },
+        { ram: 0, disk: 0, cpu: 0 },
+      );
+
+      const remRam = Math.max(0, maxRam - otherUsage.ram);
+      const remDisk = Math.max(0, maxDisk - otherUsage.disk);
+      const remCpu = Math.max(0, maxCpu - otherUsage.cpu);
+
+      return {
+        memory: initialLimits.memory > 0 ? Math.min(initialLimits.memory, remRam) : initialLimits.memory,
+        disk: initialLimits.disk > 0 ? Math.min(initialLimits.disk, remDisk) : initialLimits.disk,
+        cpu: initialLimits.cpu > 0 ? Math.min(initialLimits.cpu, remCpu) : initialLimits.cpu,
+      };
+    } catch (err) {
+      console.error("[BOOST] Error clamping revert resources to quota:", err);
+      return initialLimits;
     }
   }
 

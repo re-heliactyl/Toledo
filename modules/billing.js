@@ -325,8 +325,18 @@ module.exports.load = async function (app, db) {
     }
   });
 
+  const requireTosAcceptance = (req, res, next) => {
+    if (req.body?.tosAccepted !== true) {
+      return res.status(400).json({
+        error: 'Terms of Service acceptance is required before making a purchase',
+        code: 'TOS_NOT_ACCEPTED',
+      });
+    }
+    next();
+  };
+
   // Create checkout session for adding credit
-  router.post('/billing/checkout', validate(schemas.billingCheckout), async (req, res) => {
+  router.post('/billing/checkout', requireTosAcceptance, validate(schemas.billingCheckout), async (req, res) => {
     try {
       const amount = req.body.amount_eur !== undefined ? req.body.amount_eur : req.body.amount_usd;
       const currency = (req.body.amount_usd !== undefined && req.body.amount_eur === undefined) ? 'usd' : 'eur';
@@ -363,17 +373,25 @@ module.exports.load = async function (app, db) {
 
       const session = await getStripe().checkout.sessions.retrieve(session_id);
 
-      // Verify payment status and user
+      // Verify payment status, session mode/type, and user
       if (session.payment_status !== 'paid') {
         return res.status(400).json({ error: 'Payment not completed' });
       }
 
-      if (session.metadata.userId !== req.session.userinfo.id) {
+      if (session.mode !== 'payment' || session.metadata?.type !== 'credit_purchase') {
+        return res.status(400).json({ error: 'Invalid checkout session type' });
+      }
+
+      if (session.metadata?.userId !== req.session.userinfo.id) {
         return res.status(403).json({ error: 'Unauthorized payment session' });
       }
 
       const currency = (session.metadata.currency || (session.metadata.amount_usd ? 'USD' : 'EUR')).toUpperCase();
-      const amountVal = parseFloat(session.metadata.amount_eur || session.metadata.amount_usd || session.metadata.amount || (session.amount_total / 100));
+      const rawAmount = session.metadata.amount_eur || session.metadata.amount_usd || session.metadata.amount;
+      const amountVal = parseFloat(rawAmount);
+      if (!Number.isFinite(amountVal) || amountVal <= 0) {
+        return res.status(400).json({ error: 'Invalid checkout session amount' });
+      }
 
       // --- Capture payment method & customer details from Stripe ---
       let paymentMethodLabel = 'Card';
@@ -482,7 +500,7 @@ module.exports.load = async function (app, db) {
   });
 
   // Purchase coins with credit balance
-  router.post('/billing/purchase-coins', validate(schemas.purchaseCoins), async (req, res) => {
+  router.post('/billing/purchase-coins', requireTosAcceptance, validate(schemas.purchaseCoins), async (req, res) => {
     try {
       const { package_id, discount_code } = req.body;
       const userId = req.session.userinfo.id;
@@ -677,7 +695,7 @@ module.exports.load = async function (app, db) {
   });
 
   // Purchase bundle with credit balance
-  router.post('/billing/purchase-bundle', validate(schemas.bundlePurchase), async (req, res) => {
+  router.post('/billing/purchase-bundle', requireTosAcceptance, validate(schemas.bundlePurchase), async (req, res) => {
     try {
       const { bundle_id } = req.body;
       const userId = req.session.userinfo.id;

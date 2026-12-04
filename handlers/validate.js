@@ -114,6 +114,81 @@ const isoDateField = z.string().refine((v) => !Number.isNaN(Date.parse(v)), {
   message: 'Must be a valid ISO 8601 date'
 });
 
+const RADAR_HOSTNAME_REGEX = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/;
+
+function isBlockedIpv4(ip) {
+  const parts = ip.split('.').map((part) => Number.parseInt(part, 10));
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8 (RFC1918)
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true; // 127.0.0.0/8 (Loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (Link-local / metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (RFC1918)
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC1918)
+  if (a >= 224) return true; // Multicast & reserved (224.0.0.0/4+)
+  return false;
+}
+
+function isBlockedIpv6(ip) {
+  const normalized = ip.toLowerCase().split('%')[0];
+  if (normalized === '::' || normalized === '::1') return true;
+  if (normalized.startsWith('::ffff:')) {
+    const mapped = normalized.slice(7);
+    if (net.isIPv4(mapped)) return isBlockedIpv4(mapped);
+    return true;
+  }
+  if (/^fe[89ab][0-9a-f]:/.test(normalized) || /^fe[89ab][0-9a-f]$/.test(normalized)) return true; // fe80::/10 link-local
+  if (/^f[cd][0-9a-f]{2}:/.test(normalized) || /^f[cd][0-9a-f]{2}$/.test(normalized)) return true; // fc00::/7 ULA
+  if (/^ff[0-9a-f]{2}:/.test(normalized)) return true; // ff00::/8 multicast
+  return false;
+}
+
+function isBlockedIp(ip) {
+  const ipVersion = net.isIP(ip);
+  if (ipVersion === 4) return isBlockedIpv4(ip);
+  if (ipVersion === 6) return isBlockedIpv6(ip);
+  return true;
+}
+
+function isSafeRadarHost(host) {
+  if (typeof host !== 'string') return false;
+  const trimmed = host.trim();
+  if (!trimmed || trimmed.length > 253) return false;
+
+  const ipVersion = net.isIP(trimmed);
+  if (ipVersion !== 0) {
+    return !isBlockedIp(trimmed);
+  }
+
+  // Reject URL authority, path, scheme, query, fragment, port, or whitespace characters
+  if (/[/?#@:\s\\]/.test(trimmed)) return false;
+  if (!RADAR_HOSTNAME_REGEX.test(trimmed)) return false;
+
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === 'localhost' ||
+    lower.endsWith('.localhost') ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+const radarFqdnField = z.string({ required_error: 'FQDN is required' })
+  .trim()
+  .min(1, 'FQDN is required')
+  .max(253, 'FQDN cannot exceed 253 characters')
+  .refine(isSafeRadarHost, {
+    message: 'FQDN must be a valid public hostname or IP address (loopback, private, link-local, and URL characters are not allowed)'
+  });
+
 const schemas = {
   // Store purchases
   storeBuy: z.object({
@@ -657,15 +732,15 @@ const schemas = {
   // Node management
   nodeCreate: z.object({
     name: z.string({ required_error: 'Node name is required' }).min(1).max(100).trim(),
-    fqdn: z.string({ required_error: 'FQDN is required' }).min(1).max(255).trim(),
-    port: z.number({ required_error: 'Port is required' }).int().min(1).max(65535),
+    fqdn: radarFqdnField,
+    port: z.coerce.number({ required_error: 'Port is required' }).int().min(1).max(65535),
     webhookUrl: z.string().max(500).trim().optional()
   }),
 
   nodeUpdate: z.object({
     name: z.string().min(1).max(100).trim().optional(),
-    fqdn: z.string().min(1).max(255).trim().optional(),
-    port: z.number().int().min(1).max(65535).optional(),
+    fqdn: radarFqdnField.optional(),
+    port: z.coerce.number().int().min(1).max(65535).optional(),
     webhookUrl: z.string().max(500).trim().optional()
   }),
 
@@ -1171,8 +1246,11 @@ const schemas = {
  
    // User add coins params
    userAddCoinsParam: z.object({
-     id: z.union([z.string(), z.number()]),
-     coins: z.coerce.number().int()
+     id: z.union([z.string().min(1), z.number()]),
+     coins: z.coerce.number({ invalid_type_error: 'Coins must be a number' })
+       .int('Coins must be a whole number')
+       .min(0, 'Coins cannot be negative')
+       .max(999999999999999, 'Coins amount too high')
    }),
  
    // Platform param
@@ -1255,5 +1333,7 @@ module.exports = {
   validate,
   validateMultiple,
   schemas,
-  z
+  z,
+  isSafeRadarHost,
+  isBlockedIp
 };

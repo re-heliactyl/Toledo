@@ -85,12 +85,14 @@ async function updateSubuserInfo(serverId, serverOwnerId, preloadedRawSubusers =
       : await skyport.client.subusers.listAll(serverId);
     const subusers = rawSubusers.map((entry) => adaptSubuser(entry));
     const serverName = await getServerName(serverId);
+    const activeUserIds = [];
 
     for (const subuser of subusers) {
       const attrs = subuser.attributes;
       const user = await resolveLocalUserForSubuser(attrs);
 
       if (user) {
+        activeUserIds.push(user.id);
         await db.subuserServer.upsert({
           where: {
             userId_serverId_source: {
@@ -113,6 +115,14 @@ async function updateSubuserInfo(serverId, serverOwnerId, preloadedRawSubusers =
         });
       }
     }
+
+    await db.subuserServer.deleteMany({
+      where: {
+        serverId: String(serverId),
+        source: "subuser",
+        ...(activeUserIds.length > 0 ? { userId: { notIn: activeUserIds } } : {}),
+      },
+    });
 
     invalidateServerAccessCache(serverId);
   } catch (error) {

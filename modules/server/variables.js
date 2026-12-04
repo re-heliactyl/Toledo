@@ -147,12 +147,12 @@ module.exports.load = async function (app, db) {
         const serverId = req.serverIdentifier || req.params.id;
         const { key, value } = req.body;
 
-        if (await isServerSuspended(db, serverId)) {
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
           return res.status(403).json({ error: "Server is suspended" });
         }
 
         const outcome = await enqueueServerVariableUpdate(serverId, async () => {
-          if (await isServerSuspended(db, req.matchedServer?.attributes?.id ?? serverId)) {
+          if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
             return { status: 403, body: { error: "Server is suspended" } };
           }
           const serverEnvelope = await skyport.application.servers.get(serverId);

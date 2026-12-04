@@ -1,7 +1,67 @@
 const { validate, schemas } = require('../handlers/validate');
 const express = require('express');
 const createAuthz = require('../handlers/authz');
-const { PERMISSION_CATEGORIES, ALL_PERMISSION_KEYS, isValidPermission } = require('../handlers/permissions');
+const { skyport } = require('../handlers/skyportRuntime');
+const { PERMISSION_CATEGORIES, ALL_PERMISSION_KEYS } = require('../handlers/permissions');
+
+function parsePermissionsJson(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw !== 'string') return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function validateRolePermissions(permissions, callerContext) {
+  if (!Array.isArray(permissions)) {
+    return { ok: true, validPerms: [] };
+  }
+
+  for (const perm of permissions) {
+    if (typeof perm !== 'string' || perm.includes('*')) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Wildcard permissions cannot be assigned to custom roles',
+      };
+    }
+    if (!ALL_PERMISSION_KEYS.includes(perm)) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Invalid permission key: ${perm}`,
+      };
+    }
+  }
+
+  const validPerms = [...new Set(permissions)];
+  if (!callerContext.isRootAdmin) {
+    const unowned = validPerms.filter((p) => !callerContext.permissions.includes(p));
+    if (unowned.length > 0) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Cannot grant permissions you do not possess',
+      };
+    }
+  }
+
+  return { ok: true, validPerms };
+}
+
+function hasUnownedPermissions(perms, callerContext) {
+  if (callerContext.isRootAdmin) return false;
+  return perms.some(
+    (p) => typeof p !== 'string' || p.includes('*') || !callerContext.permissions.includes(p)
+  );
+}
+
+function isCallerRole(callerRoles, roleId) {
+  return Array.isArray(callerRoles) && callerRoles.some((r) => r.id === roleId);
+}
 
 const HeliactylModule = {
   name: "Roles",
@@ -92,9 +152,12 @@ async function load(app, db) {
         return res.status(400).json({ error: 'A role with this name already exists' });
       }
 
-      const validPerms = Array.isArray(permissions)
-        ? permissions.filter((p) => isValidPermission(p))
-        : [];
+      const callerContext = await authz.getUserPermissions(req);
+      const permCheck = validateRolePermissions(permissions, callerContext);
+      if (!permCheck.ok) {
+        return res.status(permCheck.status).json({ error: permCheck.error });
+      }
+      const validPerms = permCheck.validPerms;
 
       const role = await db.role.create({
         data: {
@@ -136,6 +199,17 @@ async function load(app, db) {
         return res.status(400).json({ error: 'System roles cannot be modified' });
       }
 
+      const callerContext = await authz.getUserPermissions(req);
+      if (!callerContext.isRootAdmin) {
+        if (isCallerRole(callerContext.roles, role.id)) {
+          return res.status(403).json({ error: 'You cannot modify a role assigned to your own account' });
+        }
+        const existingPerms = parsePermissionsJson(role.permissions);
+        if (hasUnownedPermissions(existingPerms, callerContext)) {
+          return res.status(403).json({ error: 'You cannot modify a role that grants permissions you do not possess' });
+        }
+      }
+
       const updateData = {};
 
       if (name && typeof name === 'string' && name.trim()) {
@@ -161,8 +235,11 @@ async function load(app, db) {
       }
 
       if (Array.isArray(permissions)) {
-        const validPerms = permissions.filter((p) => isValidPermission(p));
-        updateData.permissions = JSON.stringify(validPerms);
+        const permCheck = validateRolePermissions(permissions, callerContext);
+        if (!permCheck.ok) {
+          return res.status(permCheck.status).json({ error: permCheck.error });
+        }
+        updateData.permissions = JSON.stringify(permCheck.validPerms);
       }
 
       const updated = await db.role.update({
@@ -206,6 +283,17 @@ async function load(app, db) {
 
       if (role.isSystem) {
         return res.status(400).json({ error: 'System roles cannot be deleted' });
+      }
+
+      const callerContext = await authz.getUserPermissions(req);
+      if (!callerContext.isRootAdmin) {
+        if (isCallerRole(callerContext.roles, role.id)) {
+          return res.status(403).json({ error: 'You cannot delete a role assigned to your own account' });
+        }
+        const existingPerms = parsePermissionsJson(role.permissions);
+        if (hasUnownedPermissions(existingPerms, callerContext)) {
+          return res.status(403).json({ error: 'You cannot delete a role that grants permissions you do not possess' });
+        }
       }
 
       await db.role.delete({ where: { id } });
@@ -263,20 +351,66 @@ async function load(app, db) {
         return res.status(400).json({ error: 'roleIds must be an array' });
       }
 
-      const user = await db.user.findUnique({ where: { id } });
+      const user = await db.user.findUnique({
+        where: { id },
+        include: {
+          roles: {
+            include: { role: true },
+          },
+        },
+      });
       if (!user) {
         return res.status(404).json({ error: 'User not found' });
+      }
+
+      const callerContext = await authz.getUserPermissions(req);
+      if (!callerContext.isRootAdmin) {
+        if (user.id === req.session?.userinfo?.id) {
+          return res.status(403).json({ error: 'You cannot modify your own roles' });
+        }
+
+        if (user.skyportId) {
+          try {
+            const targetSkyportUser = await skyport.application.users.get(user.skyportId);
+            if (targetSkyportUser?.attributes?.is_admin === true) {
+              return res.status(403).json({ error: 'Only root admins may modify roles of a root admin' });
+            }
+          } catch {
+            // If upstream lookup fails, fail closed if user is not resolvable as non-admin
+            return res.status(403).json({ error: 'Unable to verify target user admin status' });
+          }
+        }
+
+        const hasPrivilegedExistingRole = (user.roles || []).some(
+          (ur) =>
+            ur.role.isSystem ||
+            hasUnownedPermissions(parsePermissionsJson(ur.role.permissions), callerContext)
+        );
+        if (hasPrivilegedExistingRole) {
+          return res.status(403).json({ error: 'You cannot modify roles of a user with higher-privileged or system roles' });
+        }
+      }
+
+      const validRoles = roleIds.length > 0
+        ? await db.role.findMany({ where: { id: { in: roleIds } } })
+        : [];
+
+      if (!callerContext.isRootAdmin) {
+        for (const r of validRoles) {
+          if (r.isSystem) {
+            return res.status(403).json({ error: 'Only root admins may assign system roles' });
+          }
+          if (hasUnownedPermissions(parsePermissionsJson(r.permissions), callerContext)) {
+            return res.status(403).json({ error: 'Cannot assign a role containing permissions you do not possess' });
+          }
+        }
       }
 
       // Remove existing assigned roles
       await db.userRole.deleteMany({ where: { userId: id } });
 
       // Add new role assignments
-      if (roleIds.length > 0) {
-        const validRoles = await db.role.findMany({
-          where: { id: { in: roleIds } },
-        });
-
+      if (validRoles.length > 0) {
         const userRolesData = validRoles.map((r) => ({
           userId: id,
           roleId: r.id,

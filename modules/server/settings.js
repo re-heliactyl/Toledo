@@ -8,6 +8,7 @@ const express = require("express");
 const { validate, schemas } = require("../../handlers/validate");
 const { isAuthenticated, isServerOwner, requireServerPermission } = require("./core");
 const { recordServerActivity } = require("../../handlers/activityLog");
+const { isServerSuspended } = require("../../handlers/suspensions");
 const { skyport, extractSkyportError } = require("../../handlers/skyportRuntime");
 
 const HeliactylModule = {
@@ -50,6 +51,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         await skyport.application.servers.reinstall(serverId);
         await recordServerActivity(db, req, serverId, "settings.reinstall", {});
         res.status(204).send();
@@ -72,6 +76,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { name } = req.body;
 
         await skyport.client.settings.updateGeneral(serverId, name);
@@ -96,6 +103,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { docker_image } = req.body;
 
         const updated = await skyport.client.settings.updateStartup(serverId, docker_image);
@@ -126,6 +136,9 @@ module.exports.load = async function (app, db) {
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const rawCommand = req.body.startup_command;
         const startupCommandOverride =
           typeof rawCommand === "string" && rawCommand.length > 0 ? rawCommand : null;
