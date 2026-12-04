@@ -176,11 +176,13 @@ export function loadConfig(filePath = "config.toml"): ToledoSettings {
   }
 }
 
-// Ensure watchers are closed on exit
-process.on("exit", () => {
-  for (const entry of configStore.values()) {
-    void entry.watcher.close();
-  }
-});
+/**
+ * Closes all active config file watchers and clears the config store.
+ */
+export async function closeConfigWatchers(): Promise<void> {
+  const entries = Array.from(configStore.values());
+  configStore.clear();
+  await Promise.allSettled(entries.map((entry) => Promise.resolve(entry.watcher.close())));
+}
 
 export default loadConfig;

@@ -2,6 +2,7 @@ import assert from "node:assert";
 import http from "node:http";
 import express from "express";
 import * as locationsNodes from "../modules/locations-nodes.ts";
+import { closeConfigWatchers } from "../handlers/config.ts";
 
 interface MockSession {
   userinfo: { id: string | number; username?: string };
@@ -269,8 +270,8 @@ console.log("✔ Manifest validation passed");
 
     console.log("✔ Toggle routes preserve string IDs and return expected responses!");
   } finally {
+    server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await closeConfigWatchers();
   }
-
-  process.exit(0);
 })();
