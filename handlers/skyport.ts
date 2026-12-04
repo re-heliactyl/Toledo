@@ -10,6 +10,7 @@ import FormData from "form-data";
 import http from "http";
 import https from "https";
 import type { Readable } from "stream";
+import loadConfig from "./config.ts";
 
 // ---------------------------------------------------------------------------
 // Configuration & Types
@@ -763,7 +764,6 @@ export function extractSkyportError(err: unknown): {
 // ---------------------------------------------------------------------------
 
 let configOverride: Partial<SkyportConfig> | null = null;
-let cachedLoadConfig: ((filePath: string) => RawSettingsShape) | null = null;
 
 export function setSkyportConfigOverride(override: Partial<SkyportConfig> | null): void {
   configOverride = override;
@@ -771,10 +771,7 @@ export function setSkyportConfigOverride(override: Partial<SkyportConfig> | null
 
 function readRawSettings(): RawSettingsShape {
   try {
-    if (!cachedLoadConfig) {
-      cachedLoadConfig = require("./config") as (filePath: string) => RawSettingsShape;
-    }
-    return cachedLoadConfig("./config.toml") || {};
+    return (loadConfig("./config.toml") as RawSettingsShape) || {};
   } catch {
     return {};
   }

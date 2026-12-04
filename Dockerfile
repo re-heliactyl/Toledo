@@ -1,5 +1,5 @@
 # Stage 1: Build the backend server
-FROM node:20-slim
+FROM node:24-slim
 
 RUN apt-get update && apt-get install -y git python3 make g++ openssl && rm -rf /var/lib/apt/lists/*
 
@@ -18,8 +18,9 @@ RUN for dir in /app/node_modules/.pnpm/sqlite3@*/node_modules/sqlite3 /app/node_
     done
 
 # Copy only backend source files (avoids copying host node_modules and sessions.db)
-COPY server/app.js ./
-COPY server/db.js ./
+COPY server/app.ts ./
+COPY server/db.ts ./
+COPY server/tsconfig.json ./
 COPY server/config.toml* server/example_config.toml* ./
 COPY server/handlers/ ./handlers/
 COPY server/modules/ ./modules/

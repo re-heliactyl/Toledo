@@ -11,7 +11,7 @@ import type {
   SkyportServerSettingsAttributes,
   SkyportSubuserAttributes,
   SkyportUserAttributes,
-} from "./skyport";
+} from "./skyport.ts";
 
 // ---------------------------------------------------------------------------
 // Unified Contract Types (Skyport-native + backward-compatible keys)

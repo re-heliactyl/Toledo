@@ -1,7 +1,11 @@
  import path from 'path';
+ import { fileURLToPath } from 'url';
  import { extendZodWithOpenApi, OpenAPIRegistry, OpenApiGeneratorV31, type RouteConfig } from '@asteasolutions/zod-to-openapi';
  import { z, type ZodTypeAny } from 'zod';
- const { schemas } = require('./validate');
+ import { schemas } from './validate.ts';
+ import loadConfig from './config.ts';
+
+ const currentDir = path.dirname(fileURLToPath(import.meta.url));
  
  // Extend Zod with OpenAPI features
  extendZodWithOpenApi(z);
@@ -372,9 +376,8 @@
    let settings: ToledoConfig = providedConfig || {};
    if (!providedConfig) {
      try {
-       const loadConfig = require('./config');
-       const configPath = path.resolve(__dirname, '..', 'config.toml');
-       settings = loadConfig(configPath) || {};
+       const configPath = path.resolve(currentDir, '..', 'config.toml');
+       settings = (loadConfig(configPath) as ToledoConfig) || {};
      } catch {
        settings = {};
      }
@@ -400,7 +403,7 @@
    });
  }
  
- module.exports = {
+ export default {
    registry,
    generateOpenApiSpec
  };

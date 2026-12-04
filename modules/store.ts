@@ -1,0 +1,1050 @@
+import WebSocket from "ws";
+import type { Application, Request, Response } from "express";
+import type { Prisma, PrismaClient } from "../generated/sqlite-client/index.js";
+import loadConfig from "../handlers/config.ts";
+import log from "../handlers/log.ts";
+import { validate, schemas } from "../handlers/validate.ts";
+import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
+import { getClientIp, type ClientIpRequest } from "../handlers/antiVpnAllowlist.ts";
+import { canUseAppAfk, getPerkFlags, PACKS_WITH_APP_AFK } from "../handlers/packPerks.ts";
+
+const settings = loadConfig("./config.toml");
+
+export const HeliactylModule = {
+  name: "Store",
+  version: "1.2.0",
+  api_level: 4,
+  target_platform: "11.0.0",
+  description: "Core module",
+  author: {
+    name: "Matt James",
+    email: "me@ether.pizza",
+    url: "https://ether.pizza",
+  },
+  contributors: [
+    {
+      name: "aachul123",
+      email: "ludo@overnode.fr",
+      url: "https://achul123.pages.dev/",
+    },
+  ],
+  dependencies: [],
+  permissions: [],
+  routes: [],
+  config: {},
+  hooks: [],
+  tags: ["core"],
+  license: "MIT",
+};
+
+interface StoreSettings {
+  api?: {
+    client?: {
+      coins?: {
+        store?: {
+          ram?: { cost?: number };
+          disk?: { cost?: number };
+          cpu?: { cost?: number };
+          servers?: { cost?: number };
+        };
+      };
+    };
+  };
+}
+
+interface AfkConfig {
+  enabled: boolean;
+  dailyCap: number;
+}
+
+type AfkSource = "web" | "app";
+
+interface AfkSession {
+  clusterId: string;
+  ws: WebSocket;
+  source: AfkSource;
+  requiresPack: boolean;
+  lastReward: number;
+  lastUpdate: number;
+  lastClientPing: number;
+  startTime: number;
+  coinsEarned: number;
+  rewardCarry?: number;
+}
+
+interface CreateSessionOptions {
+  source?: AfkSource;
+  requiresPack?: boolean;
+}
+
+type ResourceType = "ram" | "disk" | "cpu" | "servers";
+type ResourceField = "extraRam" | "extraDisk" | "extraCpu" | "extraServers";
+
+interface StoreSessionRequest extends Request {
+  session: Request["session"] & {
+    twoFactorPending?: boolean;
+    [key: string]: unknown;
+  };
+}
+
+interface StoreApplication extends Application {
+  afkManager?: AFKRewardsManager;
+  ws?: (path: string, callback: (ws: WebSocket, req: Request) => void | Promise<void>) => unknown;
+}
+
+function getTypedSettings(): StoreSettings {
+  return settings as unknown as StoreSettings;
+}
+
+const AFK_DB_KEYS = {
+  config: "afk:config",
+} as const;
+
+const DEFAULT_AFK_CONFIG: AfkConfig = {
+  enabled: true,
+  dailyCap: 45,
+};
+
+// Client-app AFK sessions must prove they are alive: the client sends
+// {"type":"ping"} at least every APP_HEARTBEAT_INTERVAL_MS and is dropped
+// after APP_HEARTBEAT_TIMEOUT_MS of silence.
+const APP_HEARTBEAT_INTERVAL_MS = 30000;
+const APP_HEARTBEAT_TIMEOUT_MS = 75000;
+const APP_HEARTBEAT_CHECK_MS = 15000;
+const APP_MESSAGE_MAX_BYTES = 256;
+
+const AFK_CLOSE_CODES = Object.freeze({
+  unauthorized: 4001,
+  alreadyConnected: 4002,
+  disabled: 4003,
+  dailyCapReached: 4004,
+  banned: 4005,
+  packRequired: 4006,
+  heartbeatTimeout: 4008,
+  setupFailed: 4000,
+});
+
+class AFKRewardsManager {
+  private readonly db: PrismaClient;
+  readonly BASE_COINS_PER_MINUTE: number;
+  readonly INTERVAL_MS: number;
+  private readonly timeouts: Map<string, ReturnType<typeof setTimeout>>;
+  private readonly stateTimeouts: Map<string, ReturnType<typeof setTimeout>>;
+  private readonly heartbeatTimers: Map<string, ReturnType<typeof setInterval>>;
+  readonly sessions: Map<string, AfkSession>;
+
+  constructor(db: PrismaClient) {
+    this.db = db;
+    this.BASE_COINS_PER_MINUTE = 1;
+    this.INTERVAL_MS = 60000;
+    this.timeouts = new Map();
+    this.stateTimeouts = new Map();
+    this.heartbeatTimers = new Map();
+    this.sessions = new Map();
+  }
+
+  async getConfig(): Promise<AfkConfig> {
+    try {
+      const row = await this.db.heliactyl.findUnique({ where: { key: AFK_DB_KEYS.config } });
+      const config = row ? (JSON.parse(row.value) as Partial<AfkConfig>) : null;
+      return config ? { ...DEFAULT_AFK_CONFIG, ...config } : DEFAULT_AFK_CONFIG;
+    } catch {
+      return DEFAULT_AFK_CONFIG;
+    }
+  }
+
+  async setConfig(newConfig: Partial<AfkConfig>): Promise<AfkConfig> {
+    const current = await this.getConfig();
+    const merged: AfkConfig = { ...current, ...newConfig };
+
+    await this.db.heliactyl.upsert({
+      where: { key: AFK_DB_KEYS.config },
+      update: { value: JSON.stringify(merged) },
+      create: { key: AFK_DB_KEYS.config, value: JSON.stringify(merged) },
+    });
+
+    return merged;
+  }
+
+  async getCoinsPerMinute(userId: string): Promise<number> {
+    try {
+      const hasPack = await this.db.userPack.findFirst({
+        where: {
+          userId,
+          type: { in: ["upgraded_pack", "god_pack"] },
+          status: "active",
+          expiresAt: { gt: new Date() },
+        },
+      });
+      return hasPack ? this.BASE_COINS_PER_MINUTE * 1.5 : this.BASE_COINS_PER_MINUTE;
+    } catch {
+      return this.BASE_COINS_PER_MINUTE;
+    }
+  }
+
+  getStartOfToday(): Date {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+
+  async getTodayAfkTotal(userId: string): Promise<number> {
+    const todayStart = this.getStartOfToday();
+    const summary = await this.db.transaction.aggregate({
+      where: {
+        userId,
+        type: "afk",
+        createdAt: { gte: todayStart },
+      },
+      _sum: {
+        amount: true,
+      },
+    });
+
+    return summary._sum.amount || 0;
+  }
+
+  // One AFK session per user across web and app clients: a session counts as
+  // active for as long as its socket is open.
+  hasActiveSession(userId: string): boolean {
+    const session = this.sessions.get(userId);
+    return Boolean(session?.ws && session.ws.readyState === WebSocket.OPEN);
+  }
+
+  createSession(
+    userId: string,
+    clusterId: string,
+    ws: WebSocket,
+    { source = "web", requiresPack = false }: CreateSessionOptions = {},
+  ): void {
+    this.sessions.set(userId, {
+      clusterId,
+      ws,
+      source,
+      requiresPack,
+      lastReward: Date.now(),
+      lastUpdate: Date.now(),
+      lastClientPing: Date.now(),
+      startTime: Date.now(),
+      coinsEarned: 0,
+    });
+  }
+
+  recordClientPing(userId: string, ws: WebSocket): void {
+    const session = this.sessions.get(userId);
+    if (session && session.ws === ws) {
+      session.lastClientPing = Date.now();
+    }
+  }
+
+  // Returns false once the session is gone or has been closed for silence.
+  checkHeartbeat(userId: string, ws: WebSocket, now = Date.now()): boolean {
+    const session = this.sessions.get(userId);
+    if (!session || session.ws !== ws) return false;
+    if (now - session.lastClientPing <= APP_HEARTBEAT_TIMEOUT_MS) return true;
+
+    this.cleanup(userId);
+    try {
+      ws.close(AFK_CLOSE_CODES.heartbeatTimeout, "Heartbeat timeout");
+    } catch {}
+    return false;
+  }
+
+  startHeartbeatWatch(userId: string, ws: WebSocket): void {
+    const timer = setInterval(() => {
+      if (!this.checkHeartbeat(userId, ws)) clearInterval(timer);
+    }, APP_HEARTBEAT_CHECK_MS);
+    this.heartbeatTimers.set(userId, timer);
+  }
+
+  updateSession(userId: string): void {
+    const session = this.sessions.get(userId);
+    if (session) {
+      session.lastReward = Date.now();
+      session.lastUpdate = Date.now();
+    }
+  }
+
+  removeSession(userId: string): void {
+    this.sessions.delete(userId);
+  }
+
+  disconnectUser(userId: string, reason?: string): boolean {
+    const session = this.sessions.get(userId);
+    if (!session) return false;
+
+    try {
+      if (session.ws && session.ws.readyState === 1) {
+        session.ws.close(4005, reason || "banned");
+      }
+    } catch {}
+
+    this.cleanup(userId);
+    return true;
+  }
+
+  async processReward(userId: string, ws: WebSocket): Promise<void> {
+    try {
+      const config = await this.getConfig();
+      if (!config.enabled) {
+        this.cleanup(userId);
+        ws.close(4003, "AFK disabled");
+        return;
+      }
+
+      const currentUser = await this.db.user.findUnique({
+        where: { id: userId },
+        select: { isBanned: true },
+      });
+      if (currentUser?.isBanned) {
+        this.cleanup(userId);
+        ws.close(AFK_CLOSE_CODES.banned, "Banned");
+        return;
+      }
+
+      // App sessions are a pack perk: re-check every minute so a lapsed or
+      // cancelled pack stops earning immediately.
+      const activeSession = this.sessions.get(userId);
+      if (activeSession?.requiresPack && !(await canUseAppAfk(this.db, userId))) {
+        try {
+          ws.send(JSON.stringify({ type: "access_revoked", reason: "pack_required" }));
+        } catch {}
+        if (this.sessions.get(userId) === activeSession) {
+          this.cleanup(userId);
+        }
+        ws.close(AFK_CLOSE_CODES.packRequired, "Pack required");
+        return;
+      }
+
+      const coinsPerMinute = await this.getCoinsPerMinute(userId);
+      let integerReward = Math.floor(coinsPerMinute);
+      const frac = coinsPerMinute - integerReward;
+      if (frac > 0 && activeSession) {
+        activeSession.rewardCarry = (activeSession.rewardCarry || 0) + frac;
+        if (activeSession.rewardCarry >= 1 - 1e-9) {
+          integerReward += 1;
+          activeSession.rewardCarry -= 1;
+        }
+      }
+      const todayTotal = await this.getTodayAfkTotal(userId);
+      const remainingToday = Math.max(0, config.dailyCap - todayTotal);
+      const rewardAmount = Math.min(integerReward, remainingToday);
+
+      if (remainingToday <= 0) {
+        try {
+          ws.send(JSON.stringify({ type: "daily_cap_reached", dailyCap: config.dailyCap }));
+        } catch {}
+        this.cleanup(userId);
+        ws.close(4004, "Daily cap reached");
+        return;
+      }
+
+      if (rewardAmount > 0) {
+        await this.db.$transaction(async (tx) => {
+          await tx.user.update({
+            where: { id: userId },
+            data: {
+              coins: { increment: rewardAmount },
+              totalCoinsEarned: { increment: rewardAmount },
+            },
+          });
+
+          const session = this.sessions.get(userId);
+          const sessionMinutes = session
+            ? Math.round((Date.now() - session.startTime) / 60000)
+            : 0;
+
+          await tx.transaction.create({
+            data: {
+              userId,
+              type: "afk",
+              amount: rewardAmount,
+              description: "AFK Rewards",
+              details: JSON.stringify({ sessionDuration: sessionMinutes }),
+            },
+          });
+        });
+
+        const session = this.sessions.get(userId);
+        if (session) session.coinsEarned += rewardAmount;
+      }
+      this.updateSession(userId);
+      await this.sendState(userId, ws);
+      this.scheduleNextReward(userId, ws);
+    } catch (error: unknown) {
+      console.error(`[ERROR] Failed to process reward for ${userId}:`, error);
+      this.cleanup(userId);
+      ws.close(4000, "Failed to process reward");
+    }
+  }
+
+  scheduleNextReward(userId: string, ws: WebSocket): void {
+    const timeout = setTimeout(() => {
+      void this.processReward(userId, ws);
+    }, this.INTERVAL_MS);
+
+    this.timeouts.set(userId, timeout);
+  }
+
+  getLastReward(userId: string): number {
+    return this.sessions.get(userId)?.lastReward || Date.now();
+  }
+
+  async sendState(userId: string, ws: WebSocket): Promise<void> {
+    const lastRewardTime = this.getLastReward(userId);
+    const nextRewardIn = Math.max(0, this.INTERVAL_MS - (Date.now() - lastRewardTime));
+    const coinsPerMinute = await this.getCoinsPerMinute(userId);
+
+    ws.send(
+      JSON.stringify({
+        type: "afk_state",
+        coinsPerMinute,
+        nextRewardIn,
+        timestamp: Date.now(),
+      }),
+    );
+  }
+
+  startStateUpdates(userId: string, ws: WebSocket): void {
+    const updateState = () => {
+      this.sendState(userId, ws).catch(() => {});
+      const timeout = setTimeout(updateState, 1000);
+      this.stateTimeouts.set(userId, timeout);
+    };
+    updateState();
+  }
+
+  cleanup(userId: string): void {
+    const timeout = this.timeouts.get(userId);
+    if (timeout) {
+      clearTimeout(timeout);
+      this.timeouts.delete(userId);
+    }
+
+    const stateTimeout = this.stateTimeouts.get(userId);
+    if (stateTimeout) {
+      clearTimeout(stateTimeout);
+      this.stateTimeouts.delete(userId);
+    }
+
+    const heartbeatTimer = this.heartbeatTimers.get(userId);
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      this.heartbeatTimers.delete(userId);
+    }
+
+    this.removeSession(userId);
+  }
+}
+
+const storeConfig = getTypedSettings().api?.client?.coins?.store;
+const RESOURCE_PRICES: Record<ResourceType, number> = {
+  ram: storeConfig?.ram?.cost || 600,
+  disk: storeConfig?.disk?.cost || 400,
+  cpu: storeConfig?.cpu?.cost || 500,
+  servers: storeConfig?.servers?.cost || 200,
+};
+
+const RESOURCE_MULTIPLIERS: Record<ResourceType, number> = {
+  ram: 1024,
+  disk: 5120,
+  cpu: 100,
+  servers: 1,
+};
+
+const MAX_RESOURCE_LIMITS: Record<ResourceType, number> = {
+  ram: 96,
+  disk: 200,
+  cpu: 36,
+  servers: 20,
+};
+
+const RESOURCE_FIELD_MAP: Record<ResourceType, ResourceField> = {
+  ram: "extraRam",
+  disk: "extraDisk",
+  cpu: "extraCpu",
+  servers: "extraServers",
+};
+
+function buildResourceWhere(
+  userId: string,
+  cost: number,
+  field: ResourceField,
+  maxAllowedCurrent: number,
+): Prisma.UserWhereInput {
+  switch (field) {
+    case "extraRam":
+      return { id: userId, coins: { gte: cost }, extraRam: { lte: maxAllowedCurrent } };
+    case "extraDisk":
+      return { id: userId, coins: { gte: cost }, extraDisk: { lte: maxAllowedCurrent } };
+    case "extraCpu":
+      return { id: userId, coins: { gte: cost }, extraCpu: { lte: maxAllowedCurrent } };
+    case "extraServers":
+      return { id: userId, coins: { gte: cost }, extraServers: { lte: maxAllowedCurrent } };
+  }
+}
+
+function buildResourceUpdateData(
+  cost: number,
+  field: ResourceField,
+  actualAmount: number,
+): Prisma.UserUpdateManyMutationInput {
+  switch (field) {
+    case "extraRam":
+      return { coins: { decrement: cost }, extraRam: { increment: actualAmount } };
+    case "extraDisk":
+      return { coins: { decrement: cost }, extraDisk: { increment: actualAmount } };
+    case "extraCpu":
+      return { coins: { decrement: cost }, extraCpu: { increment: actualAmount } };
+    case "extraServers":
+      return { coins: { decrement: cost }, extraServers: { increment: actualAmount } };
+  }
+}
+
+function buildResourceIncrementData(
+  field: ResourceField,
+  actualAmount: number,
+): Prisma.UserUpdateInput {
+  switch (field) {
+    case "extraRam":
+      return { extraRam: { increment: actualAmount } };
+    case "extraDisk":
+      return { extraDisk: { increment: actualAmount } };
+    case "extraCpu":
+      return { extraCpu: { increment: actualAmount } };
+    case "extraServers":
+      return { extraServers: { increment: actualAmount } };
+  }
+}
+
+function isResourceType(value: string): value is ResourceType {
+  return value === "ram" || value === "disk" || value === "cpu" || value === "servers";
+}
+
+class StoreError extends Error {
+  readonly code: string;
+
+  constructor(message: string, code: string) {
+    super(message);
+    this.name = "StoreError";
+    this.code = code;
+  }
+}
+
+class Store {
+  private readonly db: PrismaClient;
+
+  constructor(db: PrismaClient) {
+    this.db = db;
+  }
+
+  validateResourceAmount(resourceType: string, amount: number): boolean {
+    if (!isResourceType(resourceType)) {
+      throw new StoreError("Invalid resource type", "INVALID_RESOURCE");
+    }
+    if (!Number.isInteger(amount) || amount < 1) {
+      throw new StoreError("Amount must be a positive integer", "INVALID_AMOUNT");
+    }
+    return true;
+  }
+
+  async updateResourceLimits(userId: string, resourceType: ResourceType, amount: number) {
+    const field = RESOURCE_FIELD_MAP[resourceType];
+    const actualAmount = amount * RESOURCE_MULTIPLIERS[resourceType];
+
+    const user = await this.db.user.findUnique({
+      where: { id: userId },
+      select: { extraRam: true, extraDisk: true, extraCpu: true, extraServers: true },
+    });
+
+    const currentAmount = user?.[field] ?? 0;
+    const newAmount = currentAmount + actualAmount;
+
+    const maxLimit = MAX_RESOURCE_LIMITS[resourceType] * RESOURCE_MULTIPLIERS[resourceType];
+    if (newAmount > maxLimit) {
+      throw new StoreError("Resource limit exceeded", "RESOURCE_LIMIT_EXCEEDED");
+    }
+
+    const updatedUser = await this.db.user.update({
+      where: { id: userId },
+      data: buildResourceIncrementData(field, actualAmount),
+    });
+
+    return {
+      ram: updatedUser.extraRam,
+      disk: updatedUser.extraDisk,
+      cpu: updatedUser.extraCpu,
+      servers: updatedUser.extraServers,
+    };
+  }
+
+  async logPurchase(userId: string, resourceType: ResourceType, amount: number, cost: number) {
+    return await this.db.transaction.create({
+      data: {
+        userId,
+        type: "store_purchase",
+        amount: -cost,
+        description: `Bought ${amount} ${resourceType}`,
+        details: JSON.stringify({
+          resource: resourceType,
+          amount,
+          cost,
+        }),
+      },
+    });
+  }
+}
+
+export function load(app: Application, db: PrismaClient): void {
+  const afkManager = new AFKRewardsManager(db);
+  const clusterId =
+    process.env.CLUSTER_ID || `cluster-${Math.random().toString(36).substring(7)}`;
+  const store = new Store(db);
+  const authz = createAuthz(db);
+
+  const storeApp = app as StoreApplication;
+  storeApp.afkManager = afkManager;
+
+  // Shared AFK session bootstrap for browser (/ws) and client apps (/ws/app/afk).
+  async function startAfkSession(
+    ws: WebSocket,
+    req: Request,
+    { source }: { source: AfkSource },
+  ): Promise<void> {
+    const isApp = source === "app";
+    const authReq = req as unknown as AuthzRequest;
+    const sessionUser = authz.getSessionUser(authReq);
+    if (!sessionUser?.id) {
+      ws.close(AFK_CLOSE_CODES.unauthorized, "Unauthorized");
+      return;
+    }
+    const userId = String(sessionUser.id);
+
+    try {
+      const afkConfig = await afkManager.getConfig();
+      if (!afkConfig.enabled) {
+        ws.close(AFK_CLOSE_CODES.disabled, "AFK disabled");
+        return;
+      }
+
+      const user = await db.user.findUnique({
+        where: { id: userId },
+        select: { email: true, discordId: true, isBanned: true },
+      });
+      if (!user || user.isBanned) {
+        ws.close(AFK_CLOSE_CODES.banned, "banned");
+        return;
+      }
+
+      if (isApp && !(await canUseAppAfk(db, userId))) {
+        ws.close(AFK_CLOSE_CODES.packRequired, "Pack required");
+        return;
+      }
+
+      const todayTotal = await afkManager.getTodayAfkTotal(userId);
+      if (todayTotal >= afkConfig.dailyCap) {
+        try {
+          ws.send(JSON.stringify({ type: "daily_cap_reached", dailyCap: afkConfig.dailyCap }));
+        } catch {}
+        ws.close(AFK_CLOSE_CODES.dailyCapReached, "Daily cap reached");
+        return;
+      }
+
+      // No await between the check and the registration, so two concurrent
+      // connections (e.g. web + app) can never both start a session.
+      if (afkManager.hasActiveSession(userId)) {
+        ws.close(AFK_CLOSE_CODES.alreadyConnected, "Already connected");
+        return;
+      }
+
+      afkManager.createSession(userId, clusterId, ws, { source, requiresPack: isApp });
+
+      ws.on("close", () => {
+        const session = afkManager.sessions.get(userId);
+        // A rejected or replaced socket must not tear down another live session.
+        if (!session || session.ws !== ws) return;
+
+        const duration = Math.round((Date.now() - session.startTime) / 60000);
+        const earned = session.coinsEarned;
+
+        if (duration > 0 && earned > 0) {
+          log(
+            "afk_disconnect",
+            `**${sessionUser.username}** ended AFK session (${source})\nDuration: **${duration} min**\nCoins earned: **${earned}**`,
+          );
+        }
+
+        afkManager.cleanup(userId);
+      });
+
+      afkManager.scheduleNextReward(userId, ws);
+      afkManager.startStateUpdates(userId, ws);
+
+      if (isApp) {
+        afkManager.startHeartbeatWatch(userId, ws);
+        let lastPingAt = 0;
+        ws.on("message", (data: WebSocket.RawData) => {
+          const size =
+            typeof data === "string"
+              ? Buffer.byteLength(data)
+              : Buffer.isBuffer(data)
+                ? data.length
+                : Array.isArray(data)
+                  ? data.reduce((sum, buf) => sum + buf.length, 0)
+                  : data.byteLength;
+          if (size > APP_MESSAGE_MAX_BYTES) {
+            ws.close(1009, "Message too large");
+            return;
+          }
+          let message: unknown;
+          try {
+            message = JSON.parse(data.toString());
+          } catch {
+            return;
+          }
+          if (
+            typeof message !== "object" ||
+            message === null ||
+            (message as { type?: unknown }).type !== "ping"
+          ) {
+            return;
+          }
+          // Ignore ping floods: at most one accepted ping per second.
+          const now = Date.now();
+          if (now - lastPingAt < 1000) return;
+          lastPingAt = now;
+          afkManager.recordClientPing(userId, ws);
+          try {
+            ws.send(JSON.stringify({ type: "pong", timestamp: now }));
+          } catch {}
+        });
+      }
+
+      const clientIp = getClientIp(req as unknown as ClientIpRequest);
+      log(
+        "afk_connect",
+        `**${sessionUser.username}** started an AFK session (${source})\nEmail: \`${user.email || "unknown"}\`\nDiscord: \`${user.discordId || "none"}\`\nIP: \`${clientIp || "unknown"}\``,
+      );
+    } catch (error: unknown) {
+      console.error(`[ERROR] Failed to setup AFK session for ${userId}:`, error);
+      ws.close(AFK_CLOSE_CODES.setupFailed, "Failed to setup AFK session");
+    }
+  }
+
+  storeApp.ws?.("/ws", async function (ws: WebSocket, req: Request) {
+    const authReq = req as unknown as AuthzRequest;
+    const sessReq = req as StoreSessionRequest;
+    if (!authz.hasUserSession(authReq) || sessReq.session?.twoFactorPending) {
+      ws.close(AFK_CLOSE_CODES.unauthorized, "Unauthorized");
+      return;
+    }
+    await startAfkSession(ws, req, { source: "web" });
+  });
+
+  // AFK for client apps (desktop/mobile). Same session cookie auth as the web
+  // dashboard; reserved to Upgraded Pack / God Pack members when enabled in
+  // config.toml (`[api.client.bundles] app_afk_access`).
+  storeApp.ws?.("/ws/app/afk", async function (ws: WebSocket, req: Request) {
+    const authReq = req as unknown as AuthzRequest;
+    const sessReq = req as StoreSessionRequest;
+    if (!authz.hasUserSession(authReq) || sessReq.session?.twoFactorPending) {
+      ws.close(AFK_CLOSE_CODES.unauthorized, "Unauthorized");
+      return;
+    }
+    if (!getPerkFlags().appAfkAccess) {
+      ws.close(AFK_CLOSE_CODES.disabled, "App AFK disabled");
+      return;
+    }
+    await startAfkSession(ws, req, { source: "app" });
+  });
+
+  // Lets a client app decide whether to offer AFK and how to connect.
+  // Deliberately not under /api/v5/app/*: that prefix bypasses ban and
+  // session-IP enforcement.
+  app.get("/api/v5/afk/app", validate(schemas.emptyPayload, "query"), async (req: Request, res: Response) => {
+    const authReq = req as unknown as AuthzRequest;
+    const sessReq = req as StoreSessionRequest;
+    if (!authz.hasUserSession(authReq) || sessReq.session?.twoFactorPending) {
+      return res.status(401).json({ error: "Not authenticated" });
+    }
+
+    try {
+      const sessionUser = authz.getSessionUser(authReq);
+      if (!sessionUser?.id) return res.status(401).json({ error: "Not authenticated" });
+      const userId = String(sessionUser.id);
+      const flags = getPerkFlags();
+      const [config, eligible, earnedToday, coinsPerMinute] = await Promise.all([
+        afkManager.getConfig(),
+        canUseAppAfk(db, userId, flags),
+        afkManager.getTodayAfkTotal(userId),
+        afkManager.getCoinsPerMinute(userId),
+      ]);
+
+      res.set("Cache-Control", "private, no-store");
+      res.json({
+        enabled: config.enabled && flags.appAfkAccess,
+        eligible,
+        requiredPacks: [...PACKS_WITH_APP_AFK],
+        dailyCap: config.dailyCap,
+        earnedToday,
+        coinsPerMinute,
+        activeSession: afkManager.hasActiveSession(userId),
+        websocket: {
+          path: "/ws/app/afk",
+          heartbeatIntervalSeconds: APP_HEARTBEAT_INTERVAL_MS / 1000,
+          heartbeatTimeoutSeconds: APP_HEARTBEAT_TIMEOUT_MS / 1000,
+          closeCodes: AFK_CLOSE_CODES,
+        },
+      });
+    } catch (error: unknown) {
+      console.error("[AFK] Failed to resolve app AFK status:", error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.get("/api/store/config", validate(schemas.emptyPayload, "query"), async (req: Request, res: Response) => {
+    try {
+      const authReq = req as unknown as AuthzRequest;
+      if (!authz.hasUserSession(authReq)) {
+        return res.status(401).json({ error: "Unauthorized" });
+      }
+
+      const sessionUser = authz.getSessionUser(authReq);
+      if (!sessionUser?.id) return res.status(401).json({ error: "Unauthorized" });
+      const user = await db.user.findUnique({
+        where: { id: String(sessionUser.id) },
+        select: { coins: true },
+      });
+      const userCoins = user?.coins ?? 0;
+
+      res.json({
+        prices: {
+          resources: RESOURCE_PRICES,
+        },
+        multipliers: RESOURCE_MULTIPLIERS,
+        limits: MAX_RESOURCE_LIMITS,
+        userBalance: userCoins,
+        canAfford: {
+          ram: userCoins >= RESOURCE_PRICES.ram,
+          disk: userCoins >= RESOURCE_PRICES.disk,
+          cpu: userCoins >= RESOURCE_PRICES.cpu,
+          servers: userCoins >= RESOURCE_PRICES.servers,
+        },
+      });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      const stack = error instanceof Error ? error.stack : undefined;
+      res.status(500).json({
+        error: "Internal server error",
+        message,
+        stack: process.env.NODE_ENV === "development" ? stack : undefined,
+      });
+    }
+  });
+
+  app.get("/api/afk/config", validate(schemas.emptyPayload, "query"), async (_req: Request, res: Response) => {
+    try {
+      const config = await afkManager.getConfig();
+      res.json(config);
+    } catch {
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.get("/api/admin/afk/config", validate(schemas.emptyPayload, "query"), async (req: Request, res: Response) => {
+    const authReq = req as unknown as AuthzRequest;
+    if (!(await authz.getAdminStatus(authReq))) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+
+    try {
+      const config = await afkManager.getConfig();
+      res.json(config);
+    } catch {
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.post("/api/admin/afk/config", validate(schemas.afkConfigUpdate), async (req: Request, res: Response) => {
+    const authReq = req as unknown as AuthzRequest;
+    if (!(await authz.getAdminStatus(authReq))) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+
+    try {
+      const currentConfig = await afkManager.getConfig();
+      const body = req.body as { enabled?: unknown; dailyCap?: unknown };
+      const nextConfig: Partial<AfkConfig> = {};
+
+      if (body.enabled !== undefined) {
+        if (typeof body.enabled !== "boolean") {
+          return res.status(400).json({ error: "Enabled must be a boolean" });
+        }
+
+        nextConfig.enabled = body.enabled;
+      }
+
+      if (body.dailyCap !== undefined) {
+        const parsedCap = Number.parseInt(String(body.dailyCap), 10);
+        if (Number.isNaN(parsedCap) || parsedCap < 1) {
+          return res
+            .status(400)
+            .json({ error: "Daily cap must be an integer greater than or equal to 1" });
+        }
+
+        nextConfig.dailyCap = parsedCap;
+      }
+
+      const updatedConfig = await afkManager.setConfig({
+        enabled: nextConfig.enabled ?? currentConfig.enabled,
+        dailyCap: nextConfig.dailyCap ?? currentConfig.dailyCap,
+      });
+
+      res.json({ success: true, config: updatedConfig });
+    } catch {
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.post("/api/store/buy", validate(schemas.storeBuy), async (req: Request, res: Response) => {
+    try {
+      const authReq = req as unknown as AuthzRequest;
+      if (!authz.hasUserSession(authReq)) {
+        return res.status(401).json({ error: "Unauthorized" });
+      }
+
+      const sessionUser = authz.getSessionUser(authReq);
+      if (!sessionUser?.id) return res.status(401).json({ error: "Unauthorized" });
+      const userId = String(sessionUser.id);
+      const { resourceType, amount } = req.body as { resourceType: string; amount: number };
+
+      if (!isResourceType(resourceType)) {
+        return res.status(400).json({ error: "Invalid resource type", code: "INVALID_RESOURCE" });
+      }
+
+      const cost = RESOURCE_PRICES[resourceType] * amount;
+      const field = RESOURCE_FIELD_MAP[resourceType];
+      const actualAmount = amount * RESOURCE_MULTIPLIERS[resourceType];
+      const maxLimit = MAX_RESOURCE_LIMITS[resourceType] * RESOURCE_MULTIPLIERS[resourceType];
+
+      type StoreTxResult =
+        | {
+            ok: true;
+            updatedUser: {
+              coins: number;
+              extraRam: number;
+              extraDisk: number;
+              extraCpu: number;
+              extraServers: number;
+            };
+          }
+        | { ok: false; status: number; body: Record<string, unknown> };
+
+      const txResult: StoreTxResult = await db.$transaction(async (tx) => {
+        const updated = await tx.user.updateMany({
+          where: buildResourceWhere(userId, cost, field, maxLimit - actualAmount),
+          data: buildResourceUpdateData(cost, field, actualAmount),
+        });
+
+        if (updated.count === 1) {
+          const updatedUser = await tx.user.findUnique({
+            where: { id: userId },
+            select: { coins: true, extraRam: true, extraDisk: true, extraCpu: true, extraServers: true },
+          });
+          if (!updatedUser) {
+            return { ok: false, status: 404, body: { error: "User not found" } };
+          }
+          return { ok: true, updatedUser };
+        }
+
+        const current = await tx.user.findUnique({
+          where: { id: userId },
+          select: { coins: true },
+        });
+        const userCoins = current?.coins ?? 0;
+        if (userCoins < cost) {
+          return {
+            ok: false,
+            status: 402,
+            body: { error: "Insufficient funds", required: cost, balance: userCoins },
+          };
+        }
+        return {
+          ok: false,
+          status: 400,
+          body: { error: "Resource limit exceeded", code: "RESOURCE_LIMIT_EXCEEDED" },
+        };
+      });
+
+      if (!txResult.ok) {
+        return res.status(txResult.status).json(txResult.body);
+      }
+
+      const updatedUser = txResult.updatedUser;
+
+      const purchase = await store.logPurchase(userId, resourceType, amount, cost);
+
+      res.json({
+        success: true,
+        purchase,
+        resources: {
+          ram: updatedUser.extraRam,
+          disk: updatedUser.extraDisk,
+          cpu: updatedUser.extraCpu,
+          servers: updatedUser.extraServers,
+        },
+        remainingCoins: updatedUser.coins,
+      });
+    } catch (error: unknown) {
+      if (error instanceof StoreError) {
+        return res.status(400).json({ error: error.message, code: error.code });
+      }
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.get("/api/store/history", validate(schemas.emptyPayload, "query"), async (req: Request, res: Response) => {
+    try {
+      const authReq = req as unknown as AuthzRequest;
+      if (!authz.hasUserSession(authReq)) {
+        return res.status(401).json({ error: "Unauthorized" });
+      }
+      const sessionUser = authz.getSessionUser(authReq);
+      if (!sessionUser?.id) return res.status(401).json({ error: "Unauthorized" });
+      const history = await db.transaction.findMany({
+        where: { userId: String(sessionUser.id), type: "store_purchase" },
+        orderBy: { createdAt: "desc" },
+      });
+      res.json(
+        history.map((h) => ({
+          ...h,
+          ...(JSON.parse(h.details || "{}") as Record<string, unknown>),
+        })),
+      );
+    } catch {
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
+  app.get("/api/store/resources", validate(schemas.emptyPayload, "query"), async (req: Request, res: Response) => {
+    try {
+      const authReq = req as unknown as AuthzRequest;
+      if (!authz.hasUserSession(authReq)) {
+        return res.status(401).json({ error: "Unauthorized" });
+      }
+      const sessionUser = authz.getSessionUser(authReq);
+      if (!sessionUser?.id) return res.status(401).json({ error: "Unauthorized" });
+      const user = await db.user.findUnique({
+        where: { id: String(sessionUser.id) },
+        select: { extraRam: true, extraDisk: true, extraCpu: true, extraServers: true },
+      });
+      res.json({
+        ram: user?.extraRam ?? 0,
+        disk: user?.extraDisk ?? 0,
+        cpu: user?.extraCpu ?? 0,
+        servers: user?.extraServers ?? 0,
+      });
+    } catch {
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+}
