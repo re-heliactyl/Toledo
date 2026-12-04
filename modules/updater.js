@@ -57,7 +57,9 @@ const DEFAULT_CONFIG = {
 // Files/dirs to never overwrite during server updates
 const SERVER_EXCLUDE = new Set([
   "config.toml",
+  "config_local.toml",
   ".env",
+  "sessions",
   "heliactyl.db",
   "heliactyl.db-shm",
   "heliactyl.db-wal",
@@ -68,6 +70,99 @@ const SERVER_EXCLUDE = new Set([
   "public",
   ".git"
 ]);
+
+// Directories that must be merged recursively instead of wiped so database files inside are preserved
+const MERGE_DIRS = new Set(["prisma"]);
+
+function isProtectedDbFile(filename) {
+  return /\.(db|db-.+)$/i.test(filename);
+}
+
+const ALLOWED_DOWNLOAD_HOSTS = new Set([
+  "github.com",
+  "codeload.github.com",
+  "api.github.com",
+  "objects.githubusercontent.com",
+  "release-assets.githubusercontent.com",
+  "codeload.githubusercontent.com"
+]);
+
+function validateDownloadUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`Invalid download URL: ${rawUrl}`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error(`Blocked non-HTTPS download URL: ${parsed.protocol}`);
+  }
+  if (!ALLOWED_DOWNLOAD_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error(`Blocked untrusted download host: ${parsed.hostname}`);
+  }
+  return parsed.toString();
+}
+
+/**
+ * Parse a SemVer 2.0.0 string (with optional leading 'v').
+ * Returns null if the string is not a valid SemVer version.
+ */
+function parseSemVer(version) {
+  if (!version || typeof version !== "string") return null;
+  const cleaned = version.trim().replace(/^v/i, "");
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(cleaned);
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split(".") : []
+  };
+}
+
+/**
+ * Compare two SemVer strings: returns 1 if a > b, -1 if a < b, 0 if equal, or null if either is invalid.
+ */
+function compareSemVer(a, b) {
+  const pa = parseSemVer(a);
+  const pb = parseSemVer(b);
+  if (!pa || !pb) return null;
+
+  for (const key of ["major", "minor", "patch"]) {
+    if (pa[key] !== pb[key]) return pa[key] > pb[key] ? 1 : -1;
+  }
+
+  if (pa.prerelease.length === 0 && pb.prerelease.length === 0) return 0;
+  if (pa.prerelease.length === 0) return 1;
+  if (pb.prerelease.length === 0) return -1;
+
+  const len = Math.max(pa.prerelease.length, pb.prerelease.length);
+  for (let i = 0; i < len; i++) {
+    const idA = pa.prerelease[i];
+    const idB = pb.prerelease[i];
+    if (idA === undefined) return -1;
+    if (idB === undefined) return 1;
+    const numA = /^\d+$/.test(idA) ? Number(idA) : null;
+    const numB = /^\d+$/.test(idB) ? Number(idB) : null;
+    if (numA !== null && numB !== null) {
+      if (numA !== numB) return numA > numB ? 1 : -1;
+    } else if (numA !== null) {
+      return -1;
+    } else if (numB !== null) {
+      return 1;
+    } else if (idA !== idB) {
+      return idA > idB ? 1 : -1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Returns true strictly when candidate is a valid SemVer newer than current.
+ */
+function isNewerVersion(candidate, current) {
+  return compareSemVer(candidate, current) === 1;
+}
 
 // Files/dirs to never overwrite during frontend updates
 const FRONTEND_EXCLUDE = new Set([
@@ -111,10 +206,23 @@ function sanitizeGitTag(tag) {
  */
 function downloadFile(url, destPath, redirects = 5) {
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { "User-Agent": "Heliactyl-Updater" }, timeout: 60_000 }, (res) => {
+    let safeUrl;
+    try {
+      safeUrl = validateDownloadUrl(url);
+    } catch (err) {
+      return reject(err);
+    }
+
+    const req = https.get(safeUrl, { headers: { "User-Agent": "Heliactyl-Updater" }, timeout: 60_000 }, (res) => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
         res.resume();
-        resolve(downloadFile(res.headers.location, destPath, redirects - 1));
+        let nextUrl;
+        try {
+          nextUrl = validateDownloadUrl(new URL(res.headers.location, safeUrl).toString());
+        } catch (err) {
+          return reject(err);
+        }
+        resolve(downloadFile(nextUrl, destPath, redirects - 1));
         return;
       }
       if (res.statusCode !== 200) {
@@ -186,11 +294,85 @@ class UpdateManager {
     }
   }
 
-  async downloadReleaseTarball(tag, destDir) {
+  async computeFileSha256(filePath) {
+    const data = await fs.readFile(filePath);
+    return crypto.createHash("sha256").update(data).digest("hex").toLowerCase();
+  }
+
+  async verifyTarballEntries(archivePath) {
+    const { stdout } = await execAsync(`tar -tzf "${archivePath}"`, { timeout: 30_000, maxBuffer: 10 * 1024 * 1024 });
+    const entries = stdout.split(/\r?\n/).filter(Boolean);
+    if (entries.length === 0) {
+      throw new Error("Release tarball is empty");
+    }
+    for (const entry of entries) {
+      if (entry.includes("\0") || entry.startsWith("/") || entry.startsWith("\\") || /^[a-zA-Z]:/.test(entry)) {
+        throw new Error(`Unsafe absolute path in tarball: ${entry}`);
+      }
+      const segments = entry.split(/[\\/]/);
+      if (segments.includes("..")) {
+        throw new Error(`Path traversal entry in tarball: ${entry}`);
+      }
+    }
+
+    const { stdout: verboseOut } = await execAsync(`tar -tvzf "${archivePath}"`, { timeout: 30_000, maxBuffer: 10 * 1024 * 1024 });
+    for (const line of verboseOut.split(/\r?\n/).filter(Boolean)) {
+      const typeChar = line[0];
+      if (typeChar === "l" || typeChar === "h") {
+        const arrowIdx = line.lastIndexOf(" -> ");
+        if (arrowIdx !== -1) {
+          const target = line.slice(arrowIdx + 4).trim();
+          if (target.startsWith("/") || target.startsWith("\\") || target.split(/[\\/]/).includes("..")) {
+            throw new Error(`Unsafe link target in tarball: ${line}`);
+          }
+        }
+      }
+    }
+  }
+
+  resolveReleaseTarballInfo(release, config, tag) {
+    const configuredSha = (release?.expectedSha256 || config?.expectedSha256 || process.env.UPDATER_EXPECTED_SHA256 || "")
+      .trim()
+      .replace(/^sha256:/i, "")
+      .toLowerCase();
+    if (configuredSha && !/^[a-f0-9]{64}$/.test(configuredSha)) {
+      throw new Error("Invalid expected SHA-256 digest configuration");
+    }
+
+    const assets = Array.isArray(release?.assets) ? release.assets : [];
+    const tarballAsset = assets.find((a) =>
+      typeof a?.name === "string" &&
+      a.name.endsWith(".tar.gz") &&
+      typeof a?.browser_download_url === "string"
+    );
+
+    let assetSha = "";
+    if (tarballAsset && typeof tarballAsset.digest === "string" && /^sha256:[a-f0-9]{64}$/i.test(tarballAsset.digest.trim())) {
+      assetSha = tarballAsset.digest.trim().slice(7).toLowerCase();
+    }
+
+    const expectedSha256 = configuredSha || assetSha || null;
+    const downloadUrl = tarballAsset?.browser_download_url || `https://codeload.github.com/${this.repo}/tar.gz/refs/tags/${tag}`;
+    return { downloadUrl, expectedSha256 };
+  }
+
+  async downloadReleaseTarball(tag, destDir, release = null, config = null) {
     const archive = path.join(this.serverDir, `temp_update_${Date.now()}.tar.gz`);
-    const url = `https://codeload.github.com/${this.repo}/tar.gz/refs/tags/${tag}`;
+    const { downloadUrl, expectedSha256 } = this.resolveReleaseTarballInfo(release, config, tag);
+    const requireDigest = Boolean(config?.requireDigest || process.env.UPDATER_REQUIRE_DIGEST === "true");
+    if (requireDigest && !expectedSha256) {
+      throw new Error("Release integrity verification failed: SHA-256 digest is required but none was provided");
+    }
+
     try {
-      await downloadFile(url, archive);
+      await downloadFile(downloadUrl, archive);
+      if (expectedSha256) {
+        const actualSha256 = await this.computeFileSha256(archive);
+        if (actualSha256 !== expectedSha256) {
+          throw new Error(`Release tarball SHA-256 mismatch: expected ${expectedSha256}, got ${actualSha256}`);
+        }
+      }
+      await this.verifyTarballEntries(archive);
       await execAsync(`tar -xzf "${archive}" -C "${destDir}" --strip-components=1`, { timeout: 120_000 });
     } finally {
       await fs.rm(archive, { force: true }).catch(() => {});
@@ -290,10 +472,12 @@ class UpdateManager {
       try {
         const release = await this.fetchLatestRelease();
         const latest = release?.tag_name?.replace(/^v/, "") || "unknown";
+        const updateAvailable = isNewerVersion(latest, this.currentVersion);
         res.json({
           currentVersion: this.currentVersion,
           latestVersion: latest,
-          upToDate: this.currentVersion === latest,
+          upToDate: !updateAvailable,
+          updateAvailable,
           updating: this.updating,
           releaseUrl: release?.html_url || null,
           releaseNotes: release?.body || null
@@ -366,13 +550,13 @@ class UpdateManager {
         return;
       }
 
-      const latestVersion = release.tag_name.replace(/^v/, "");
+      const latestVersion = release.tag_name.replace(/^v/i, "");
 
-      if (this.currentVersion !== latestVersion) {
+      if (isNewerVersion(latestVersion, this.currentVersion)) {
         logger.info(`Update available: ${this.currentVersion} -> ${latestVersion}`);
         await this.performUpdate(release);
       } else {
-        logger.info(`Up to date (v${this.currentVersion})`);
+        logger.info(`Up to date (v${this.currentVersion}, latest=${latestVersion})`);
       }
     } catch (error) {
       logger.error("Update check failed:", error.message || error);
@@ -418,13 +602,22 @@ class UpdateManager {
     // SECURITY: Sanitize tag to prevent git command injection
     let tag;
     try {
-      tag = sanitizeGitTag(release.tag_name);
+      tag = sanitizeGitTag(release?.tag_name);
     } catch (error) {
       logger.error("Invalid release tag:", error.message);
       this.updating = false;
       throw error;
     }
-    
+
+    // SECURITY: Enforce monotonic SemVer progression (reject equal/older versions or downgrades)
+    const targetVersion = tag.replace(/^v/i, "");
+    if (!isNewerVersion(targetVersion, this.currentVersion)) {
+      const err = new Error(`Refusing non-monotonic update/downgrade from ${this.currentVersion} to ${targetVersion}`);
+      logger.error(err.message);
+      this.updating = false;
+      throw err;
+    }
+
     const tempDir = path.join(this.serverDir, "temp_update");
     const backupDir = path.join(this.serverDir, `backup_${Date.now()}`);
 
@@ -433,15 +626,30 @@ class UpdateManager {
       await fs.mkdir(tempDir, { recursive: true });
 
       logger.info(`Downloading ${tag}...`);
+      const { expectedSha256 } = this.resolveReleaseTarballInfo(release, config, tag);
+      const requireDigest = Boolean(config?.requireDigest || process.env.UPDATER_REQUIRE_DIGEST === "true");
+      const requireSignedTag = Boolean(config?.requireSignedTag || process.env.UPDATER_REQUIRE_SIGNED_TAG === "true");
+
       const cloneUrl = `https://github.com/${this.repo}.git`;
-      if (await this.hasCommand("git")) {
+      if (!expectedSha256 && !requireDigest && await this.hasCommand("git")) {
         await execAsync(`git clone --depth 1 --recurse-submodules --shallow-submodules --branch ${tag} ${cloneUrl} "${tempDir}"`, { timeout: 180_000 });
+        if (requireSignedTag) {
+          await execAsync(`git -C "${tempDir}" tag -v "${tag}"`, { timeout: 30_000 });
+        }
+        if (typeof release?.target_commitish === "string" && /^[a-f0-9]{40}$/i.test(release.target_commitish)) {
+          const { stdout: headSha } = await execAsync(`git -C "${tempDir}" rev-parse HEAD`, { timeout: 10_000 });
+          if (headSha.trim().toLowerCase() !== release.target_commitish.toLowerCase()) {
+            throw new Error(`Cloned tag ${tag} HEAD (${headSha.trim()}) does not match release target_commitish (${release.target_commitish})`);
+          }
+        }
       } else {
-        logger.warn("git not found, falling back to release tarball download");
+        if (!expectedSha256 && !requireDigest) {
+          logger.warn("git not found, falling back to release tarball download");
+        }
         try {
-          await this.downloadReleaseTarball(tag, tempDir);
+          await this.downloadReleaseTarball(tag, tempDir, release, config);
         } catch (error) {
-          throw new Error(`git is not installed and the release tarball fallback failed: ${error.message}. Install git or run update.sh on the host.`);
+          throw new Error(`Release tarball download/verification failed: ${error.message}`);
         }
       }
 
@@ -461,14 +669,14 @@ class UpdateManager {
       await fs.rm(tempDir, { recursive: true, force: true });
 
       logger.info("Installing server dependencies & running Prisma migrations...");
-      const serverInstallCmd = "command -v pnpm >/dev/null 2>&1 && pnpm install || npm install";
+      const serverInstallCmd = "if command -v pnpm >/dev/null 2>&1; then pnpm install --frozen-lockfile; else npm ci; fi";
       await execAsync(serverInstallCmd, { cwd: this.serverDir, timeout: 120_000 });
       const isMysql = (process.env.DB_PROVIDER || "").toLowerCase() === "mysql";
       const pushCommand = isMysql ? "npm run prisma:push:mysql" : "npm run prisma:push:sqlite";
       await execAsync(`npm run prisma:generate && (${pushCommand} || npm run prisma:push)`, { cwd: this.serverDir, timeout: 120_000 });
 
       logger.info("Installing frontend dependencies & building...");
-      const frontendCmd = "command -v pnpm >/dev/null 2>&1 && (pnpm install && pnpm build) || (npm install && npm run build)";
+      const frontendCmd = "if command -v pnpm >/dev/null 2>&1; then pnpm install --frozen-lockfile && pnpm build; else npm ci && npm run build; fi";
       await execAsync(frontendCmd, { cwd: this.frontendDir, timeout: 300_000 });
 
       await this.updateConfigVersion(tag.replace(/^v/, ""));
@@ -519,21 +727,27 @@ class UpdateManager {
     }
   }
 
-  async applyUpdate(srcDir, destDir, excludeSet) {
+  async applyUpdate(srcDir, destDir, excludeSet, insideMergeDir = false) {
     try { await fs.access(srcDir); } catch { return; }
 
+    await fs.mkdir(destDir, { recursive: true });
     const entries = await fs.readdir(srcDir);
 
     for (const entry of entries) {
       if (shouldExclude(entry, excludeSet)) continue;
+      if (isProtectedDbFile(entry)) continue;
 
       const srcPath = path.join(srcDir, entry);
       const destPath = path.join(destDir, entry);
       const stat = await fs.stat(srcPath);
 
       if (stat.isDirectory()) {
-        await fs.rm(destPath, { recursive: true, force: true });
-        await fs.cp(srcPath, destPath, { recursive: true });
+        if (MERGE_DIRS.has(entry) || insideMergeDir) {
+          await this.applyUpdate(srcPath, destPath, excludeSet, true);
+        } else {
+          await fs.rm(destPath, { recursive: true, force: true });
+          await fs.cp(srcPath, destPath, { recursive: true });
+        }
       } else {
         await fs.copyFile(srcPath, destPath);
       }
