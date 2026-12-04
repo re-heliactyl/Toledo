@@ -186,22 +186,25 @@ async function runTests(): Promise<void> {
       typeof user === "string" && user ? { userinfo: { id: user, username: user } } : {};
     next();
   });
-  storeModule.load(
-    app as unknown as Parameters<typeof storeModule.load>[0],
-    db as unknown as Parameters<typeof storeModule.load>[1],
-  );
-  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  const addr = server.address();
-  assert.ok(addr && typeof addr !== "string");
-  const { port } = addr;
-  const manager = (app as unknown as { afkManager: AfkManager }).afkManager;
-
   const exampleConfig = loadConfig(path.resolve(import.meta.dirname, "../example_config.toml"));
   assert.deepStrictEqual(
     getPerkFlags(exampleConfig as Parameters<typeof getPerkFlags>[0]),
     on,
     "example config enables both perks",
   );
+
+  storeModule.load(
+    app as unknown as Parameters<typeof storeModule.load>[0],
+    db as unknown as Parameters<typeof storeModule.load>[1],
+    {
+      getPerkFlags: () => getPerkFlags(exampleConfig as Parameters<typeof getPerkFlags>[0]),
+    },
+  );
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const { port } = addr;
+  const manager = (app as unknown as { afkManager: AfkManager }).afkManager;
 
   try {
     const anon = await connect(port, "/ws/app/afk", "");

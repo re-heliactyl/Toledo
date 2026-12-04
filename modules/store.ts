@@ -6,7 +6,12 @@ import log from "../handlers/log.ts";
 import { validate, schemas } from "../handlers/validate.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
 import { getClientIp, type ClientIpRequest } from "../handlers/antiVpnAllowlist.ts";
-import { canUseAppAfk, getPerkFlags, PACKS_WITH_APP_AFK } from "../handlers/packPerks.ts";
+import {
+  canUseAppAfk,
+  getPerkFlags,
+  PACKS_WITH_APP_AFK,
+  type PerkFlags,
+} from "../handlers/packPerks.ts";
 
 const settings = loadConfig("./config.toml");
 
@@ -126,6 +131,7 @@ const AFK_CLOSE_CODES = Object.freeze({
 
 class AFKRewardsManager {
   private readonly db: PrismaClient;
+  private readonly resolvePerkFlags: () => PerkFlags;
   readonly BASE_COINS_PER_MINUTE: number;
   readonly INTERVAL_MS: number;
   private readonly timeouts: Map<string, ReturnType<typeof setTimeout>>;
@@ -133,8 +139,12 @@ class AFKRewardsManager {
   private readonly heartbeatTimers: Map<string, ReturnType<typeof setInterval>>;
   readonly sessions: Map<string, AfkSession>;
 
-  constructor(db: PrismaClient) {
+  constructor(
+    db: PrismaClient,
+    resolvePerkFlags: () => PerkFlags = () => getPerkFlags(),
+  ) {
     this.db = db;
+    this.resolvePerkFlags = resolvePerkFlags;
     this.BASE_COINS_PER_MINUTE = 1;
     this.INTERVAL_MS = 60000;
     this.timeouts = new Map();
@@ -304,7 +314,10 @@ class AFKRewardsManager {
       // App sessions are a pack perk: re-check every minute so a lapsed or
       // cancelled pack stops earning immediately.
       const activeSession = this.sessions.get(userId);
-      if (activeSession?.requiresPack && !(await canUseAppAfk(this.db, userId))) {
+      if (
+        activeSession?.requiresPack &&
+        !(await canUseAppAfk(this.db, userId, this.resolvePerkFlags()))
+      ) {
         try {
           ws.send(JSON.stringify({ type: "access_revoked", reason: "pack_required" }));
         } catch {}
@@ -594,8 +607,17 @@ class Store {
   }
 }
 
-export function load(app: Application, db: PrismaClient): void {
-  const afkManager = new AFKRewardsManager(db);
+export interface StoreLoadOptions {
+  getPerkFlags?: () => PerkFlags;
+}
+
+export function load(
+  app: Application,
+  db: PrismaClient,
+  options: StoreLoadOptions = {},
+): void {
+  const resolvePerkFlags = options.getPerkFlags ?? (() => getPerkFlags());
+  const afkManager = new AFKRewardsManager(db, resolvePerkFlags);
   const clusterId =
     process.env.CLUSTER_ID || `cluster-${Math.random().toString(36).substring(7)}`;
   const store = new Store(db);
@@ -635,7 +657,7 @@ export function load(app: Application, db: PrismaClient): void {
         return;
       }
 
-      if (isApp && !(await canUseAppAfk(db, userId))) {
+      if (isApp && !(await canUseAppAfk(db, userId, resolvePerkFlags()))) {
         ws.close(AFK_CLOSE_CODES.packRequired, "Pack required");
         return;
       }
@@ -750,7 +772,7 @@ export function load(app: Application, db: PrismaClient): void {
       ws.close(AFK_CLOSE_CODES.unauthorized, "Unauthorized");
       return;
     }
-    if (!getPerkFlags().appAfkAccess) {
+    if (!resolvePerkFlags().appAfkAccess) {
       ws.close(AFK_CLOSE_CODES.disabled, "App AFK disabled");
       return;
     }
@@ -771,7 +793,7 @@ export function load(app: Application, db: PrismaClient): void {
       const sessionUser = authz.getSessionUser(authReq);
       if (!sessionUser?.id) return res.status(401).json({ error: "Not authenticated" });
       const userId = String(sessionUser.id);
-      const flags = getPerkFlags();
+      const flags = resolvePerkFlags();
       const [config, eligible, earnedToday, coinsPerMinute] = await Promise.all([
         afkManager.getConfig(),
         canUseAppAfk(db, userId, flags),
