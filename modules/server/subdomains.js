@@ -5,9 +5,10 @@ const axios = require("axios");
 const { validate, schemas } = require("../../handlers/validate");
 const loadConfig = require("../../handlers/config");
 const createAuthz = require("../../handlers/authz");
-const { ownsServer } = require("./core");
+const { ownsServer, requireServerPermission } = require("./core");
 const { recordServerActivity } = require("../../handlers/activityLog");
 const { skyport } = require("../../handlers/skyportRuntime");
+const { isServerSuspended } = require("../../handlers/suspensions");
 
 const settings = loadConfig("./config.toml");
 
@@ -141,12 +142,15 @@ module.exports.load = async function (app, db) {
     "/server/:id/subdomains",
     validate(schemas.serverIdParam, "params"),
     authz.requirePanelSession,
-    ownsServer,
+    requireServerPermission(["network.update", "subdomain.manage"]),
     validate(schemas.subdomainCreate),
     async (req, res) => {
       try {
         const sessionUser = authz.getSessionUser(req);
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const { subdomain, domainName } = req.body;
 
         if (!subdomain) {
@@ -262,10 +266,13 @@ module.exports.load = async function (app, db) {
     "/server/:id/subdomains/:subdomainId",
     validate(schemas.subdomainIdParam, "params"),
     authz.requirePanelSession,
-    ownsServer,
+    requireServerPermission(["network.update", "subdomain.manage"]),
     async (req, res) => {
       try {
         const serverId = req.serverIdentifier || req.params.id;
+        if (await isServerSuspended(db, [serverId, req.serverNumericId ?? req.matchedServer?.attributes?.id])) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
         const subdomainId = req.params.subdomainId;
 
         const subdomain = await db.serverSubdomain.findFirst({
