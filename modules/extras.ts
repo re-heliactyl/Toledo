@@ -9,12 +9,17 @@ import {
   generateStrongPassword,
   extractSkyportError,
 } from "../handlers/skyportRuntime.ts";
+import {
+  DEFAULT_SFTP_PASSWORD_LENGTH,
+  ensureSftpPassword,
+  setSftpPassword,
+} from "../handlers/sftpCredentials.ts";
 
 const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Extras",
-  version: "1.2.0",
+  version: "1.2.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Panel password & redirect utilities integrated with Skyport Panel v1",
@@ -73,18 +78,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
     heliactylUserId: string,
     newPassword: string,
   ): Promise<void> {
-    if (typeof panelUserInfo.id !== "number") {
-      throw new Error("Panel user ID missing");
-    }
-
-    await skyport.application.users.update(panelUserInfo.id, {
-      password: newPassword,
-    });
-
-    await db.user.update({
-      where: { id: heliactylUserId },
-      data: { sftpPassword: newPassword },
-    });
+    await setSftpPassword(db, panelUserInfo, heliactylUserId, newPassword);
   }
 
   function isSameOrigin(req: Request): boolean {
@@ -163,11 +157,13 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
     }
 
     try {
-      const newPassword = generateStrongPassword(
-        typedSettings.api?.client?.passwordgenerator?.length || 24,
+      const password = await ensureSftpPassword(
+        db,
+        panelUser,
+        userId,
+        typedSettings.api?.client?.passwordgenerator?.length || DEFAULT_SFTP_PASSWORD_LENGTH,
       );
-      await updatePassword(panelUser, userId, newPassword);
-      return res.json({ password: newPassword });
+      return res.json({ password });
     } catch (error: unknown) {
       const err = extractSkyportError(error);
       console.error("[Skyport] Failed to generate panel password:", err.message);

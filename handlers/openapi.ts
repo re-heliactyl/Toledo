@@ -169,6 +169,7 @@
    { method: 'get', path: '/api/server/{id}/files/download/raw', tag: 'Files', summary: 'Stream file contents as download attachment', params: schemas.serverIdParam, query: schemas.filePathQuery, successContentType: 'application/octet-stream', security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/files/upload', tag: 'Files', summary: 'Get direct file upload endpoint URL', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/files/upload', tag: 'Files', summary: 'Upload files via multipart/form-data to Skyport (query directory takes precedence over multipart path/directory)', params: schemas.serverIdParam, query: schemas.directoryQuery, body: fileUploadBodySchema, bodyContentType: 'multipart/form-data', security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/sftp/credentials', tag: 'Files', summary: 'Get SFTP credentials for the Overnode Desktop app (404 when [desktop_app] is disabled; never rotates an existing password)', params: schemas.serverIdParam, body: schemas.emptyPayload, security: 'sessionAuth' },
  
    // --- Network, Allocations & Firewall ---
    { method: 'get', path: '/api/server/{id}/allocations', tag: 'Network', summary: 'Get assigned server allocations', params: schemas.serverIdParam, security: 'sessionAuth' },

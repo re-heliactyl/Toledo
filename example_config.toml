@@ -8,7 +8,7 @@
 # Heliactyl Release Information
 # ---------------------------------
 platform_codename = "Toledo"
-platform_level = 448 # channel: development - 02-12-2026 (Toledo)
+platform_level = 449 # channel: development - 06-12-2026 (Toledo)
 version = "11.0.0"
 
 # ---------------------------------
@@ -234,7 +234,7 @@ is_default = true
 # Overnode Desktop App Configuration
 # ---------------------------------
 [desktop_app]
-enabled = true # Set to false to disable the Overnode Desktop showcase & download buttons on the home page
+enabled = true # Set to false to disable the Overnode Desktop showcase & download buttons on the home page and the desktop SFTP credentials endpoint
 updater_url = "url-updater-overnode" # Official updater service URL
 
 # ---------------------------------

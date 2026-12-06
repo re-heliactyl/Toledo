@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Heliactyl Next API",
-    "version": "10.1.1",
+    "version": "11.0.0",
     "description": "Official API specification for Heliactyl Next (Toledo on Skyport Panel v1).",
     "contact": {
       "name": "Heliactyl Next",
@@ -7763,6 +7763,75 @@
                     "description": "Target directory fallback when query directory is omitted"
                   }
                 }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/server/{id}/sftp/credentials": {
+      "post": {
+        "summary": "Get SFTP credentials for the Overnode Desktop app (404 when [desktop_app] is disabled; never rotates an existing password)",
+        "tags": [
+          "Files"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": {}
               }
             }
           }

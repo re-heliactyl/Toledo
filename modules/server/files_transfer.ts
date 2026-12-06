@@ -16,11 +16,36 @@ import { recordServerActivity } from "../../handlers/activityLog.ts";
 import { isServerSuspended } from "../../handlers/suspensions.ts";
 import {
   skyport,
+  adaptClientServer,
   normalizeSkyportPath,
   joinSkyportPath,
   splitSkyportParentAndName,
   extractSkyportError,
 } from "../../handlers/skyportRuntime.ts";
+import loadConfig, { type ToledoSettings } from "../../handlers/config.ts";
+import createAuthz from "../../handlers/authz.ts";
+import { getSftpIpMode } from "../../handlers/sftp.ts";
+import {
+  DEFAULT_SFTP_PASSWORD_LENGTH,
+  buildSftpUsername,
+  ensureSftpPassword,
+  requireDesktopSftp,
+} from "../../handlers/sftpCredentials.ts";
+
+interface FilesTransferSettings extends ToledoSettings {
+  desktop_app?: {
+    enabled?: boolean;
+  };
+  api?: {
+    client?: {
+      passwordgenerator?: {
+        length?: number;
+      };
+    };
+  };
+}
+
+const settings = loadConfig("./config.toml") as FilesTransferSettings;
 
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB (Skyport Panel limit)
 
@@ -72,10 +97,10 @@ function buildDuplicateName(originalName: string, existingNames: Set<string>): s
 /* --------------------------------------------- */
 export const HeliactylModule = {
   name: "Server -> Files Transfer",
-  version: "1.2.0",
+  version: "1.3.0",
   api_level: 4,
   target_platform: "11.0.0",
-  description: "Server multipart file uploads and copy operations via Skyport",
+  description: "Server multipart file uploads, copy operations and desktop SFTP credentials via Skyport",
   author: {
     name: "Matt James",
     email: "me@ether.pizza",
@@ -99,6 +124,76 @@ export const HeliactylModule = {
 
 export async function load(app: Application, db: PrismaClient): Promise<void> {
   const router = express.Router();
+  const authz = createAuthz(db);
+
+  // POST /api/server/:id/sftp/credentials - SFTP login for the Overnode Desktop app (only while [desktop_app] is enabled)
+  router.post(
+    "/server/:id/sftp/credentials",
+    validate(schemas.serverIdParam, "params"),
+    validate(schemas.emptyPayload),
+    requireDesktopSftp(settings),
+    isAuthenticated,
+    requireServerPermission("file.sftp"),
+    async (req: Request, res: Response) => {
+      res.setHeader("Cache-Control", "no-store");
+      try {
+        const serverId = req.serverIdentifier || String(req.params.id);
+        if (
+          await isServerSuspended(db, [
+            serverId,
+            req.serverNumericId ?? req.matchedServer?.attributes?.id,
+          ])
+        ) {
+          return res.status(403).json({ error: "Server is suspended" });
+        }
+
+        const panelUser = authz.getPanelUser(req);
+        const sessionUser = authz.getSessionUser(req);
+        if (!panelUser?.id || !sessionUser?.id) {
+          return res.status(401).json({ error: "Unauthorized" });
+        }
+
+        const [serverEnvelope, settingsEnvelope, sftpMode] = await Promise.all([
+          skyport.client.servers.get(serverId, "node,allocation,allocations"),
+          skyport.client.settings.get(serverId).catch(() => null),
+          getSftpIpMode(db),
+        ]);
+        const adapted = adaptClientServer(serverEnvelope, {
+          settings: settingsEnvelope?.attributes || null,
+          sftpMode,
+        });
+
+        const sftp = adapted.attributes.sftp_details;
+        const username = buildSftpUsername(panelUser.email, adapted.attributes.identifier);
+        if (!sftp.host || !username) {
+          return res.status(409).json({ error: "SFTP is not available for this server" });
+        }
+
+        const password = await ensureSftpPassword(
+          db,
+          panelUser,
+          sessionUser.id,
+          settings.api?.client?.passwordgenerator?.length || DEFAULT_SFTP_PASSWORD_LENGTH,
+        );
+
+        await recordServerActivity(db, req, serverId, "sftp.credentials", { client: "desktop" });
+        res.json({
+          object: "sftp_credentials",
+          attributes: {
+            host: sftp.host,
+            port: sftp.port,
+            username,
+            password,
+          },
+        });
+      } catch (error) {
+        const extracted = extractSkyportError(error);
+        console.error("Error issuing SFTP credentials:", extracted.message);
+        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+        res.status(status).json({ error: extracted.message || "Internal server error" });
+      }
+    },
+  );
 
   // GET /api/server/:id/files/upload - Backward-compatible signed_url descriptor pointing to direct Toledo proxy
   router.get(
