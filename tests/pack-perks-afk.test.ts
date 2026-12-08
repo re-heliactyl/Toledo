@@ -273,9 +273,39 @@ async function runTests(): Promise<void> {
     // Web AFK stays available without a pack
     const web = await connect(port, "/ws", "free");
     assert.strictEqual(web.closed, null, "web AFK unchanged for everyone");
-    web.ws.close();
-    await waitClose(web.ws);
+    await wait(100);
+    const quietWeb = manager.sessions.get("free");
+    assert.ok(quietWeb);
+    const quietWebBefore = manager.sessions.get("free");
+    assert.ok(quietWebBefore);
+    const state = web.messages.find((m) => m.type === "afk_state") as { sessionEarned?: unknown } | undefined;
+    assert.strictEqual(state?.sessionEarned, 0, "afk_state reports what this session has been paid");
+    // Each payout is announced with the amount actually credited.
+    await manager.processReward("free", quietWebBefore.ws);
+    await wait(100);
+    const reward = web.messages.find((m) => m.type === "afk_reward") as
+      | { amount?: unknown; sessionEarned?: unknown }
+      | undefined;
+    assert.ok(reward, "afk_reward is sent after a payout");
+    assert.strictEqual(typeof reward.amount, "number");
+    assert.strictEqual(reward.sessionEarned, reward.amount);
+    console.log("✔ Payouts are announced with the credited amount");
+    // A browser that never pings (classic dashboard) is not held to a heartbeat.
+    assert.strictEqual(manager.checkHeartbeat("free", quietWeb.ws, Date.now() + 60000), true);
     console.log("✔ Browser AFK is unchanged");
+
+    // A browser that pings (installed web app) opts into a 30s liveness window,
+    // so a locked phone stops earning instead of keeping a lingering socket.
+    web.ws.send(JSON.stringify({ type: "ping" }));
+    await wait(100);
+    assert.ok(web.messages.some((m) => m.type === "pong"));
+    const pingingWeb = manager.sessions.get("free");
+    assert.ok(pingingWeb);
+    assert.strictEqual(manager.checkHeartbeat("free", pingingWeb.ws, Date.now() + 20000), true);
+    assert.strictEqual(manager.checkHeartbeat("free", pingingWeb.ws, Date.now() + 31000), false);
+    assert.strictEqual(await waitClose(web.ws), 4008);
+    assert.strictEqual(manager.sessions.has("free"), false);
+    console.log("✔ Pinging browsers stop earning after 30s of silence");
   } finally {
     for (const userId of [...manager.sessions.keys()]) manager.cleanup(userId);
     server.close();

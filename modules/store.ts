@@ -17,7 +17,7 @@ const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Store",
-  version: "1.2.0",
+  version: "1.3.0",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Core module",
@@ -72,6 +72,8 @@ interface AfkSession {
   lastReward: number;
   lastUpdate: number;
   lastClientPing: number;
+  /** Silence allowed before the session is dropped, once heartbeats are being watched. */
+  heartbeatTimeoutMs: number;
   startTime: number;
   coinsEarned: number;
   rewardCarry?: number;
@@ -116,6 +118,12 @@ const DEFAULT_AFK_CONFIG: AfkConfig = {
 const APP_HEARTBEAT_INTERVAL_MS = 30000;
 const APP_HEARTBEAT_TIMEOUT_MS = 75000;
 const APP_HEARTBEAT_CHECK_MS = 15000;
+// Browser sessions are not required to ping (the classic dashboard never does),
+// but a browser that starts pinging opts into a tighter watch: the installed web
+// app pings every 10s while it is on screen, so a phone that locks or leaves the
+// app stops earning within this window instead of while its socket lingers.
+const WEB_HEARTBEAT_TIMEOUT_MS = 30000;
+const WEB_HEARTBEAT_CHECK_MS = 5000;
 const APP_MESSAGE_MAX_BYTES = 256;
 
 const AFK_CLOSE_CODES = Object.freeze({
@@ -234,6 +242,7 @@ class AFKRewardsManager {
       lastReward: Date.now(),
       lastUpdate: Date.now(),
       lastClientPing: Date.now(),
+      heartbeatTimeoutMs: APP_HEARTBEAT_TIMEOUT_MS,
       startTime: Date.now(),
       coinsEarned: 0,
     });
@@ -250,7 +259,7 @@ class AFKRewardsManager {
   checkHeartbeat(userId: string, ws: WebSocket, now = Date.now()): boolean {
     const session = this.sessions.get(userId);
     if (!session || session.ws !== ws) return false;
-    if (now - session.lastClientPing <= APP_HEARTBEAT_TIMEOUT_MS) return true;
+    if (now - session.lastClientPing <= session.heartbeatTimeoutMs) return true;
 
     this.cleanup(userId);
     try {
@@ -259,10 +268,17 @@ class AFKRewardsManager {
     return false;
   }
 
-  startHeartbeatWatch(userId: string, ws: WebSocket): void {
+  startHeartbeatWatch(
+    userId: string,
+    ws: WebSocket,
+    { timeoutMs = APP_HEARTBEAT_TIMEOUT_MS, checkMs = APP_HEARTBEAT_CHECK_MS } = {},
+  ): void {
+    if (this.heartbeatTimers.has(userId)) return;
+    const session = this.sessions.get(userId);
+    if (session && session.ws === ws) session.heartbeatTimeoutMs = timeoutMs;
     const timer = setInterval(() => {
       if (!this.checkHeartbeat(userId, ws)) clearInterval(timer);
-    }, APP_HEARTBEAT_CHECK_MS);
+    }, checkMs);
     this.heartbeatTimers.set(userId, timer);
   }
 
@@ -379,6 +395,13 @@ class AFKRewardsManager {
 
         const session = this.sessions.get(userId);
         if (session) session.coinsEarned += rewardAmount;
+        // Clients cannot infer the payout from afk_state: the timer is reset by the time
+        // the next state goes out, and fractional rates carry over between minutes.
+        try {
+          ws.send(
+            JSON.stringify({ type: "afk_reward", amount: rewardAmount, sessionEarned: session?.coinsEarned ?? rewardAmount }),
+          );
+        } catch {}
       }
       this.updateSession(userId);
       await this.sendState(userId, ws);
@@ -412,6 +435,7 @@ class AFKRewardsManager {
         type: "afk_state",
         coinsPerMinute,
         nextRewardIn,
+        sessionEarned: this.sessions.get(userId)?.coinsEarned ?? 0,
         timestamp: Date.now(),
       }),
     );
@@ -701,8 +725,8 @@ export function load(
       afkManager.scheduleNextReward(userId, ws);
       afkManager.startStateUpdates(userId, ws);
 
-      if (isApp) {
-        afkManager.startHeartbeatWatch(userId, ws);
+      if (isApp) afkManager.startHeartbeatWatch(userId, ws);
+      {
         let lastPingAt = 0;
         ws.on("message", (data: WebSocket.RawData) => {
           const size =
@@ -735,6 +759,12 @@ export function load(
           if (now - lastPingAt < 1000) return;
           lastPingAt = now;
           afkManager.recordClientPing(userId, ws);
+          if (!isApp) {
+            afkManager.startHeartbeatWatch(userId, ws, {
+              timeoutMs: WEB_HEARTBEAT_TIMEOUT_MS,
+              checkMs: WEB_HEARTBEAT_CHECK_MS,
+            });
+          }
           try {
             ws.send(JSON.stringify({ type: "pong", timestamp: now }));
           } catch {}
