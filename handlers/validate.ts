@@ -217,6 +217,15 @@ const radarFqdnField = z
       "FQDN must be a valid public hostname or IP address (loopback, private, link-local, and URL characters are not allowed)",
   });
 
+// Web push: a browser push service endpoint (always https, bounded for the unique index)
+const pushEndpointField = z.string().url().startsWith("https://").max(768);
+
+const pushPreferenceFields = {
+  notifyInbox: z.boolean().optional(),
+  notifyServers: z.boolean().optional(),
+  notifyBroadcasts: z.boolean().optional(),
+};
+
 export const schemas = {
   // Store purchases
   storeBuy: z.object({
@@ -1488,6 +1497,42 @@ export const schemas = {
     .refine((value) => value.defaultTheme !== undefined || value.allowUserThemes !== undefined, {
       message: "At least one theme setting must be provided",
     }),
+
+  // Web push: a browser push service endpoint (always https, bounded for the unique index)
+  pushEndpointBody: z
+    .object({
+      endpoint: pushEndpointField,
+    })
+    .strict(),
+
+  pushEndpointQuery: z.object({
+    endpoint: pushEndpointField,
+  }),
+
+  pushSubscriptionCreate: z
+    .object({
+      endpoint: pushEndpointField,
+      keys: z
+        .object({
+          p256dh: z.string().min(1).max(256).regex(/^[A-Za-z0-9_-]+=*$/),
+          auth: z.string().min(1).max(128).regex(/^[A-Za-z0-9_-]+=*$/),
+        })
+        .strict(),
+      preferences: z.object(pushPreferenceFields).strict().optional(),
+    })
+    .strict(),
+
+  pushSubscriptionUpdate: z
+    .object({
+      endpoint: pushEndpointField,
+      ...pushPreferenceFields,
+    })
+    .strict()
+    .refine(
+      (value) =>
+        value.notifyInbox !== undefined || value.notifyServers !== undefined || value.notifyBroadcasts !== undefined,
+      { message: "At least one preference must be provided" },
+    ),
 
   // Empty payload schema for trigger routes
   emptyPayload: z.object({}).passthrough().optional(),

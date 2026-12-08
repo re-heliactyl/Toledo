@@ -57,6 +57,7 @@ model User {
 
   transactions    Transaction[]
   notifications   Notification[]
+  pushSubscriptions PushSubscription[]
   authTokens      AuthToken[]
   referralOwned   Referral?       @relation("ReferralOwner")
   referralClaimed Referral?       @relation("ReferralClaimer")
@@ -147,6 +148,24 @@ model Transaction {
 
   @@index([userId, type])
   @@index([userId, createdAt])
+}
+
+model PushSubscription {
+  id               String    @id @default(cuid())
+  userId           String
+  endpoint         String   @unique @db.VarChar(768)
+  p256dh           String
+  auth             String
+  userAgent        String?  @db.Text
+  notifyInbox      Boolean   @default(true)
+  notifyServers    Boolean   @default(true)
+  notifyBroadcasts Boolean   @default(true)
+  createdAt        DateTime  @default(now())
+  lastSuccessAt    DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 model Notification {

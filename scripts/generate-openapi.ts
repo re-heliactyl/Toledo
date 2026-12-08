@@ -1,9 +1,24 @@
 import fs from "node:fs";
 import path from "node:path";
-import { generateOpenApiSpec } from "../handlers/openapi.ts";
+import loadConfig, { closeConfigWatchers } from "../handlers/config.ts";
+import { generateOpenApiSpec, type ToledoConfig } from "../handlers/openapi.ts";
 
 console.log("Generating OpenAPI 3.1 specification from Zod schemas and routes...");
-const spec = generateOpenApiSpec();
+// Load universal defaults from example_config.toml so local config.toml branding never leaks into committed specs.
+const exampleConfigPath = path.join(import.meta.dirname, "..", "example_config.toml");
+const exampleConfig = loadConfig(exampleConfigPath);
+const rawDomain = exampleConfig.website?.domain?.trim() ?? "";
+const isLocalDomain = /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(rawDomain);
+const universalConfig: ToledoConfig = {
+  version: exampleConfig.version,
+  website: {
+    name: exampleConfig.website?.name,
+    domain: isLocalDomain ? "" : rawDomain,
+  },
+};
+
+const spec = generateOpenApiSpec(universalConfig);
+await closeConfigWatchers();
 const json = JSON.stringify(spec, null, 2);
 
 // 1. Save in server-toledo/openapi.json

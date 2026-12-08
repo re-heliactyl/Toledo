@@ -8,7 +8,7 @@
 # Heliactyl Release Information
 # ---------------------------------
 platform_codename = "Toledo"
-platform_level = 449 # channel: development - 06-12-2026 (Toledo)
+platform_level = 450 # channel: development - 08-12-2026 (Toledo)
 version = "11.0.0"
 
 # ---------------------------------
@@ -229,6 +229,20 @@ name = "main"
 domain = "example.com"
 zone_id = "your-cloudflare-zone-id"
 is_default = true
+
+# ---------------------------------
+# Installable App (PWA)
+# ---------------------------------
+[pwa]
+enabled = true # Set to false to stop serving the web app manifest (users can no longer install the dashboard on their home screen)
+# name = "Heliactyl Next" # App name on the home screen (default: [website].name)
+# short_name = "Heliactyl" # Name under the icon when space is short (default: name)
+# icon = "https://example.com/app-icon.png" # Square PNG, at least 512x512 (default: [website].logo)
+# Web push (notifications on phones that installed the app). Push stays off until all three are set.
+# Generate a key pair once with: npx web-push generate-vapid-keys
+# vapid_public_key = "" # VAPID public key, shared with browsers
+# vapid_private_key = "" # VAPID private key, keep secret and never rotate it casually (every device would have to re-subscribe)
+# vapid_subject = "https://example.com" # Contact for push services: an https URL or a mailto: address
 
 # ---------------------------------
 # Overnode Desktop App Configuration
