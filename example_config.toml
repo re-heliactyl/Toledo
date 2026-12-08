@@ -237,7 +237,7 @@ is_default = true
 enabled = true # Set to false to stop serving the web app manifest (users can no longer install the dashboard on their home screen)
 # name = "Heliactyl Next" # App name on the home screen (default: [website].name)
 # short_name = "Heliactyl" # Name under the icon when space is short (default: name)
-# icon = "https://example.com/app-icon.png" # Square PNG, at least 512x512 (default: [website].logo)
+# icon = "/app-icon.png" # Home screen and notification icon: square, opaque PNG (no transparency, no rounded corners, iOS adds them), at least 512x512. A path serves a file from the frontend public folder (default: [website].logo)
 # Web push (notifications on phones that installed the app). Push stays off until all three are set.
 # Generate a key pair once with: npx web-push generate-vapid-keys
 # vapid_public_key = "" # VAPID public key, shared with browsers

@@ -38,22 +38,57 @@ export function readUpdaterBase(config: ToledoSettings = settings): string {
   return /^https?:\/\/.+/i.test(trimmed) ? trimmed : "";
 }
 
-/** Maps a notification action prefix to a human-readable push title and target route. */
-export function inboxTarget(action: string): { title: string; url: string } {
-  switch (action.split(":")[0]) {
-    case "security":
-      return { title: "Security", url: "/notifications" };
-    case "support":
-    case "ticket":
-      return { title: "Support", url: "/support" };
-    case "advent":
-      return { title: "Rewards", url: "/rewards" };
-    case "coins":
-    case "staking":
-    case "billing":
-      return { title: "Wallet", url: "/wallet" };
+export interface InboxPush {
+  title: string;
+  body: string;
+  url: string;
+}
+
+/** Ends a sentence that has no punctuation yet, so pushes read as text, not log lines. */
+function sentence(text: string): string {
+  const trimmed = text.trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+/**
+ * Turns an inbox notification into what the lock screen shows: a title naming the
+ * event and a body that says what happened. `null` means it is not worth a push
+ * (the person just did it themselves on this device).
+ */
+export function describeInbox(action: string, name: string): InboxPush | null {
+  const detail = sentence(name);
+  switch (action) {
+    case "user:logout":
+      return null;
+    case "user:auth":
+      return { title: "New sign-in", body: `${detail} Not you? Secure your account now.`, url: "/account" };
+    case "user:session_disconnected":
+      return { title: "Device signed out", body: "One of your devices was signed out of your account.", url: "/account" };
+    case "user:sessions_revoked":
+      return { title: "Other devices signed out", body: "Every other device was signed out of your account.", url: "/account" };
+    case "user:ban":
+      return { title: "Account suspended", body: detail, url: "/notifications" };
+    case "user:unban":
+      return { title: "Account restored", body: detail, url: "/dashboard" };
+    case "security:2fa":
+      return { title: "Two-factor authentication", body: detail, url: "/account" };
+    case "security:passkey":
+      return { title: "Passkeys", body: detail, url: "/account" };
+    case "coins:bonus":
+      return { title: "Coins received", body: detail, url: "/wallet" };
+    case "staking:disabled_refund":
+      return { title: "Saving closed", body: detail, url: "/wallet" };
+    case "advent:reward":
+      return { title: "Advent calendar", body: detail, url: "/rewards/advent" };
+    case "ticket_created":
+      return { title: "Ticket opened", body: `${detail} We'll reply here.`, url: "/support" };
+    case "ticket_reply":
+      return { title: "Support replied", body: `${detail} Tap to read it.`, url: "/support" };
+    case "ticket_status":
+    case "ticket_priority":
+      return { title: "Ticket updated", body: detail, url: "/support" };
     default:
-      return { title: "Account", url: "/notifications" };
+      return { title: "Account update", body: detail, url: "/notifications" };
   }
 }
 
@@ -95,17 +130,30 @@ export function startInboxPoller(db: PrismaClient, delivery: PushDelivery): void
     }
     inboxCursor = rows[rows.length - 1].createdAt;
 
-    const byUser = groupBy(rows, (row) => row.userId);
+    const pushes = rows.flatMap((row) => {
+      const push = describeInbox(row.action, row.name);
+      return push ? [{ ...push, id: row.id, userId: row.userId }] : [];
+    });
+    const byUser = groupBy(pushes, (push) => push.userId);
     await delivery.pushToUsers([...byUser.keys()], "inbox", async (userId) => {
       const list = byUser.get(userId) ?? [];
       const last = list[list.length - 1];
-      const target = inboxTarget(last.action);
-      const grouped = list.length > 1;
+      if (list.length === 1) {
+        return {
+          title: last.title,
+          body: last.body,
+          url: last.url,
+          tag: `inbox-${last.id}`,
+          badge: await delivery.unreadCount(userId),
+        };
+      }
+      // Several at once: name them, newest first, instead of showing only the last one.
+      const titles = [...new Set(list.map((push) => push.title).reverse())];
       return {
-        title: grouped ? `${list.length} new notifications` : target.title,
-        body: last.name,
-        url: grouped ? "/notifications" : target.url,
-        tag: grouped ? "inbox" : `inbox-${last.id}`,
+        title: `${list.length} new notifications`,
+        body: titles.join(" · "),
+        url: "/notifications",
+        tag: "inbox",
         badge: await delivery.unreadCount(userId),
       };
     });

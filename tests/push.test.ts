@@ -166,3 +166,16 @@ const config = res.jsonBody as { enabled: boolean; publicKey: string | null };
 assert.strictEqual(typeof config.enabled, "boolean");
 assert.strictEqual(config.enabled, config.publicKey !== null);
 console.log("✔ Config");
+
+// Lock screen copy: a title naming the event, a body saying what happened.
+const { describeInbox } = await import("../handlers/pushPollers.ts");
+assert.strictEqual(describeInbox("user:logout", "Signed out"), null);
+assert.deepStrictEqual(describeInbox("ticket_reply", "New reply on ticket #ab12cd34"), {
+  title: "Support replied",
+  body: "New reply on ticket #ab12cd34. Tap to read it.",
+  url: "/support",
+});
+const signIn = describeInbox("user:auth", "Sign in with Discord");
+assert.ok(signIn && signIn.title === "New sign-in" && signIn.body.startsWith("Sign in with Discord."));
+assert.strictEqual(describeInbox("something:new", "Done!")?.body, "Done!");
+console.log("✔ Push copy");

@@ -7,7 +7,7 @@ import { startPushPollers } from "../handlers/pushPollers.ts";
 
 export const HeliactylModule = {
   name: "Push",
-  version: "1.0.0",
+  version: "1.0.1",
   api_level: 4,
   target_platform: "11.0.0",
   description:
