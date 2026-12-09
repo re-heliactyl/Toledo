@@ -184,6 +184,8 @@ model PushSubscription {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([notifyServers, userId])
+  @@index([notifyBroadcasts, userId])
 }
 
 model Notification {
@@ -197,6 +199,7 @@ model Notification {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, read])
+  @@index([createdAt])
 }
 
 model ActivityLog {

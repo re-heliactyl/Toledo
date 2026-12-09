@@ -217,8 +217,57 @@ const radarFqdnField = z
       "FQDN must be a valid public hostname or IP address (loopback, private, link-local, and URL characters are not allowed)",
   });
 
-// Web push: a browser push service endpoint (always https, bounded for the unique index)
-const pushEndpointField = z.string().url().startsWith("https://").max(768);
+export function isSafePushEndpoint(raw: unknown): boolean {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 768) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== "https:") return false;
+  if (parsed.username !== "" || parsed.password !== "") return false;
+
+  const rawHost = parsed.hostname.toLowerCase();
+  const unbracketed =
+    rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost;
+  const host = unbracketed.replace(/\.+$/, "");
+  if (!host || host.length > 253) return false;
+
+  if (net.isIP(host) !== 0) {
+    return !isBlockedIp(host);
+  }
+
+  // Require a public multi-label FQDN (reject single-label internal hostnames like "localhost" or "redis")
+  if (!host.includes(".") || !RADAR_HOSTNAME_REGEX.test(host)) return false;
+
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".localdomain") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".arpa") ||
+    host === "metadata.goog" ||
+    host.endsWith(".metadata.goog")
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+// Web push: a browser push service endpoint (always public https, bounded for the unique index)
+const pushEndpointField = z
+  .string()
+  .url()
+  .startsWith("https://")
+  .max(768)
+  .refine(isSafePushEndpoint, {
+    message:
+      "Push endpoint must be a valid public HTTPS URL (loopback, private, link-local, and internal hosts are not allowed)",
+  });
 
 const pushPreferenceFields = {
   notifyInbox: z.boolean().optional(),
@@ -1665,5 +1714,6 @@ export default {
   schemas,
   z,
   isSafeRadarHost,
+  isSafePushEndpoint,
   isBlockedIp,
 };

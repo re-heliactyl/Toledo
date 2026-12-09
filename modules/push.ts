@@ -1,9 +1,16 @@
 import type { Application, Request, Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import { validate, schemas } from "../handlers/validate.ts";
+import { createAuthRateLimit, preferenceWriteRateLimit } from "../handlers/rateLimit.ts";
 import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
 import { createPushDelivery } from "../handlers/pushDelivery.ts";
 import { startPushPollers } from "../handlers/pushPollers.ts";
+
+export const MAX_PUSH_SUBSCRIPTIONS_PER_USER = 15;
+
+const pushReadRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 60 });
+const pushWriteRateLimit = preferenceWriteRateLimit;
+const pushTestRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 5 });
 
 export const HeliactylModule = {
   name: "Push",
@@ -54,6 +61,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   app.get(
     "/api/v5/push/config",
     authz.requireSession,
+    pushReadRateLimit,
     validate(schemas.emptyPayload, "query"),
     (_req: Request, res: Response) => {
       const vapid = delivery.readVapid();
@@ -64,6 +72,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   app.get(
     "/api/v5/push/subscriptions/current",
     authz.requireSession,
+    pushReadRateLimit,
     validate(schemas.pushEndpointQuery, "query"),
     withSessionUser(async (req, res, userId) => {
       try {
@@ -89,6 +98,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   app.post(
     "/api/v5/push/subscriptions",
     authz.requireSession,
+    pushWriteRateLimit,
     validate(schemas.pushSubscriptionCreate),
     withSessionUser(async (req, res, userId) => {
       if (!delivery.readVapid()) return res.status(503).json({ error: "Push notifications are not configured" });
@@ -106,9 +116,30 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           where: { endpoint: body.endpoint },
           create: { endpoint: body.endpoint, ...fields },
           update: fields,
-          select: { notifyInbox: true, notifyServers: true, notifyBroadcasts: true },
+          select: { id: true, notifyInbox: true, notifyServers: true, notifyBroadcasts: true },
         });
-        return res.status(201).json({ subscribed: true, preferences: sub });
+
+        // Cap active subscriptions per user by evicting oldest rows beyond the limit.
+        const overflow = await db.pushSubscription.findMany({
+          where: { userId, id: { not: sub.id } },
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          skip: MAX_PUSH_SUBSCRIPTIONS_PER_USER - 1,
+          select: { id: true },
+        });
+        if (overflow.length > 0) {
+          await db.pushSubscription.deleteMany({
+            where: { userId, id: { in: overflow.map((row) => row.id) } },
+          });
+        }
+
+        return res.status(201).json({
+          subscribed: true,
+          preferences: {
+            notifyInbox: sub.notifyInbox,
+            notifyServers: sub.notifyServers,
+            notifyBroadcasts: sub.notifyBroadcasts,
+          },
+        });
       } catch {
         return res.status(500).json({ error: "Could not save the push subscription" });
       }
@@ -118,6 +149,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   app.patch(
     "/api/v5/push/subscriptions",
     authz.requireSession,
+    pushWriteRateLimit,
     validate(schemas.pushSubscriptionUpdate),
     withSessionUser(async (req, res, userId) => {
       const { endpoint, ...preferences } = req.body as {
@@ -143,6 +175,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   app.delete(
     "/api/v5/push/subscriptions",
     authz.requireSession,
+    pushWriteRateLimit,
     validate(schemas.pushEndpointBody),
     withSessionUser(async (req, res, userId) => {
       const { endpoint } = req.body as { endpoint: string };
@@ -158,6 +191,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   app.post(
     "/api/v5/push/test",
     authz.requireSession,
+    pushTestRateLimit,
     validate(schemas.pushEndpointBody),
     withSessionUser(async (req, res, userId) => {
       const vapid = delivery.readVapid();
