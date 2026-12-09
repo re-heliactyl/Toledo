@@ -3,7 +3,7 @@ import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import loadConfig, { type ToledoSettings } from "./config.ts";
 import { skyport } from "./skyportRuntime.ts";
 import { getSuspendedServerIdSet, type SuspensionDb } from "./suspensions.ts";
-import { errorMessage, groupBy, type PushDelivery, type VapidSettings } from "./pushDelivery.ts";
+import { errorMessage, groupBy, type PushDelivery, type PushUrgency, type VapidSettings } from "./pushDelivery.ts";
 
 const INBOX_POLL_MS = 20_000;
 const SERVER_POLL_MS = 60_000;
@@ -25,8 +25,11 @@ const TRANSITIONAL_STATUSES = new Set(["starting", "stopping", "installing"]);
 // The desktop updater has no "web" platform: an announcement present on both
 // desktop platforms is a global one.
 const BROADCAST_PLATFORMS = ["darwin-arm64", "win-x64"];
+// Non-urgent reward/economy inbox events use normal urgency so devices can conserve power.
+const NORMAL_URGENCY_INBOX_ACTIONS = new Set(["coins:bonus", "advent:reward", "staking:disabled_refund"]);
 
 const settings: ToledoSettings = loadConfig("./config.toml");
+const activePollers = new Map<string, NodeJS.Timeout>();
 
 /** Resolves the normalized base URL of the desktop updater service, or an empty string if unconfigured. */
 export function readUpdaterBase(config: ToledoSettings = settings): string {
@@ -48,6 +51,11 @@ export interface InboxPush {
 function sentence(text: string): string {
   const trimmed = text.trim();
   return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+/** Determines Web Push urgency for a given inbox notification action. */
+function inboxUrgency(action: string): PushUrgency {
+  return NORMAL_URGENCY_INBOX_ACTIONS.has(action) ? "normal" : "high";
 }
 
 /**
@@ -97,7 +105,7 @@ export function startVapidPoller(
   ms: number,
   readVapid: () => VapidSettings | null,
   task: () => Promise<void>,
-): void {
+): NodeJS.Timeout {
   let running = false;
   const timer = setInterval(() => {
     if (running || !readVapid()) return;
@@ -109,14 +117,37 @@ export function startVapidPoller(
       });
   }, ms);
   timer.unref();
+  return timer;
+}
+
+/** Registers a named poller handle, replacing any previous interval under the same key. */
+function registerPoller(
+  key: string,
+  ms: number,
+  readVapid: () => VapidSettings | null,
+  task: () => Promise<void>,
+): NodeJS.Timeout {
+  const existing = activePollers.get(key);
+  if (existing) clearInterval(existing);
+  const timer = startVapidPoller(ms, readVapid, task);
+  activePollers.set(key, timer);
+  return timer;
+}
+
+/** Stops and clears all registered background WebPush pollers. */
+export function stopPushPollers(): void {
+  for (const timer of activePollers.values()) {
+    clearInterval(timer);
+  }
+  activePollers.clear();
 }
 
 /** Polls newly created Notification rows and dispatches inbox push notifications. */
-export function startInboxPoller(db: PrismaClient, delivery: PushDelivery): void {
+export function startInboxPoller(db: PrismaClient, delivery: PushDelivery): NodeJS.Timeout {
   // Inbox: every Notification row created after boot is pushed once.
   // Polling the table avoids touching every place that creates a notification.
   let inboxCursor = new Date();
-  startVapidPoller(INBOX_POLL_MS, delivery.readVapid, async () => {
+  return registerPoller("inbox", INBOX_POLL_MS, delivery.readVapid, async () => {
     const rows = await db.notification.findMany({
       where: { createdAt: { gt: inboxCursor }, user: { pushSubscriptions: { some: { notifyInbox: true } } } },
       orderBy: { createdAt: "asc" },
@@ -132,11 +163,12 @@ export function startInboxPoller(db: PrismaClient, delivery: PushDelivery): void
 
     const pushes = rows.flatMap((row) => {
       const push = describeInbox(row.action, row.name);
-      return push ? [{ ...push, id: row.id, userId: row.userId }] : [];
+      return push ? [{ ...push, id: row.id, userId: row.userId, action: row.action }] : [];
     });
     const byUser = groupBy(pushes, (push) => push.userId);
-    await delivery.pushToUsers([...byUser.keys()], "inbox", async (userId) => {
+    await delivery.pushToUsers([...byUser.keys()], "inbox", (userId, badge) => {
       const list = byUser.get(userId) ?? [];
+      if (list.length === 0) return null;
       const last = list[list.length - 1];
       if (list.length === 1) {
         return {
@@ -144,28 +176,31 @@ export function startInboxPoller(db: PrismaClient, delivery: PushDelivery): void
           body: last.body,
           url: last.url,
           tag: `inbox-${last.id}`,
-          badge: await delivery.unreadCount(userId),
+          badge,
+          urgency: inboxUrgency(last.action),
         };
       }
       // Several at once: name them, newest first, instead of showing only the last one.
       const titles = [...new Set(list.map((push) => push.title).reverse())];
+      const urgency: PushUrgency = list.some((item) => inboxUrgency(item.action) === "high") ? "high" : "normal";
       return {
         title: `${list.length} new notifications`,
         body: titles.join(" · "),
         url: "/notifications",
         tag: "inbox",
-        badge: await delivery.unreadCount(userId),
+        badge,
+        urgency,
       };
     });
   });
 }
 
 /** Polls Skyport server statuses to detect unexpected stops or crashes and notify owners. */
-export function startServerCrashPoller(db: PrismaClient, delivery: PushDelivery): void {
+export function startServerCrashPoller(db: PrismaClient, delivery: PushDelivery): NodeJS.Timeout {
   // Servers: a running server that stops without anyone asking for it.
   const settledStatus = new Map<string, string>();
   let serversSeeded = false;
-  startVapidPoller(SERVER_POLL_MS, delivery.readVapid, async () => {
+  return registerPoller("servers", SERVER_POLL_MS, delivery.readVapid, async () => {
     const watchers = await db.pushSubscription.findMany({
       where: { notifyServers: true, user: { skyportId: { not: null } } },
       select: { user: { select: { id: true, skyportId: true } } },
@@ -185,14 +220,15 @@ export function startServerCrashPoller(db: PrismaClient, delivery: PushDelivery)
     const stopped: Array<{ id: string; name: string; userId: string; status: string }> = [];
     const seen = new Set<string>();
     for (const server of servers) {
+      const userId = userBySkyportId.get(server.attributes.user_id);
+      if (!userId) continue;
       const id = String(server.attributes.id);
       const status = String(server.attributes.status || "offline");
       seen.add(id);
       if (TRANSITIONAL_STATUSES.has(status)) continue;
       const previous = settledStatus.get(id);
       settledStatus.set(id, status);
-      const userId = userBySkyportId.get(server.attributes.user_id);
-      if (serversSeeded && userId && previous === "running" && status !== "running") {
+      if (serversSeeded && previous === "running" && status !== "running") {
         stopped.push({ id, name: server.attributes.name, userId, status });
       }
     }
@@ -213,17 +249,24 @@ export function startServerCrashPoller(db: PrismaClient, delivery: PushDelivery)
       }),
     ]);
     const intended = new Set(manual.map((entry) => entry.serverId));
+    const unexpected = stopped.filter((server) => !suspended.has(server.id) && !intended.has(server.id));
+    if (unexpected.length === 0) return;
 
-    for (const server of stopped) {
-      if (suspended.has(server.id) || intended.has(server.id)) continue;
-      await delivery.pushToUsers([server.userId], "servers", async (userId) => ({
-        title: server.status === "crashed" ? `${server.name} crashed` : `${server.name} is offline`,
-        body: "It stopped without a stop request. Open it to check the console.",
-        url: `/server/${server.id}/console`,
-        tag: `server-${server.id}`,
-        badge: await delivery.unreadCount(userId),
-      }));
-    }
+    const byUser = groupBy(unexpected, (server) => server.userId);
+    await delivery.pushToUsers(
+      [...byUser.keys()],
+      "servers",
+      (userId, badge) =>
+        (byUser.get(userId) ?? []).map((server) => ({
+          title: server.status === "crashed" ? `${server.name} crashed` : `${server.name} is offline`,
+          body: "It stopped without a stop request. Open it to check the console.",
+          url: `/server/${server.id}/console`,
+          tag: `server-${server.id}`,
+          badge,
+          urgency: "high" as const,
+        })),
+      { urgency: "high" },
+    );
   });
 }
 
@@ -232,12 +275,15 @@ export function startBroadcastPoller(
   db: PrismaClient,
   delivery: PushDelivery,
   config: ToledoSettings = settings,
-): void {
+): NodeJS.Timeout {
   // Announcements published on the updater for every platform.
   let broadcastCursor: number | null = null;
-  startVapidPoller(BROADCAST_POLL_MS, delivery.readVapid, async () => {
+  return registerPoller("broadcasts", BROADCAST_POLL_MS, delivery.readVapid, async () => {
     const base = readUpdaterBase(config);
     if (!base) return;
+    const subscriberCount = await db.pushSubscription.count({ where: { notifyBroadcasts: true } });
+    if (subscriberCount === 0) return;
+
     const after = broadcastCursor ?? 0;
     const lists = await Promise.all(
       BROADCAST_PLATFORMS.map(async (platform) => {
@@ -266,15 +312,22 @@ export function startBroadcastPoller(
       distinct: ["userId"],
     });
     const userIds = recipients.map((row) => row.userId);
-    for (const item of global) {
-      await delivery.pushToUsers(userIds, "broadcasts", async (userId) => ({
-        title: item.title,
-        body: item.body,
-        url: "/dashboard",
-        tag: `broadcast-${item.id}`,
-        badge: await delivery.unreadCount(userId),
-      }));
-    }
+    if (userIds.length === 0) return;
+
+    await delivery.pushToUsers(
+      userIds,
+      "broadcasts",
+      (_userId, badge) =>
+        global.map((item) => ({
+          title: item.title,
+          body: item.body,
+          url: "/dashboard",
+          tag: `broadcast-${item.id}`,
+          badge,
+          urgency: "normal" as const,
+        })),
+      { urgency: "normal" },
+    );
   });
 }
 
