@@ -35,6 +35,15 @@ interface PwaSettings {
 
 // Matches the standalone app canvas so the splash screen and status bar blend in.
 const APP_BACKGROUND = "#0a0a0a";
+const PWA_CACHE_CONTROL = "public, max-age=3600, stale-while-revalidate=86400";
+
+function setPwaCacheHeaders(res: Response): void {
+  // Strip headers added by global nocache() so browsers and CDNs can cache PWA assets.
+  res.removeHeader("Surrogate-Control");
+  res.removeHeader("Pragma");
+  res.removeHeader("Expires");
+  res.setHeader("Cache-Control", PWA_CACHE_CONTROL);
+}
 
 function readPwaSettings(): { enabled: boolean; name: string; shortName: string; icon: string } {
   const settings = loadConfig("./config.toml");
@@ -67,7 +76,7 @@ export async function load(app: Application, _db: PrismaClient): Promise<void> {
     }
 
     res.set("Content-Type", "application/manifest+json; charset=utf-8");
-    res.set("Cache-Control", "public, max-age=3600");
+    setPwaCacheHeaders(res);
     res.send(
       JSON.stringify({
         id: "/",
@@ -96,7 +105,7 @@ export async function load(app: Application, _db: PrismaClient): Promise<void> {
       res.status(404).end();
       return;
     }
-    res.set("Cache-Control", "public, max-age=3600");
+    setPwaCacheHeaders(res);
     res.redirect(302, pwa.icon);
   });
 }
