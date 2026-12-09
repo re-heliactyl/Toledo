@@ -82,6 +82,29 @@ export async function load(app: Application, _db: PrismaClient): Promise<void> {
     void refreshHtmlCache("file removed").catch(() => null);
   });
 
+  app.get("/sw.js", (_req: Request, res: Response, next: NextFunction) => {
+    // Strip global nocache() headers and allow conditional 304 Not Modified checks for SW updates.
+    res.removeHeader("Surrogate-Control");
+    res.removeHeader("Pragma");
+    res.removeHeader("Expires");
+    res.setHeader("Cache-Control", "no-cache");
+    res.sendFile(
+      "sw.js",
+      {
+        root: distPath,
+        etag: true,
+        lastModified: true,
+        cacheControl: false,
+      },
+      (err) => {
+        if (err && !res.headersSent) {
+          res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+          next();
+        }
+      }
+    );
+  });
+
   app.use(
     "/",
     express.static(distPath, {
