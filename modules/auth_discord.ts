@@ -4,6 +4,7 @@ import axios from "axios";
 import type { Express, Request, Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import { validate, schemas } from "../handlers/validate.ts";
+import { getErrorCode, getErrorMessage } from "../handlers/errors.ts";
 import vpnCheck, { type VpnCheckDb } from "../handlers/vpnCheck.ts";
 import loadConfig, { type ToledoSettings } from "../handlers/config.ts";
 import log from "../handlers/log.ts";
@@ -106,17 +107,6 @@ interface DiscordSession extends AuthzSession {
   sessionIp?: string | null;
   userAgent?: string;
   createdAt?: number;
-}
-
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function getErrorCode(error: unknown): unknown {
-  if (typeof error === "object" && error !== null && "code" in error) {
-    return (error as { code?: unknown }).code;
-  }
-  return undefined;
 }
 
 function getErrorResponseStatus(error: unknown): number | undefined {

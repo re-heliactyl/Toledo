@@ -2,7 +2,11 @@ import express, { type Application, type Request, type Response } from "express"
 import type { Prisma, PrismaClient } from "../generated/sqlite-client/index.js";
 import log from "../handlers/log.ts";
 import { validate, validateMultiple, schemas } from "../handlers/validate.ts";
-import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
+import createAuthz, {
+  checkAdminStatus as sharedCheckAdminStatus,
+  type AuthzDb,
+  type AuthzRequest,
+} from "../handlers/authz.ts";
 import { skyport, extractSkyportError } from "../handlers/skyportRuntime.ts";
 
 const LAST_SYNC_KEY = "locations-nodes-last-sync";
@@ -101,28 +105,23 @@ function safeJsonParse<T>(value: string | null | undefined, fallback: T): T {
   }
 }
 
-export async function checkAdminStatus(
+const NODE_PERMISSION_IMPLICATIONS: Record<string, readonly string[]> = {
+  "admin.nodes.edit": ["admin.nodes.edit", "admin.nodes.manage"],
+  "admin.nodes.view": ["admin.nodes.view", "admin.nodes.edit", "admin.nodes.manage"],
+};
+
+export function checkAdminStatus(
   req: Request,
-  _res: Response,
+  res: Response,
   db: PrismaClient,
   requiredPerm = "admin.nodes.view",
 ): Promise<boolean> {
-  const authz = createAuthz(db as unknown as AuthzDb);
-  const authReq = req as unknown as AuthzRequest;
-  if (requiredPerm === "admin.nodes.edit") {
-    return (
-      (await authz.hasPermission(authReq, "admin.nodes.edit")) ||
-      (await authz.hasPermission(authReq, "admin.nodes.manage"))
-    );
-  }
-  if (requiredPerm === "admin.nodes.view") {
-    return (
-      (await authz.hasPermission(authReq, "admin.nodes.view")) ||
-      (await authz.hasPermission(authReq, "admin.nodes.edit")) ||
-      (await authz.hasPermission(authReq, "admin.nodes.manage"))
-    );
-  }
-  return authz.hasPermission(authReq, requiredPerm);
+  return sharedCheckAdminStatus(
+    req,
+    res,
+    db as unknown as AuthzDb,
+    NODE_PERMISSION_IMPLICATIONS[requiredPerm] ?? requiredPerm,
+  );
 }
 
 export async function getLocationsFromDB(db: PrismaClient): Promise<LocationEntry[]> {

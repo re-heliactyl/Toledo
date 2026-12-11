@@ -3,7 +3,11 @@ import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import loadConfig from "../handlers/config.ts";
 import log from "../handlers/log.ts";
 import { validate, validateMultiple, schemas } from "../handlers/validate.ts";
-import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
+import createAuthz, {
+  checkAdminStatus as sharedCheckAdminStatus,
+  type AuthzDb,
+  type AuthzRequest,
+} from "../handlers/authz.ts";
 import {
   skyport,
   getDefaultCargoDockerImage,
@@ -144,14 +148,13 @@ function getDefaultPackageName(): string {
   return clientConfig?.packages?.default || "default";
 }
 
-export async function checkAdminStatus(
+export function checkAdminStatus(
   req: Request,
-  _res: Response,
+  res: Response,
   db: PrismaClient,
   requiredPerm = "admin.eggs.view",
 ): Promise<boolean> {
-  const authz = createAuthz(db as unknown as AuthzDb);
-  return authz.hasPermission(req as unknown as AuthzRequest, requiredPerm);
+  return sharedCheckAdminStatus(req, res, db as unknown as AuthzDb, requiredPerm);
 }
 
 /**

@@ -20,6 +20,7 @@ import { getClientIp } from "../handlers/antiVpnAllowlist.ts";
 import { removeServerRenewal } from "./server/renewals.ts";
 import { clearServerSuspension } from "../handlers/suspensions.ts";
 import { validate, schemas } from "../handlers/validate.ts";
+import { getErrorMessage } from "../handlers/errors.ts";
 import {
   skyport,
   adaptUser,
@@ -99,10 +100,6 @@ interface EmailBody {
 interface ResetPasswordBody {
   token: string;
   password: string;
-}
-
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function setPanelSession(req: Request, adaptedUserAttributes: AdaptedUserAttributes): void {

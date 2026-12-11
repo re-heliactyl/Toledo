@@ -9,21 +9,23 @@ import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import { validate, schemas } from "../handlers/validate.ts";
 import loadConfig from "../handlers/config.ts";
 import createLogger from "../handlers/console.ts";
-import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
+import {
+  checkAdminStatus as sharedCheckAdminStatus,
+  type AuthzDb,
+} from "../handlers/authz.ts";
+import { getErrorMessage } from "../handlers/errors.ts";
 
 const execAsync = promisify(exec);
 const settings = loadConfig("./config.toml");
 const logger = createLogger();
 
-// Check admin status utility function
-async function checkAdminStatus(
+function checkAdminStatus(
   req: Request,
-  _res: Response,
+  res: Response,
   db: PrismaClient,
-  requiredPerm = "admin.updater.manage"
+  requiredPerm = "admin.updater.manage",
 ): Promise<boolean> {
-  const authz = createAuthz(db as unknown as AuthzDb);
-  return authz.hasPermission(req as unknown as AuthzRequest, requiredPerm);
+  return sharedCheckAdminStatus(req, res, db as unknown as AuthzDb, requiredPerm);
 }
 
 export const HeliactylModule = {
@@ -288,10 +290,6 @@ interface UpdaterConfigBody {
 
 interface RequestWithRawBody extends Request {
   rawBody?: Buffer;
-}
-
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 class UpdateManager {

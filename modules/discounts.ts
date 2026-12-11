@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
 import type { Application, NextFunction, Request, Response } from "express";
 import type { Prisma, PrismaClient, Transaction, UserPack } from "../generated/sqlite-client/index.js";
-import Stripe from "stripe";
 import loadConfig from "../handlers/config.ts";
+import { getStripe } from "../handlers/stripe.ts";
 import log from "../handlers/log.ts";
 import { validate, schemas } from "../handlers/validate.ts";
 import { adminWriteRateLimit } from "../handlers/rateLimit.ts";
@@ -143,18 +143,6 @@ const STRIPE_RECONCILE_MS = 10 * 60 * 1000;
 
 function getTypedSettings(): DiscountsSettings {
   return settings as unknown as DiscountsSettings;
-}
-
-let stripeKey = getTypedSettings().api?.client?.stripe?.secret_key;
-let stripeInstance = new Stripe(stripeKey || "sk_test_mock_key");
-
-function getStripe(): Stripe {
-  const k = getTypedSettings().api?.client?.stripe?.secret_key;
-  if (k !== stripeKey) {
-    stripeKey = k;
-    stripeInstance = new Stripe(k || "sk_test_mock_key");
-  }
-  return stripeInstance;
 }
 
 function roundEur(value: number): number {

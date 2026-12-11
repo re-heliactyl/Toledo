@@ -1,7 +1,8 @@
 import express from "express";
 import type { Application, NextFunction, Request, Response } from "express";
-import Stripe from "stripe";
+import type Stripe from "stripe";
 import loadConfig from "../handlers/config.ts";
+import { getStripe } from "../handlers/stripe.ts";
 import log from "../handlers/log.ts";
 import { validate, schemas } from "../handlers/validate.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
@@ -110,19 +111,6 @@ interface BillingRequest extends Request {
 
 function getTypedSettings(): BillingSettings {
   return settings as unknown as BillingSettings;
-}
-
-// Helper to get fresh Stripe instance if key changes
-let currentStripeKey = getTypedSettings().api?.client?.stripe?.secret_key;
-let stripeInstance = new Stripe(currentStripeKey || "sk_test_mock_key");
-
-function getStripe(): Stripe {
-  const latestKey = getTypedSettings().api?.client?.stripe?.secret_key;
-  if (latestKey !== currentStripeKey) {
-    currentStripeKey = latestKey;
-    stripeInstance = new Stripe(latestKey || "sk_test_mock_key");
-  }
-  return stripeInstance;
 }
 
 export const COIN_PURCHASE_OPTIONS: CoinPurchaseOption[] = [

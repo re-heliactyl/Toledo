@@ -20,6 +20,7 @@ import {
 } from "../handlers/validate.ts";
 import { adminWriteRateLimit } from "../handlers/rateLimit.ts";
 import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
+import { getErrorCode, getErrorMessage } from "../handlers/errors.ts";
 import { getSftpIpMode, setSftpIpMode } from "../handlers/sftp.ts";
 import { removeServerSubdomains } from "./server/subdomains.ts";
 import { getClientIp, normalizeIp } from "../handlers/antiVpnAllowlist.ts";
@@ -176,17 +177,6 @@ interface ExpressWithAfk extends Express {
   afkManager?: {
     disconnectUser: (userId: string, reason: string) => void;
   };
-}
-
-function getErrorCode(error: unknown): unknown {
-  if (typeof error === "object" && error !== null && "code" in error) {
-    return (error as { code?: unknown }).code;
-  }
-  return undefined;
-}
-
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /* Module */

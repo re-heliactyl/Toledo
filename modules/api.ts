@@ -11,6 +11,7 @@ import loadConfig, { type ToledoSettings } from "../handlers/config.ts";
 import getPteroUser from "../handlers/getPteroUser.ts";
 import cache from "../handlers/cache.ts";
 import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
+import { getErrorMessage } from "../handlers/errors.ts";
 import { getPerkFlags } from "../handlers/packPerks.ts";
 import { isStakingEnabled } from "../handlers/stakingConfig.ts";
 import log from "../handlers/log.ts";
@@ -352,10 +353,6 @@ interface ServerControlBody {
   action: "start" | "stop" | "restart" | "kill";
   reason?: string;
   moderator?: string;
-}
-
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /* Module */

@@ -557,4 +557,34 @@ export function createAuthz(db: AuthzDb) {
   };
 }
 
+const authzByDb = new WeakMap<AuthzDb, ReturnType<typeof createAuthz>>();
+
+export function getAuthz(db: AuthzDb): ReturnType<typeof createAuthz> {
+  let instance = authzByDb.get(db);
+  if (!instance) {
+    instance = createAuthz(db);
+    authzByDb.set(db, instance);
+  }
+  return instance;
+}
+
+export async function checkAdminStatus(
+  req: Request,
+  _res: Response,
+  db: AuthzDb,
+  requiredPerm: string | readonly string[],
+): Promise<boolean> {
+  const authz = getAuthz(db);
+  const authReq = req as unknown as AuthzRequest;
+  if (Array.isArray(requiredPerm)) {
+    for (const perm of requiredPerm) {
+      if (await authz.hasPermission(authReq, perm)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  return authz.hasPermission(authReq, requiredPerm as string);
+}
+
 export default createAuthz;

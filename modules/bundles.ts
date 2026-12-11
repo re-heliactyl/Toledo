@@ -2,8 +2,9 @@ import express from "express";
 import type { Application, NextFunction, Request, Response } from "express";
 import type { PrismaClient, UserPack } from "../generated/sqlite-client/index.js";
 import axios from "axios";
-import Stripe from "stripe";
+import type Stripe from "stripe";
 import loadConfig from "../handlers/config.ts";
+import { getStripe } from "../handlers/stripe.ts";
 import log from "../handlers/log.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
 import { validate, schemas } from "../handlers/validate.ts";
@@ -138,18 +139,6 @@ function getTypedSettings(): BundlesConfigSettings {
 
 const SUBSCRIPTION_DAYS = Number(getTypedSettings().api?.client?.bundles?.subscription_days) || 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-let stripeKey = getTypedSettings().api?.client?.stripe?.secret_key;
-let stripeInstance = new Stripe(stripeKey || "sk_test_mock_key");
-
-function getStripe(): Stripe {
-  const k = getTypedSettings().api?.client?.stripe?.secret_key;
-  if (k !== stripeKey) {
-    stripeKey = k;
-    stripeInstance = new Stripe(k || "sk_test_mock_key");
-  }
-  return stripeInstance;
-}
 
 function getBundleConfig(): BundleConfig {
   const b = getTypedSettings().api?.client?.bundles || {};
