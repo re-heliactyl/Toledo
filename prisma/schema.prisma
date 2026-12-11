@@ -105,8 +105,6 @@ model AntiVpnAllowlist {
 
   users  AntiVpnAllowlistUser[]
   audits AntiVpnAllowlistAudit[]
-
-  @@index([ipAddress])
 }
 
 model AntiVpnAllowlistUser {
@@ -147,7 +145,6 @@ model IpHistory {
   createdAt DateTime @default(now())
 
   @@unique([ipAddress, discordId])
-  @@index([ipAddress])
   @@index([discordId])
   @@index([userId])
 }
@@ -227,6 +224,7 @@ model AuthToken {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([expiresAt])
 }
 
 model Referral {
@@ -263,6 +261,7 @@ model Boost {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([status, expiresAt])
+  @@index([status, scheduledFor])
   @@index([userId])
 }
 
@@ -297,7 +296,6 @@ model SubuserServer {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, serverId, source])
-  @@index([userId])
 }
 
 // ──────────────────────────────────────────────
@@ -450,7 +448,6 @@ model InstalledPlugin {
   manuallyAdded Boolean  @default(false)
 
   @@unique([serverId, pluginId, platform])
-  @@index([serverId])
 }
 
 model UserPack {
@@ -468,7 +465,6 @@ model UserPack {
 
   @@index([userId, type])
   @@index([status, expiresAt])
-  @@index([userId])
 }
 
 model ServerSubdomain {
@@ -516,7 +512,6 @@ model UserRole {
   role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
 
   @@unique([userId, roleId])
-  @@index([userId])
   @@index([roleId])
 }
 
@@ -624,5 +619,4 @@ model AdventCalendarOpening {
 
   @@unique([userId, year, day])
   @@index([year, day])
-  @@index([userId])
 }
