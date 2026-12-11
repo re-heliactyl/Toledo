@@ -21,15 +21,10 @@ const spec = generateOpenApiSpec(universalConfig);
 await closeConfigWatchers();
 const json = JSON.stringify(spec, null, 2);
 
-// 1. Save in server-toledo/openapi.json
+// Save in server-toledo/openapi.json
 const serverOutputPath = path.join(import.meta.dirname, "..", "openapi.json");
 fs.writeFileSync(serverOutputPath, json, "utf8");
 console.log("✓ Saved: " + serverOutputPath);
-
-// 2. Save in root toledo/openapi.json
-const rootOutputPath = path.join(import.meta.dirname, "..", "..", "openapi.json");
-fs.writeFileSync(rootOutputPath, json, "utf8");
-console.log("✓ Saved: " + rootOutputPath);
 
 console.log("Summary:");
 console.log("  OpenAPI Version: " + spec.openapi);

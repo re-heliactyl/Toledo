@@ -239,13 +239,39 @@
    { method: 'post', path: '/api/v5/finance/overview', tag: 'API v5', summary: 'Revenue overview with active discounts', security: 'apiKeyAuth' },
 
    // --- Store & Billing ---
+   { method: 'get', path: '/api/store/config', tag: 'Store', summary: 'Get store resource pricing, limits, and configuration', security: 'sessionAuth' },
    { method: 'get', path: '/api/store/resources', tag: 'Store', summary: 'Get current user resources and costs', security: 'sessionAuth' },
    { method: 'post', path: '/api/store/buy', tag: 'Store', summary: 'Purchase extra server resources with coins', body: schemas.storeBuy, security: 'sessionAuth' },
    { method: 'post', path: '/api/coins/transfer', tag: 'Store', summary: 'Transfer coins to another user', body: schemas.coinTransfer, security: 'sessionAuth' },
+   { method: 'get', path: '/api/boosts/types', tag: 'Boosts', summary: 'List available server boost types and durations', security: 'sessionAuth' },
+   { method: 'get', path: '/api/boosts/active', tag: 'Boosts', summary: 'List active server boosts for current user', security: 'sessionAuth' },
+   { method: 'get', path: '/api/boosts/scheduled', tag: 'Boosts', summary: 'List scheduled server boosts for current user', security: 'sessionAuth' },
+   { method: 'post', path: '/api/boosts/apply', tag: 'Boosts', summary: 'Apply an immediate boost to a server', body: schemas.boostApply, security: 'sessionAuth' },
+   { method: 'post', path: '/api/boosts/schedule', tag: 'Boosts', summary: 'Schedule a boost for a server at a future time', body: schemas.boostSchedule, security: 'sessionAuth' },
+   { method: 'post', path: '/api/boosts/extend', tag: 'Boosts', summary: 'Extend an active server boost', body: schemas.boostExtend, security: 'sessionAuth' },
+   { method: 'post', path: '/api/boosts/cancel', tag: 'Boosts', summary: 'Cancel an active server boost', body: schemas.boostCancel, security: 'sessionAuth' },
+   { method: 'post', path: '/api/boosts/cancel-scheduled', tag: 'Boosts', summary: 'Cancel a scheduled server boost', body: schemas.boostCancelScheduled, security: 'sessionAuth' },
+   { method: 'get', path: '/api/daily-rewards/status', tag: 'Daily Rewards', summary: 'Get current daily reward streak and claim eligibility', security: 'sessionAuth' },
+   { method: 'post', path: '/api/daily-rewards/claim', tag: 'Daily Rewards', summary: 'Claim daily coin reward', security: 'sessionAuth' },
+   { method: 'post', path: '/api/daily-rewards/protection', tag: 'Daily Rewards', summary: 'Purchase daily streak protection', body: schemas.dailyProtection, security: 'sessionAuth' },
+   { method: 'get', path: '/api/daily-rewards/leaderboard', tag: 'Daily Rewards', summary: 'Get daily reward streak leaderboard', query: schemas.dailyLeaderboardQuery, security: 'sessionAuth' },
+   { method: 'get', path: '/api/staking/summary', tag: 'Staking', summary: 'Get user staking summary and totals', security: 'sessionAuth' },
+   { method: 'get', path: '/api/staking/plans', tag: 'Staking', summary: 'List available coin staking plans', security: 'sessionAuth' },
+   { method: 'get', path: '/api/staking/stakes', tag: 'Staking', summary: 'List active and past stakes for current user', security: 'sessionAuth' },
+   { method: 'post', path: '/api/staking/stakes', tag: 'Staking', summary: 'Create a new coin stake', body: schemas.stakingCreate, security: 'sessionAuth' },
+   { method: 'post', path: '/api/staking/stakes/{stakeId}/claim', tag: 'Staking', summary: 'Claim a matured or active stake', params: schemas.stakeIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/admin/staking/config', tag: 'Staking', summary: 'Get Saving/Staking enabled status and active stakes summary', security: 'sessionAuth' },
    { method: 'post', path: '/api/admin/staking/config', tag: 'Staking', summary: 'Enable or disable Saving/Staking (disabling refunds all active stakes without penalty)', body: schemas.stakingConfigUpdate, bodyRequired: true, security: 'sessionAuth' },
+   { method: 'get', path: '/api/bundles/status', tag: 'Billing', summary: 'Get bundle prices, active subscription packs, and perks', security: 'sessionAuth' },
+   { method: 'get', path: '/api/bundles/portal', tag: 'Billing', summary: 'Create a Stripe Customer Portal session for managing bundle subscriptions', security: 'sessionAuth' },
+   { method: 'get', path: '/api/bundles/verify-checkout', tag: 'Billing', summary: 'Verify a completed Stripe Checkout session for a bundle subscription', query: schemas.checkoutSessionQuery, security: 'sessionAuth' },
    { method: 'post', path: '/api/bundles/create-checkout', tag: 'Billing', summary: 'Create Stripe checkout session for bundle or VIP pack', body: schemas.bundleCheckout, security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/billing/info', tag: 'Billing', summary: 'Get billing balances, coin packages, and Stripe configuration', security: 'sessionAuth' },
+   { method: 'post', path: '/api/v5/billing/checkout', tag: 'Billing', summary: 'Create a Stripe Checkout session to top up wallet credit', body: schemas.billingCheckout, security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/billing/verify-checkout', tag: 'Billing', summary: 'Verify a completed Stripe Checkout session for wallet credit', query: schemas.checkoutSessionQuery, security: 'sessionAuth' },
    { method: 'post', path: '/api/v5/billing/purchase-coins', tag: 'Billing', summary: 'Buy a coin package with wallet credit (optional promo code)', body: schemas.purchaseCoins, security: 'sessionAuth' },
+   { method: 'post', path: '/api/v5/billing/transfer-coins', tag: 'Billing', summary: 'Transfer coins to another user via billing API', body: schemas.coinTransfer, security: 'sessionAuth' },
+   { method: 'get', path: '/api/v5/billing/leaderboard', tag: 'Billing', summary: 'Get top coin balance leaderboard and current user rank', security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/billing/transactions', tag: 'Billing', summary: 'Get billing payment history', security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/billing/invoices', tag: 'Billing', summary: 'List generated PDF invoices', security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/billing/invoices/{transactionId}/download', tag: 'Billing', summary: 'Download invoice PDF', params: schemas.transactionIdParam, security: 'sessionAuth' },
@@ -272,6 +298,7 @@
    { method: 'post', path: '/api/tickets', tag: 'Support', summary: 'Create new support ticket', body: schemas.ticketCreate, security: 'sessionAuth' },
    { method: 'get', path: '/api/tickets/{id}', tag: 'Support', summary: 'Get ticket thread and messages', params: schemas.stringIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/tickets/{id}/messages', tag: 'Support', summary: 'Reply to support ticket', params: schemas.stringIdParam, body: schemas.ticketMessage, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/tickets/{id}/status', tag: 'Support', summary: 'Update support ticket status (open or closed)', params: schemas.stringIdParam, body: schemas.ticketStatus, security: 'sessionAuth' },
    { method: 'post', path: '/api/tickets/{id}/archive', tag: 'Support', summary: 'Archive support ticket', params: schemas.stringIdParam, security: 'sessionAuth' },
  
    // --- External API v5 (Desktop App & Remote Clients) ---
@@ -286,8 +313,10 @@
    { method: 'post', path: '/api/v5/server/allocation/add', tag: 'API v5', summary: 'Allocate additional IP/port to server', body: schemas.apiV5ServerInfo, security: 'apiKeyAuth' },
    { method: 'post', path: '/api/v5/server/delete', tag: 'API v5', summary: 'Delete server through API', body: schemas.apiV5ServerInfo, security: 'apiKeyAuth' },
    { method: 'get', path: '/api/v5/state', tag: 'API v5', summary: 'Get Toledo platform state and health' },
+   { method: 'get', path: '/api/v5/init', tag: 'API v5', summary: 'Get initial dashboard bootstrap payload for authenticated user', security: 'sessionAuth' },
 
    // --- AFK for client apps ---
+   { method: 'get', path: '/api/afk/config', tag: 'AFK', summary: 'Get AFK coin reward configuration', security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/afk/app', tag: 'AFK', summary: 'App AFK eligibility and connection details. Eligible clients open the /ws/app/afk WebSocket (session cookie auth, Upgraded Pack or God Pack) and send {"type":"ping"} every heartbeatIntervalSeconds', security: 'sessionAuth' },
 
    // --- Themes ---

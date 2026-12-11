@@ -385,6 +385,7 @@ export const schemas = {
         .min(1, "Minimum amount is $1")
         .max(1000, "Maximum amount is $1000")
         .optional(),
+      tosAccepted: z.boolean().optional(),
     })
     .refine((data) => (data.amount_eur !== undefined) !== (data.amount_usd !== undefined), {
       message: "Specify exactly one amount currency",
@@ -591,6 +592,7 @@ export const schemas = {
     serverId: z.string({ error: "Server ID is required" }).trim().min(1),
     boostType: z.enum(["performance", "cpu", "memory", "storage", "extreme"], { error: "Boost type must be: performance, cpu, memory, storage, or extreme" }),
     duration: z.enum(["1h", "3h", "6h", "12h", "24h"], { error: "Duration must be: 1h, 3h, 6h, 12h, or 24h" }),
+    tosAccepted: z.boolean().optional(),
   }),
 
   boostServer: z.object({
@@ -606,6 +608,7 @@ export const schemas = {
     serverId: z.string({ error: "Server ID is required" }).trim().min(1),
     boostId: z.string({ error: "Boost ID is required" }).trim().min(1),
     additionalDuration: z.enum(["1h", "3h", "6h", "12h", "24h"], { error: "Duration must be: 1h, 3h, 6h, 12h, or 24h" }),
+    tosAccepted: z.boolean().optional(),
   }),
 
   boostSchedule: z.object({
@@ -616,6 +619,7 @@ export const schemas = {
       .number({ error: "Start time is required" })
       .int("Start time must be a timestamp")
       .min(1, "Start time must be a valid timestamp"),
+    tosAccepted: z.boolean().optional(),
   }),
 
   boostCancelScheduled: z.object({
@@ -1081,6 +1085,12 @@ export const schemas = {
   dailyProtection: z.object({
     level: z.enum(["bronze", "silver", "gold"], { error: "Level must be: bronze, silver, or gold" }),
   }),
+
+  dailyLeaderboardQuery: z
+    .object({
+      limit: z.coerce.number().int().min(1).max(100).optional(),
+    })
+    .passthrough(),
 
   // Auth 2FA verify (for login flow)
   auth2FAVerify: z.object({

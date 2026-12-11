@@ -725,7 +725,7 @@ export function load(app: Application, db: PrismaClient): void {
   // Get streak leaderboard
   app.get(
     "/api/daily-rewards/leaderboard",
-    validate(schemas.emptyPayload, "query"),
+    validate(schemas.dailyLeaderboardQuery, "query"),
     async (req: Request, res: Response) => {
       try {
         const rawLimit = typeof req.query.limit === "string" ? Number.parseInt(req.query.limit, 10) : 10;
