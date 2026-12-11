@@ -1531,13 +1531,52 @@ export const schemas = {
   // Updater configuration
   updaterConfig: z.object({
     enabled: z.boolean().optional(),
+    mode: z.enum(["notify_only", "auto_apply"]).optional(),
+    channel: z.enum(["auto", "release", "git"]).optional(),
+    branch: z
+      .string()
+      .trim()
+      .min(1, "Branch name cannot be empty")
+      .max(128, "Branch name cannot exceed 128 characters")
+      .refine(
+        (v) =>
+          /^[a-zA-Z0-9._\-/]+$/.test(v) &&
+          !v.startsWith("-") &&
+          !v.startsWith("/") &&
+          !v.endsWith("/") &&
+          !v.includes("..") &&
+          !v.includes("//") &&
+          !v.endsWith(".lock"),
+        {
+          message:
+            "Invalid branch name. Only alphanumeric characters, dots, hyphens, underscores, and slashes are allowed",
+        },
+      )
+      .optional(),
     checkInterval: z.coerce
       .number()
       .int()
       .min(5, "Check interval must be at least 5 minutes")
+      .max(10080, "Check interval cannot exceed 7 days")
       .optional(),
-    maxBackups: z.coerce.number().int().min(1, "Max backups must be at least 1").optional(),
-    webhookSecret: z.string().optional(),
+    maxBackups: z.coerce
+      .number()
+      .int()
+      .min(1, "Max backups must be at least 1")
+      .max(50, "Max backups cannot exceed 50")
+      .optional(),
+    webhookSecret: z.string().max(256).optional(),
+    requireDigest: z.boolean().optional(),
+    requireSignedTag: z.boolean().optional(),
+  }),
+
+  updaterBackupIdParam: z.object({
+    id: z
+      .string({ error: "Backup ID is required" })
+      .regex(
+        /^backup_\d{10,16}(?:_[a-zA-Z0-9._-]{1,32})?$/,
+        "Invalid backup ID format",
+      ),
   }),
 
   // UI themes: ids are restricted to the code-defined registry (handlers/themes.ts)

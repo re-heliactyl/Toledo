@@ -53,7 +53,7 @@
    bodyContentType?: 'application/json' | 'multipart/form-data' | 'text/plain';
    bodyRequired?: boolean;
    successStatus?: 200 | 201 | 204 | 302;
-   successContentType?: 'application/json' | 'text/html' | 'application/octet-stream';
+   successContentType?: 'application/json' | 'text/html' | 'application/octet-stream' | 'text/event-stream';
    security?: SecuritySchemeType;
  }
 
@@ -318,6 +318,20 @@
    // --- AFK for client apps ---
    { method: 'get', path: '/api/afk/config', tag: 'AFK', summary: 'Get AFK coin reward configuration', security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/afk/app', tag: 'AFK', summary: 'App AFK eligibility and connection details. Eligible clients open the /ws/app/afk WebSocket (session cookie auth, Upgraded Pack or God Pack) and send {"type":"ping"} every heartbeatIntervalSeconds', security: 'sessionAuth' },
+
+   // --- Admin Updater ---
+   { method: 'get', path: '/api/admin/updater/config', tag: 'Admin Updater', summary: 'Get updater configuration (webhook secret masked)', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/updater/config', tag: 'Admin Updater', summary: 'Update updater configuration', body: schemas.updaterConfig, security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/updater/status', tag: 'Admin Updater', summary: 'Get updater status, environment pre-checks, and active run snapshot', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/updater/check', tag: 'Admin Updater', summary: 'Check for available updates without applying them', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/updater/apply', tag: 'Admin Updater', summary: 'Start the 6-step update pipeline', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/updater/trigger', tag: 'Admin Updater', summary: 'Start the update pipeline (alias for /apply)', security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/updater/stream', tag: 'Admin Updater', summary: 'Subscribe to real-time SSE updater step and log events', successContentType: 'text/event-stream', security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/updater/backups', tag: 'Admin Updater', summary: 'List stored updater backup directories', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/updater/backups/{id}/rollback', tag: 'Admin Updater', summary: 'Roll back application files to a specific backup', params: schemas.updaterBackupIdParam, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/admin/updater/backups/{id}', tag: 'Admin Updater', summary: 'Delete a specific backup directory', params: schemas.updaterBackupIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/updater/history', tag: 'Admin Updater', summary: 'List last 30 update and rollback runs', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/updater/webhook/regenerate', tag: 'Admin Updater', summary: 'Generate and persist a new 32-byte hex HMAC webhook secret', security: 'sessionAuth' },
 
    // --- Themes ---
    { method: 'get', path: '/api/v5/theme', tag: 'Themes', summary: 'Resolve installed themes, operator default and the effective theme for the current visitor' },
