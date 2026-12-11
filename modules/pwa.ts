@@ -38,10 +38,6 @@ const APP_BACKGROUND = "#0a0a0a";
 const PWA_CACHE_CONTROL = "public, max-age=3600, stale-while-revalidate=86400";
 
 function setPwaCacheHeaders(res: Response): void {
-  // Strip headers added by global nocache() so browsers and CDNs can cache PWA assets.
-  res.removeHeader("Surrogate-Control");
-  res.removeHeader("Pragma");
-  res.removeHeader("Expires");
   res.setHeader("Cache-Control", PWA_CACHE_CONTROL);
 }
 

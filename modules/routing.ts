@@ -83,10 +83,7 @@ export async function load(app: Application, _db: PrismaClient): Promise<void> {
   });
 
   app.get("/sw.js", (_req: Request, res: Response, next: NextFunction) => {
-    // Strip global nocache() headers and allow conditional 304 Not Modified checks for SW updates.
-    res.removeHeader("Surrogate-Control");
-    res.removeHeader("Pragma");
-    res.removeHeader("Expires");
+    // Allow conditional 304 Not Modified checks for SW updates.
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile(
       "sw.js",

@@ -30,7 +30,6 @@
     "lru-cache": "^11.5.4",
     "mariadb": "^3.5.4",
     "multer": "^2.5.0",
-    "nocache": "^4.0.0",
     "pg": "^8.23.1",
     "puppeteer-core": "^26.0.0",
     "qrcode": "^1.5.4",

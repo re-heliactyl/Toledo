@@ -3,7 +3,6 @@ import { pathToFileURL } from "node:url";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
 import session from "express-session";
 import compression from "compression";
-import nocache from "nocache";
 import cookieParser from "cookie-parser";
 import expressWs from "express-ws";
 import dotenv from "dotenv";
@@ -77,7 +76,12 @@ app.use((_req: Request, res: Response, next: NextFunction) => {
 });
 
 app.use("/assets", express.static(path.join(import.meta.dirname, "public"), { maxAge: "7d" }));
-app.use(nocache());
+app.use("/api", (req: Request, res: Response, next: NextFunction) => {
+  if (req.path !== "/v5/pwa" && !req.path.startsWith("/v5/pwa/")) {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+  }
+  next();
+});
 
 const dbUrl = typeof settings.database === "object" ? settings.database.url : settings.database;
 const isPostgres =
