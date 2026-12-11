@@ -298,6 +298,18 @@ async function readAllRenewalRecords(db: PrismaClient): Promise<RenewalRecord[]>
   return rows.map((row) => formatRenewalRecord(row));
 }
 
+async function readExpiredRenewalRecords(
+  db: PrismaClient,
+  asOf: Date = new Date(),
+): Promise<RenewalRecord[]> {
+  const rows = await db.serverRenewal.findMany({
+    where: { expiresAt: { lte: asOf } },
+    orderBy: { expiresAt: "asc" },
+  });
+
+  return rows.map((row) => formatRenewalRecord(row));
+}
+
 async function removeRenewalRecordByIdentifier(
   db: PrismaClient,
   identifier: string | null | undefined,
@@ -738,31 +750,15 @@ async function runRenewalMaintenance(): Promise<void> {
       lastSyncAt = Date.now();
     }
 
-    const records = await readAllRenewalRecords(maintenanceDb);
+    const records = await readExpiredRenewalRecords(maintenanceDb, new Date());
     for (const record of records) {
-      let skippedMissing = false;
       try {
-        const refreshedRecord = await initializeServerRenewal(
-          maintenanceDb,
-          {
-            identifier: record.serverIdentifier,
-            id: record.panelId,
-          },
-          record.userId,
-          { allowCreate: false },
-        );
-
-        if (!refreshedRecord) {
-          skippedMissing = true;
-          continue;
-        }
-
-        await handleExpiredRecord(maintenanceDb, refreshedRecord, config);
+        await handleExpiredRecord(maintenanceDb, record, config);
       } catch (recordError) {
         const msg = recordError instanceof Error ? recordError.message : String(recordError);
         console.error(`[Renewal] Error processing record ${record?.serverIdentifier}:`, msg);
       } finally {
-        if (!skippedMissing && config.apiDelayMs > 0) {
+        if (config.apiDelayMs > 0) {
           await delay(config.apiDelayMs);
         }
       }
@@ -924,13 +920,14 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       runRenewalMaintenance().catch((error) => {
         console.error("[Renewal] Initial maintenance failed:", error);
       });
-    }, 10_000);
+    }, 10_000).unref();
 
     renewalTicker = setInterval(() => {
       runRenewalMaintenance().catch((error) => {
         console.error("[Renewal] Scheduled maintenance failed:", error);
       });
     }, 60 * 1000);
+    renewalTicker.unref();
   }
 }
 
