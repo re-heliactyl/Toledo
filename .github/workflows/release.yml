@@ -14,7 +14,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout backend repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -32,6 +32,29 @@ jobs:
             echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Checkout Toledo-Mono frontend
+        if: steps.version.outputs.exists == 'false'
+        uses: actions/checkout@v4
+        with:
+          repository: re-heliactyl/Toledo-Mono
+          ref: main
+          path: toledo-mono
+
+      - name: Setup Node.js and pnpm
+        if: steps.version.outputs.exists == 'false'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Build frontend dist archive
+        if: steps.version.outputs.exists == 'false'
+        run: |
+          npm install -g pnpm@10
+          cd toledo-mono
+          pnpm install --no-frozen-lockfile
+          pnpm run build
+          tar -czf ../frontend-dist.tar.gz -C dist .
+
       - name: Create GitHub Release
         if: steps.version.outputs.exists == 'false'
         env:
@@ -39,11 +62,14 @@ jobs:
         run: |
           TAG="${{ steps.version.outputs.tag }}"
           VERSION="${{ steps.version.outputs.version }}"
-          ASSET=""
+          ASSETS=()
           if [ -f "openapi.json" ]; then
-            ASSET="openapi.json"
+            ASSETS+=("openapi.json")
           fi
-          gh release create "$TAG" $ASSET \
+          if [ -f "frontend-dist.tar.gz" ]; then
+            ASSETS+=("frontend-dist.tar.gz")
+          fi
+          gh release create "$TAG" "${ASSETS[@]}" \
             --target "${{ github.sha }}" \
             --title "Toledo v${VERSION}" \
             --generate-notes
