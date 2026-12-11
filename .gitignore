@@ -8,6 +8,8 @@ heliactyl.db
 heliactyl.db-shm
 heliactyl.db-wal
 sessions.db
+sessions.db-shm
+sessions.db-wal
 backups
 pnpm-lock.yaml
 pnpm-workspace.yaml
@@ -16,3 +18,4 @@ generated
 .env
 sessions
 
+sess
