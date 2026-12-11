@@ -1,6 +1,6 @@
 {
   "name": "Heliactyl Next",
-  "version": "11.0.0",
+  "version": "11.1.0",
   "description": "The official Heliactyl client area for the Skyport Panel.",
   "main": "app.ts",
   "type": "module",
