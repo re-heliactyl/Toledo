@@ -6,8 +6,11 @@ import express from "express";
 import type { Application, Request, Response } from "express";
 import type { PrismaClient } from "../../generated/sqlite-client/index.js";
 import path from "path";
+import SftpClient from "ssh2-sftp-client";
 import { validate, schemas } from "../../handlers/validate.ts";
 import { isAuthenticated, requireServerPermission } from "./core.ts";
+import createAuthz from "../../handlers/authz.ts";
+import { resolveServerSftpCredentials } from "../../handlers/sftpCredentials.ts";
 import {
   skyport,
   normalizeSkyportPath,
@@ -49,15 +52,119 @@ function sanitizeDownloadFilename(filePath: string): string {
   return base.replace(/["\\\r\n]/g, "_") || "download";
 }
 
-function buildExternalUrl(req: Request, relativePath: string): string {
-  const host = req.get("host");
-  if (host) {
-    return `${req.protocol}://${host}${relativePath}`;
-  }
-  return relativePath;
+function isUnsupportedEndpointStatus(status: number): boolean {
+  return status === 404 || status === 405 || status === 501;
 }
 
-export async function load(app: Application, _db?: PrismaClient): Promise<void> {
+function pipeUpstreamFileStream(
+  res: Response,
+  upstream: Awaited<ReturnType<typeof skyport.client.files.downloadStream>>,
+  filename: string,
+): void {
+  const headers = upstream.headers as Record<string, string | undefined> | undefined;
+  const contentType = headers?.["content-type"] || "application/octet-stream";
+  const contentLength = headers?.["content-length"];
+
+  res.setHeader("Content-Type", contentType);
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  if (contentLength) {
+    res.setHeader("Content-Length", contentLength);
+  }
+
+  const destroyUpstream = (): void => {
+    if (upstream.data && !upstream.data.destroyed) {
+      upstream.data.destroy();
+    }
+  };
+
+  res.on("close", destroyUpstream);
+
+  upstream.data.on("error", (streamErr: Error) => {
+    console.error("File download stream error:", streamErr.message);
+    destroyUpstream();
+    if (!res.headersSent) {
+      res.status(502).json({ error: "Failed to stream file" });
+    } else {
+      res.destroy(streamErr);
+    }
+  });
+
+  upstream.data.pipe(res);
+}
+
+async function tryStreamViaSftp(
+  req: Request,
+  res: Response,
+  db: PrismaClient | undefined,
+  serverId: string,
+  normalizedFile: string,
+  filename: string,
+): Promise<boolean> {
+  if (!db) {
+    return false;
+  }
+
+  const authz = createAuthz(db);
+  const panelUser = authz.getPanelUser(req);
+  const sessionUser = authz.getSessionUser(req);
+  const resolved = await resolveServerSftpCredentials(db, panelUser, sessionUser?.id, serverId);
+  if (!resolved.ok) {
+    return false;
+  }
+
+  const sftp = new SftpClient();
+  const remotePath = `/${normalizedFile.replace(/^\/+/, "")}`;
+  let closed = false;
+  const cleanup = (): void => {
+    if (closed) return;
+    closed = true;
+    void sftp.end().catch(() => {});
+  };
+
+  try {
+    await sftp.connect({
+      host: resolved.credentials.host,
+      port: resolved.credentials.port,
+      username: resolved.credentials.username,
+      password: resolved.credentials.password,
+      readyTimeout: 15_000,
+    });
+
+    const stat = await sftp.stat(remotePath);
+    if (typeof stat.size === "number" && Number.isFinite(stat.size)) {
+      res.setHeader("Content-Length", String(stat.size));
+    }
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+
+    const stream = sftp.createReadStream(remotePath);
+    res.on("close", () => {
+      if (!stream.destroyed) {
+        stream.destroy();
+      }
+      cleanup();
+    });
+    stream.on("end", cleanup);
+    stream.on("error", (streamErr: Error) => {
+      console.error("SFTP download stream error:", streamErr.message);
+      cleanup();
+      if (!res.headersSent) {
+        res.status(502).json({ error: "Failed to stream file via SFTP" });
+      } else {
+        res.destroy(streamErr);
+      }
+    });
+
+    stream.pipe(res);
+    return true;
+  } catch (error) {
+    console.error("SFTP fallback failed:", error instanceof Error ? error.message : String(error));
+    cleanup();
+    return false;
+  }
+}
+
+export async function load(app: Application, db?: PrismaClient): Promise<void> {
   const router = express.Router();
 
   // GET /api/server/:id/files/contents
@@ -113,15 +220,38 @@ export async function load(app: Application, _db?: PrismaClient): Promise<void> 
           return res.status(400).json({ error: "Invalid file path" });
         }
 
+        const filename = sanitizeDownloadFilename(normalizedFile);
+
+        try {
+          const upstream = await skyport.client.files.downloadStream(serverId, normalizedFile);
+          pipeUpstreamFileStream(res, upstream, filename);
+          return;
+        } catch (streamError) {
+          const streamExtracted = extractSkyportError(streamError);
+          if (!isUnsupportedEndpointStatus(streamExtracted.status)) {
+            throw streamError;
+          }
+        }
+
         const envelope = await skyport.client.files.contents(serverId, normalizedFile);
         const contents = envelope?.attributes?.contents ?? "";
         const text = String(contents);
         if (text.includes("\uFFFD")) {
+          const streamed = await tryStreamViaSftp(
+            req,
+            res,
+            db,
+            serverId,
+            normalizedFile,
+            filename,
+          );
+          if (streamed || res.headersSent) {
+            return;
+          }
           return res.status(415).json({
             error: "Binary files cannot be downloaded safely via this endpoint; please use SFTP",
           });
         }
-        const filename = sanitizeDownloadFilename(normalizedFile);
 
         res.attachment(filename);
         res.setHeader("Content-Type", "application/octet-stream");
@@ -129,8 +259,10 @@ export async function load(app: Application, _db?: PrismaClient): Promise<void> 
       } catch (error) {
         const extracted = extractSkyportError(error);
         console.error("Error downloading file:", extracted.message);
-        const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
-        res.status(status).json({ error: extracted.message || "Internal server error" });
+        if (!res.headersSent) {
+          const status = extracted.status >= 400 && extracted.status < 500 ? extracted.status : 500;
+          res.status(status).json({ error: extracted.message || "Internal server error" });
+        }
       }
     },
   );
@@ -159,7 +291,7 @@ export async function load(app: Application, _db?: PrismaClient): Promise<void> 
         res.json({
           object: "signed_url",
           attributes: {
-            url: buildExternalUrl(req, relativeUrl),
+            url: relativeUrl,
           },
         });
       } catch (error) {

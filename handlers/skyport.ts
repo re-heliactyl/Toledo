@@ -1545,6 +1545,20 @@ export const skyport = {
         return res.data;
       },
 
+      async downloadStream(
+        serverId: number | string,
+        filePath: string,
+      ): Promise<AxiosResponse<Readable>> {
+        return clientHttp.get<Readable>(
+          `/servers/${encodeURIComponent(String(serverId))}/files/download`,
+          {
+            params: { path: normalizeSkyportPath(filePath) },
+            responseType: "stream",
+            timeout: 300_000,
+          },
+        );
+      },
+
       async writeContents(
         serverId: number | string,
         filePath: string,

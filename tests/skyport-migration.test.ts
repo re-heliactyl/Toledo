@@ -430,6 +430,21 @@ async function runTests(): Promise<void> {
       json(200, { object: "directory_listing", attributes: { path: "", parent_path: null, entries } });
       return;
     }
+    if (p === "/api/v1/client/servers/42/files/download" && req.method === "GET") {
+      const fp = url.searchParams.get("path") ?? "";
+      if (fp === "archive-test.zip") {
+        const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0x00, 0xfe]);
+        res.writeHead(200, {
+          "Content-Type": "application/zip",
+          "Content-Length": String(zipBytes.length),
+          "Content-Disposition": 'attachment; filename="archive-test.zip"',
+        });
+        res.end(zipBytes);
+        return;
+      }
+      json(404, { message: "File download endpoint not found" });
+      return;
+    }
     if (p === "/api/v1/client/servers/42/files/contents" && req.method === "GET") {
       const fp = url.searchParams.get("path") ?? "";
       const contents = state.files.get(fp);
@@ -874,6 +889,19 @@ async function runTests(): Promise<void> {
     const dlRawRes = await client.get(String(dlLinkRes.data.attributes.url));
     assert.strictEqual(dlRawRes.status, 200);
     assert.ok(String(dlRawRes.data).includes("max-players=20"));
+
+    const zipLinkRes = await client.get("/api/server/42/files/download?file=archive-test.zip");
+    assert.strictEqual(zipLinkRes.status, 200);
+    assert.strictEqual(zipLinkRes.data.object, "signed_url");
+    assert.ok(String(zipLinkRes.data.attributes.url).startsWith("/api/server/42/files/download/raw?file="));
+    const zipRawRes = await client.get<ArrayBuffer>(String(zipLinkRes.data.attributes.url), {
+      responseType: "arraybuffer",
+    });
+    assert.strictEqual(zipRawRes.status, 200);
+    assert.strictEqual(zipRawRes.headers["content-type"], "application/zip");
+    assert.ok(
+      Buffer.from(zipRawRes.data).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04, 0xff, 0x00, 0xfe])),
+    );
 
     const writeRes = await client.post("/api/server/42/files/write?file=eula.txt", "eula=true", {
       headers: { "Content-Type": "text/plain" },

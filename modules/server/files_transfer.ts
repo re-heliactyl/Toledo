@@ -16,7 +16,6 @@ import { recordServerActivity } from "../../handlers/activityLog.ts";
 import { isServerSuspended } from "../../handlers/suspensions.ts";
 import {
   skyport,
-  adaptClientServer,
   normalizeSkyportPath,
   joinSkyportPath,
   splitSkyportParentAndName,
@@ -24,12 +23,10 @@ import {
 } from "../../handlers/skyportRuntime.ts";
 import loadConfig, { type ToledoSettings } from "../../handlers/config.ts";
 import createAuthz from "../../handlers/authz.ts";
-import { getSftpIpMode } from "../../handlers/sftp.ts";
 import {
   DEFAULT_SFTP_PASSWORD_LENGTH,
-  buildSftpUsername,
-  ensureSftpPassword,
   requireDesktopSftp,
+  resolveServerSftpCredentials,
 } from "../../handlers/sftpCredentials.ts";
 
 interface FilesTransferSettings extends ToledoSettings {
@@ -149,42 +146,21 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
 
         const panelUser = authz.getPanelUser(req);
         const sessionUser = authz.getSessionUser(req);
-        if (!panelUser?.id || !sessionUser?.id) {
-          return res.status(401).json({ error: "Unauthorized" });
-        }
-
-        const [serverEnvelope, settingsEnvelope, sftpMode] = await Promise.all([
-          skyport.client.servers.get(serverId, "node,allocation,allocations"),
-          skyport.client.settings.get(serverId).catch(() => null),
-          getSftpIpMode(db),
-        ]);
-        const adapted = adaptClientServer(serverEnvelope, {
-          settings: settingsEnvelope?.attributes || null,
-          sftpMode,
-        });
-
-        const sftp = adapted.attributes.sftp_details;
-        const username = buildSftpUsername(panelUser.email, adapted.attributes.identifier);
-        if (!sftp.host || !username) {
-          return res.status(409).json({ error: "SFTP is not available for this server" });
-        }
-
-        const password = await ensureSftpPassword(
+        const resolved = await resolveServerSftpCredentials(
           db,
           panelUser,
-          sessionUser.id,
+          sessionUser?.id,
+          serverId,
           settings.api?.client?.passwordgenerator?.length || DEFAULT_SFTP_PASSWORD_LENGTH,
         );
+        if (!resolved.ok) {
+          return res.status(resolved.status).json({ error: resolved.error });
+        }
 
         await recordServerActivity(db, req, serverId, "sftp.credentials", { client: "desktop" });
         res.json({
           object: "sftp_credentials",
-          attributes: {
-            host: sftp.host,
-            port: sftp.port,
-            username,
-            password,
-          },
+          attributes: resolved.credentials,
         });
       } catch (error) {
         const extracted = extractSkyportError(error);

@@ -1,7 +1,8 @@
 import type { NextFunction, Request, Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import type { PanelUserInfo } from "./authz.ts";
-import { skyport, generateStrongPassword } from "./skyportRuntime.ts";
+import { skyport, adaptClientServer, generateStrongPassword } from "./skyportRuntime.ts";
+import { getSftpIpMode } from "./sftp.ts";
 
 export const DEFAULT_SFTP_PASSWORD_LENGTH = 24;
 
@@ -87,4 +88,57 @@ export async function ensureSftpPassword(
   const newPassword = generateStrongPassword(length);
   await setSftpPassword(db, panelUserInfo, userId, newPassword);
   return newPassword;
+}
+
+export interface ServerSftpCredentials {
+  host: string;
+  port: number;
+  username: string;
+  password: string;
+}
+
+export type ResolveServerSftpResult =
+  | { ok: true; credentials: ServerSftpCredentials }
+  | { ok: false; status: number; error: string };
+
+/**
+ * Resolves the SFTP host, port, username, and password for a user's server.
+ */
+export async function resolveServerSftpCredentials(
+  db: PrismaClient,
+  panelUser: PanelUserInfo | null | undefined,
+  sessionUserId: string | null | undefined,
+  serverId: string,
+  passwordLength: number = DEFAULT_SFTP_PASSWORD_LENGTH,
+): Promise<ResolveServerSftpResult> {
+  if (!panelUser?.id || !sessionUserId) {
+    return { ok: false, status: 401, error: "Unauthorized" };
+  }
+
+  const [serverEnvelope, settingsEnvelope, sftpMode] = await Promise.all([
+    skyport.client.servers.get(serverId, "node,allocation,allocations"),
+    skyport.client.settings.get(serverId).catch(() => null),
+    getSftpIpMode(db),
+  ]);
+  const adapted = adaptClientServer(serverEnvelope, {
+    settings: settingsEnvelope?.attributes || null,
+    sftpMode,
+  });
+
+  const sftp = adapted.attributes.sftp_details;
+  const username = buildSftpUsername(panelUser.email, adapted.attributes.identifier);
+  if (!sftp.host || !username) {
+    return { ok: false, status: 409, error: "SFTP is not available for this server" };
+  }
+
+  const password = await ensureSftpPassword(db, panelUser, sessionUserId, passwordLength);
+  return {
+    ok: true,
+    credentials: {
+      host: sftp.host,
+      port: sftp.port,
+      username,
+      password,
+    },
+  };
 }
