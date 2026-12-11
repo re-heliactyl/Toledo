@@ -19,7 +19,6 @@
     "compression": "^1.8.2",
     "connect-pg-simple": "^10.0.0",
     "cookie-parser": "^1.4.7",
-    "discord.js": "^14.27.0",
     "dotenv": "^18.0.9",
     "express": "^5.1.0",
     "express-rate-limit": "^8.7.1",

@@ -1,15 +1,6 @@
 import crypto from "crypto";
 import bcrypt from "bcrypt";
 import axios from "axios";
-import {
-  Client,
-  GatewayIntentBits,
-  Partials,
-  EmbedBuilder,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-} from "discord.js";
 import type { Express, Request, Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import { validate, schemas } from "../handlers/validate.ts";
@@ -81,16 +72,14 @@ const DISCORD_SERVER_ID = settings.api?.client?.discord?.server_id || "";
 const DISCORD_REDIRECT_URI = `${settings.website?.domain || ""}/auth/discord/callback`;
 const DISCORD_SIGNUP_BONUS = 100;
 
-const client = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMembers,
-    GatewayIntentBits.GuildPresences,
-  ],
-  partials: [Partials.User, Partials.GuildMember],
-});
+const DISCORD_API_BASE = "https://discord.com/api/v10";
+const hasDiscordBotToken = Boolean(
+  DISCORD_BOT_TOKEN && DISCORD_BOT_TOKEN !== ".GP589Y." && DISCORD_BOT_TOKEN.length > 20
+);
 
-let discordReady = false;
+if (!hasDiscordBotToken) {
+  console.warn("[Discord] Bot token not configured; Discord bot features disabled.");
+}
 
 interface SkyportAccountProvisionResult {
   id: number;
@@ -222,42 +211,37 @@ async function addDiscordServerMember(
   accessToken: string,
   username: string
 ): Promise<boolean> {
-  if (!discordReady || !DISCORD_SERVER_ID) {
+  if (!hasDiscordBotToken || !DISCORD_SERVER_ID) {
     return false;
   }
   try {
-    const guild = await client.guilds.fetch(DISCORD_SERVER_ID);
-    if (!guild) {
-      return false;
-    }
-
-    const member = await guild.members.fetch(userId).catch(() => null);
-    if (!member) {
-      await guild.members.add(userId, {
-        accessToken,
-        nick: username,
-      });
-    }
-    return true;
+    const response = await fetch(
+      `${DISCORD_API_BASE}/guilds/${encodeURIComponent(DISCORD_SERVER_ID)}/members/${encodeURIComponent(userId)}`,
+      {
+        method: "PUT",
+        headers: {
+          Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          access_token: accessToken,
+          nick: username.slice(0, 32),
+        }),
+      }
+    );
+    return response.ok;
   } catch {
     return false;
   }
 }
 
-client.once("ready", () => {
-  discordReady = true;
-});
+interface DiscordApiErrorBody {
+  code?: number;
+  message?: string;
+}
 
-client.on("error", () => {
-  discordReady = false;
-});
-
-if (DISCORD_BOT_TOKEN && DISCORD_BOT_TOKEN !== ".GP589Y." && DISCORD_BOT_TOKEN.length > 20) {
-  client.login(DISCORD_BOT_TOKEN).catch((error: unknown) => {
-    console.warn("[Discord] Bot login failed (Discord DM/role sync disabled):", getErrorMessage(error));
-  });
-} else {
-  console.warn("[Discord] Bot token not configured; Discord bot features disabled.");
+interface DiscordDmChannelResponse {
+  id?: string;
 }
 
 export async function sendTicketReplyDM(
@@ -266,37 +250,90 @@ export async function sendTicketReplyDM(
   ticketSubject: string,
   websiteDomain: string
 ): Promise<void> {
-  if (!discordReady) {
+  if (!hasDiscordBotToken) {
     return;
   }
   try {
-    const user = await client.users.fetch(discordUserId);
+    const dmChannelRes = await fetch(`${DISCORD_API_BASE}/users/@me/channels`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ recipient_id: discordUserId }),
+    });
+
+    if (!dmChannelRes.ok) {
+      const errBody = (await dmChannelRes.json().catch(() => null)) as DiscordApiErrorBody | null;
+      if (errBody?.code === 50007) {
+        return;
+      }
+      console.error(
+        "Failed to open ticket reply DM channel:",
+        errBody?.message || `HTTP ${dmChannelRes.status}`
+      );
+      return;
+    }
+
+    const dmChannel = (await dmChannelRes.json()) as DiscordDmChannelResponse;
+    if (!dmChannel.id) {
+      return;
+    }
+
     const siteName = settings.website?.name || "Toledo";
+    const truncatedSubject =
+      ticketSubject.length > 50 ? `${ticketSubject.slice(0, 50)}...` : ticketSubject;
 
-    const embed = new EmbedBuilder()
-      .setColor(0x5865f2)
-      .setTitle("Ticket Reply Received")
-      .setDescription("An administrator has responded to your support ticket.")
-      .addFields(
-        { name: "Ticket", value: `#${ticketDisplayId}`, inline: true },
-        {
-          name: "Subject",
-          value: ticketSubject.length > 50 ? ticketSubject.slice(0, 50) + "..." : ticketSubject,
-          inline: true,
+    const messageRes = await fetch(
+      `${DISCORD_API_BASE}/channels/${encodeURIComponent(dmChannel.id)}/messages`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+          "Content-Type": "application/json",
         },
-        { name: "Status", value: "Open", inline: true }
-      )
-      .setTimestamp()
-      .setFooter({ text: `${siteName} Support` });
+        body: JSON.stringify({
+          embeds: [
+            {
+              color: 0x5865f2,
+              title: "Ticket Reply Received",
+              description: "An administrator has responded to your support ticket.",
+              fields: [
+                { name: "Ticket", value: `#${ticketDisplayId}`, inline: true },
+                { name: "Subject", value: truncatedSubject, inline: true },
+                { name: "Status", value: "Open", inline: true },
+              ],
+              timestamp: new Date().toISOString(),
+              footer: { text: `${siteName} Support` },
+            },
+          ],
+          components: [
+            {
+              type: 1,
+              components: [
+                {
+                  type: 2,
+                  style: 5,
+                  label: "View Ticket",
+                  url: `${websiteDomain}/support`,
+                },
+              ],
+            },
+          ],
+        }),
+      }
+    );
 
-    const button = new ButtonBuilder()
-      .setLabel("View Ticket")
-      .setStyle(ButtonStyle.Link)
-      .setURL(`${websiteDomain}/support`);
-
-    const row = new ActionRowBuilder<ButtonBuilder>().addComponents(button);
-
-    await user.send({ embeds: [embed], components: [row] });
+    if (!messageRes.ok) {
+      const errBody = (await messageRes.json().catch(() => null)) as DiscordApiErrorBody | null;
+      if (errBody?.code === 50007) {
+        return;
+      }
+      console.error(
+        "Failed to send ticket reply DM:",
+        errBody?.message || `HTTP ${messageRes.status}`
+      );
+    }
   } catch (error: unknown) {
     if (getErrorCode(error) === 50007) {
       return;
