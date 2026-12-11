@@ -1340,17 +1340,17 @@ export class BundleManager {
   initializeExpiryChecker(): void {
     setInterval(() => {
       this.checkExpiredPacks().catch(() => {});
-    }, 5 * 60 * 1000);
+    }, 5 * 60 * 1000).unref();
     setTimeout(() => {
       this.checkExpiredPacks().catch(() => {});
-    }, 15_000);
+    }, 15_000).unref();
 
     setInterval(() => {
       this.verifyStripeSubscriptions().catch(() => {});
-    }, 30 * 60 * 1000);
+    }, 30 * 60 * 1000).unref();
     setTimeout(() => {
       this.verifyStripeSubscriptions().catch(() => {});
-    }, 60_000);
+    }, 60_000).unref();
   }
 }
 

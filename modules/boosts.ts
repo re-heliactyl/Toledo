@@ -282,7 +282,7 @@ class BoostManager {
       this.checkExpiredBoosts().catch((err: unknown) =>
         console.error("[BOOST] Error checking expired boosts:", err),
       );
-    }, 60 * 1000);
+    }, 60 * 1000).unref();
 
     await this.checkExpiredBoosts();
   }
@@ -1513,9 +1513,9 @@ export function load(app: Application, db: PrismaClient): void {
 
   setInterval(() => {
     void processScheduledBoosts();
-  }, 60 * 1000);
+  }, 60 * 1000).unref();
 
   setTimeout(() => {
     void processScheduledBoosts();
-  }, 10000);
+  }, 10000).unref();
 }

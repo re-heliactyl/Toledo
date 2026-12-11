@@ -143,7 +143,7 @@ class StakingManager {
       this.processAllStakingRewards().catch((err: unknown) =>
         console.error(" Error processing daily rewards:", err),
       );
-    }, this.REWARDS_INTERVAL_MS);
+    }, this.REWARDS_INTERVAL_MS).unref();
 
     this.processAllStakingRewards().catch((err: unknown) =>
       console.error(" Error processing startup rewards:", err),
