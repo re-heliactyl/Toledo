@@ -890,6 +890,7 @@ export class UpdateManager {
       (a) =>
         typeof a?.name === "string" &&
         a.name.endsWith(".tar.gz") &&
+        !a.name.startsWith("frontend-dist") &&
         typeof a?.browser_download_url === "string",
     );
 
@@ -942,6 +943,83 @@ export class UpdateManager {
       });
     } finally {
       await fs.rm(archive, { force: true }).catch(() => {});
+    }
+  }
+
+  resolveFrontendDistAsset(
+    release: GitHubRelease | null,
+  ): { downloadUrl: string; expectedSha256: string | null } | null {
+    const assets = Array.isArray(release?.assets) ? release.assets : [];
+    const distAsset = assets.find(
+      (a) =>
+        typeof a?.name === "string" &&
+        a.name === "frontend-dist.tar.gz" &&
+        typeof a?.browser_download_url === "string",
+    );
+    if (!distAsset?.browser_download_url) return null;
+
+    let expectedSha256: string | null = null;
+    if (
+      typeof distAsset.digest === "string" &&
+      /^sha256:[a-f0-9]{64}$/i.test(distAsset.digest.trim())
+    ) {
+      expectedSha256 = distAsset.digest.trim().slice(7).toLowerCase();
+    }
+    return { downloadUrl: distAsset.browser_download_url, expectedSha256 };
+  }
+
+  async applyPrebuiltFrontendDist(
+    release: GitHubRelease | null,
+    config: UpdaterConfig | null,
+    run: UpdateRunRecord,
+  ): Promise<boolean> {
+    const asset = this.resolveFrontendDistAsset(release);
+    if (!asset) return false;
+
+    const requireDigest = Boolean(
+      config?.requireDigest || process.env.UPDATER_REQUIRE_DIGEST === "true",
+    );
+    if (requireDigest && !asset.expectedSha256) {
+      throw new Error(
+        "Frontend dist integrity verification failed: SHA-256 digest is required but none was provided",
+      );
+    }
+
+    const archive = path.join(this.serverDir, `temp_frontend_dist_${Date.now()}.tar.gz`);
+    const stageDir = path.join(this.serverDir, `temp_frontend_stage_${Date.now()}`);
+    const distDir = path.join(this.frontendDir, "dist");
+
+    this.appendLog(run, "fetch", "info", "Downloading prebuilt frontend-dist.tar.gz asset...");
+    try {
+      await fs.mkdir(stageDir, { recursive: true });
+      await downloadFile(asset.downloadUrl, archive);
+      if (asset.expectedSha256) {
+        const actualSha256 = await this.computeFileSha256(archive);
+        if (actualSha256 !== asset.expectedSha256) {
+          throw new Error(
+            `Frontend dist SHA-256 mismatch: expected ${asset.expectedSha256}, got ${actualSha256}`,
+          );
+        }
+      }
+      await this.verifyTarballEntries(archive);
+      await execFileAsync("tar", ["-xzf", archive, "-C", stageDir], { timeout: 120_000 });
+
+      const hasIndex = await fs
+        .access(path.join(stageDir, "index.html"))
+        .then(() => true)
+        .catch(() => false);
+      if (!hasIndex) {
+        throw new Error("Invalid frontend-dist.tar.gz archive: missing index.html at archive root");
+      }
+
+      await fs.mkdir(this.frontendDir, { recursive: true });
+      await fs.rm(distDir, { recursive: true, force: true });
+      await fs.cp(stageDir, distDir, { recursive: true });
+      this.appendLog(run, "fetch", "info", "Applied prebuilt frontend dist assets");
+      return true;
+    } finally {
+      await fs.rm(archive, { force: true }).catch(() => {});
+      await fs.rm(stageDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 
@@ -1733,6 +1811,7 @@ export class UpdateManager {
     const backupId = `backup_${Date.now()}`;
     const backupDir = path.join(this.serverDir, backupId);
     let backupCreated = false;
+    let prebuiltFrontendApplied = false;
 
     try {
       // Step 1: Backup
@@ -1745,6 +1824,14 @@ export class UpdateManager {
           path.join(backupDir, "frontend"),
           FRONTEND_EXCLUDE,
         );
+        const frontendDistDir = path.join(this.frontendDir, "dist");
+        const hasFrontendDist = await fs
+          .access(frontendDistDir)
+          .then(() => true)
+          .catch(() => false);
+        if (hasFrontendDist) {
+          await fs.cp(frontendDistDir, path.join(backupDir, "frontend-dist"), { recursive: true });
+        }
         const meta: BackupMetadata = {
           id: backupId,
           version: this.currentVersion,
@@ -1864,8 +1951,15 @@ export class UpdateManager {
           const clonedServerDir = await this.resolveServerDir(tempDir);
           this.appendLog(run, "fetch", "info", "Applying server files...");
           await this.applyUpdate(clonedServerDir, this.serverDir, SERVER_EXCLUDE);
-          this.appendLog(run, "fetch", "info", "Applying frontend files...");
-          await this.applyUpdate(path.join(tempDir, "frontend"), this.frontendDir, FRONTEND_EXCLUDE);
+          prebuiltFrontendApplied = await this.applyPrebuiltFrontendDist(release, config, run);
+          if (!prebuiltFrontendApplied) {
+            this.appendLog(run, "fetch", "info", "Applying frontend files...");
+            await this.applyUpdate(
+              path.join(tempDir, "frontend"),
+              this.frontendDir,
+              FRONTEND_EXCLUDE,
+            );
+          }
           await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
         }
       });
@@ -1899,6 +1993,15 @@ export class UpdateManager {
 
       // Step 5: Build frontend
       await this.runPipelineStep(run, "build", async () => {
+        if (prebuiltFrontendApplied) {
+          this.appendLog(
+            run,
+            "build",
+            "info",
+            "Prebuilt frontend-dist.tar.gz already applied; skipping local Vite build",
+          );
+          return;
+        }
         const hasFrontend = await fs
           .access(path.join(this.frontendDir, "package.json"))
           .then(() => true)
@@ -1962,6 +2065,17 @@ export class UpdateManager {
               this.frontendDir,
               FRONTEND_EXCLUDE,
             );
+            const backupDistDir = path.join(backupDir, "frontend-dist");
+            const hasBackupDist = await fs
+              .access(backupDistDir)
+              .then(() => true)
+              .catch(() => false);
+            if (hasBackupDist) {
+              const targetDistDir = path.join(this.frontendDir, "dist");
+              await fs.mkdir(this.frontendDir, { recursive: true });
+              await fs.rm(targetDistDir, { recursive: true, force: true });
+              await fs.cp(backupDistDir, targetDistDir, { recursive: true });
+            }
             this.appendLog(run, "system", "info", "Automatic rollback completed");
           } catch (rollbackErr: unknown) {
             this.appendLog(
@@ -2053,6 +2167,17 @@ export class UpdateManager {
           this.frontendDir,
           FRONTEND_EXCLUDE,
         );
+        const backupDistDir = path.join(backupPath, "frontend-dist");
+        const hasBackupDist = await fs
+          .access(backupDistDir)
+          .then(() => true)
+          .catch(() => false);
+        if (hasBackupDist) {
+          const targetDistDir = path.join(this.frontendDir, "dist");
+          await fs.mkdir(this.frontendDir, { recursive: true });
+          await fs.rm(targetDistDir, { recursive: true, force: true });
+          await fs.cp(backupDistDir, targetDistDir, { recursive: true });
+        }
         this.appendLog(run, "fetch", "info", "Backup files restored safely");
       });
 
