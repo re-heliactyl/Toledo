@@ -3,7 +3,6 @@ import http from "node:http";
 import express from "express";
 import { WebSocketServer } from "ws";
 import axios from "axios";
-import FormData from "form-data";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -910,10 +909,8 @@ async function runTests(): Promise<void> {
     assert.strictEqual(state.files.get("eula.txt"), "eula=true");
 
     const form = new FormData();
-    form.append("files", Buffer.from("plugin-binary-data"), { filename: "TestPlugin.jar", contentType: "application/java-archive" });
-    const uploadRes = await client.post("/api/server/42/files/upload?directory=plugins", form, {
-      headers: form.getHeaders(),
-    });
+    form.append("files", new Blob(["plugin-binary-data"], { type: "application/java-archive" }), "TestPlugin.jar");
+    const uploadRes = await client.post("/api/server/42/files/upload?directory=plugins", form);
     assert.strictEqual(uploadRes.status, 200);
     assert.deepStrictEqual(uploadRes.data.uploaded, ["TestPlugin.jar"]);
     assert.strictEqual(state.uploadedPayloads.length, 1);

@@ -6,7 +6,6 @@ import axios, {
   type InternalAxiosRequestConfig,
 } from "axios";
 import crypto from "crypto";
-import FormData from "form-data";
 import http from "http";
 import https from "https";
 import type { Readable } from "stream";
@@ -1725,12 +1724,19 @@ export const skyport = {
         if (normalizedDir) {
           form.append("path", normalizedDir);
         }
-        form.append("file", fileData, { filename, contentType });
+        let buffer: Buffer;
+        if (Buffer.isBuffer(fileData)) {
+          buffer = fileData;
+        } else {
+          const chunks: Buffer[] = [];
+          for await (const chunk of fileData) {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array | string));
+          }
+          buffer = Buffer.concat(chunks);
+        }
+        form.append("file", new Blob([new Uint8Array(buffer)], { type: contentType }), filename);
 
         const config: AxiosRequestConfig = {
-          headers: {
-            ...form.getHeaders(),
-          },
           maxBodyLength: 105 * 1024 * 1024,
           maxContentLength: 105 * 1024 * 1024,
           timeout: 300_000,
