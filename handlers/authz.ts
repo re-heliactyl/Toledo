@@ -76,6 +76,25 @@ export interface UserPermissionsResult {
   roles: AuthzRoleRecord[];
 }
 
+interface RequestAuthzCache {
+  userId: string;
+  userRecord?: AuthzUserRecord | null;
+  userRecordLoaded?: boolean;
+  permissions?: UserPermissionsResult;
+}
+
+const requestAuthzCache = new WeakMap<Request, RequestAuthzCache>();
+
+function getRequestAuthzCache(req: Request, userId: string): RequestAuthzCache {
+  const existing = requestAuthzCache.get(req);
+  if (existing && existing.userId === userId) {
+    return existing;
+  }
+  const fresh: RequestAuthzCache = { userId };
+  requestAuthzCache.set(req, fresh);
+  return fresh;
+}
+
 function getAuthzSession(req: Request): AuthzSession | undefined {
   return (req as { session?: unknown }).session as AuthzSession | undefined;
 }
@@ -106,7 +125,12 @@ export function createAuthz(db: AuthzDb) {
       return null;
     }
 
-    return db.user.findUnique({
+    const reqCache = getRequestAuthzCache(req, sessionUser.id);
+    if (reqCache.userRecordLoaded) {
+      return reqCache.userRecord ?? null;
+    }
+
+    const user = await db.user.findUnique({
       where: { id: sessionUser.id },
       select: {
         id: true,
@@ -121,6 +145,10 @@ export function createAuthz(db: AuthzDb) {
         skyportId: true,
       },
     });
+
+    reqCache.userRecord = user;
+    reqCache.userRecordLoaded = true;
+    return user;
   }
 
   function isUserBanned(user: AuthzUserRecord | null | undefined): boolean {
@@ -266,12 +294,19 @@ export function createAuthz(db: AuthzDb) {
     }
 
     try {
-      const user = await db.user.findUnique({
-        where: { id: sessionUser.id },
-        select: { skyportId: true },
-      });
+      const reqCache = getRequestAuthzCache(req, sessionUser.id);
+      let skyportId: number | null | undefined;
+      if (reqCache.userRecordLoaded) {
+        skyportId = reqCache.userRecord?.skyportId ?? null;
+      } else {
+        const user = await db.user.findUnique({
+          where: { id: sessionUser.id },
+          select: { skyportId: true },
+        });
+        skyportId = user?.skyportId ?? null;
+      }
 
-      if (!user?.skyportId) {
+      if (!skyportId) {
         if (session) {
           session.adminStatusCache = {
             isAdmin: false,
@@ -285,7 +320,7 @@ export function createAuthz(db: AuthzDb) {
         return false;
       }
 
-      const response = await skyport.application.users.get(user.skyportId);
+      const response = await skyport.application.users.get(skyportId);
       const isAdmin = response?.attributes?.is_admin === true;
 
       if (session) {
@@ -293,7 +328,7 @@ export function createAuthz(db: AuthzDb) {
           isAdmin,
           source: "skyport",
           userId: sessionUser.id,
-          skyportId: user.skyportId,
+          skyportId,
           sessionId,
           timestamp: Date.now(),
         };
@@ -312,15 +347,21 @@ export function createAuthz(db: AuthzDb) {
       return { isRootAdmin: false, permissions: [], roles: [] };
     }
 
-    const isRootAdmin = await getAdminStatus(req);
     const sessionUser = getSessionUser(req);
     if (!sessionUser) {
       return { isRootAdmin: false, permissions: [], roles: [] };
     }
 
+    const reqCache = getRequestAuthzCache(req, sessionUser.id);
+    if (reqCache.permissions) {
+      return reqCache.permissions;
+    }
+
+    const isRootAdmin = await getAdminStatus(req);
+
     const userWithRoles = await db.user.findUnique({
       where: { id: sessionUser.id },
-      include: {
+      select: {
         roles: {
           include: {
             role: true,
@@ -334,7 +375,7 @@ export function createAuthz(db: AuthzDb) {
     );
 
     if (isRootAdmin) {
-      return {
+      const result: UserPermissionsResult = {
         isRootAdmin: true,
         permissions: ["*"],
         roles:
@@ -352,6 +393,8 @@ export function createAuthz(db: AuthzDb) {
                 },
               ],
       };
+      reqCache.permissions = result;
+      return result;
     }
 
     const permSet = new Set<string>();
@@ -374,11 +417,13 @@ export function createAuthz(db: AuthzDb) {
       }
     }
 
-    return {
+    const result: UserPermissionsResult = {
       isRootAdmin: false,
       permissions: Array.from(permSet),
       roles: userRoles,
     };
+    reqCache.permissions = result;
+    return result;
   }
 
   async function hasPermission(
@@ -428,6 +473,7 @@ export function createAuthz(db: AuthzDb) {
   }
 
   function clearAdminCache(req: Request): void {
+    requestAuthzCache.delete(req);
     const session = getAuthzSession(req);
     if (session?.adminStatusCache) {
       delete session.adminStatusCache;
@@ -438,6 +484,7 @@ export function createAuthz(db: AuthzDb) {
     req: Request,
     preserveKeys: string[] = [],
   ): Promise<void> {
+    requestAuthzCache.delete(req);
     const session = getAuthzSession(req);
     const preserved: Record<string, unknown> = {};
     if (session) {
