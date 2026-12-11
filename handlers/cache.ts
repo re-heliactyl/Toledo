@@ -101,9 +101,8 @@ export class CacheManager {
    */
   async set(key: string, value: unknown, ttl = 300): Promise<void> {
     try {
-      const serialized = JSON.stringify(value);
-
       if (this.redis && this.isConnected && !this.fallbackMode) {
+        const serialized = JSON.stringify(value);
         await this.redis.setex(key, ttl, serialized);
       }
 
@@ -157,8 +156,9 @@ export class CacheManager {
         }
       }
 
-      // Clear from memory cache
-      const regex = new RegExp(pattern.replace("*", ".*"));
+      // Clear from memory cache (escape regex metacharacters and expand all '*' wildcards)
+      const escapedPattern = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+      const regex = new RegExp(`^${escapedPattern}$`);
       for (const key of this.memoryCache.keys()) {
         if (regex.test(key)) {
           this.memoryCache.delete(key);
