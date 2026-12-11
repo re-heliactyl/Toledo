@@ -6,6 +6,7 @@
   "type": "module",
   "author": "Matt James",
   "dependencies": {
+    "@asteasolutions/zod-to-openapi": "9.1.0",
     "@iarna/toml": "^2.2.5",
     "@prisma/adapter-better-sqlite3": "7.10.1",
     "@prisma/adapter-mariadb": "7.10.1",
@@ -37,6 +38,7 @@
     "speakeasy": "^2.0.0",
     "ssh2-sftp-client": "13.0.1",
     "stripe": "^20.4.1",
+    "swagger-ui-express": "5.0.1",
     "tsx": "^4.23.15",
     "web-push": "4.0.0",
     "winston": "^3.14.2",
@@ -44,8 +46,8 @@
     "zod": "^4.6.7"
   },
   "scripts": {
-    "mono:build": "cd ../frontend && npm run build",
-    "mono:watch": "cd ../frontend && npm run dev",
+    "mono:build": "cd ../frontend && pnpm run build",
+    "mono:watch": "cd ../frontend && pnpm run dev",
     "prisma:generate": "node ./scripts/prisma-runner.ts generate",
     "prisma:generate:sqlite": "node ./scripts/prisma-runner.ts generate --provider=sqlite",
     "prisma:generate:mysql": "node ./scripts/prisma-runner.ts generate --provider=mysql",
@@ -58,7 +60,7 @@
     "prisma:validate": "node ./scripts/prisma-runner.ts validate",
     "prisma:validate:sqlite": "node ./scripts/prisma-runner.ts validate --provider=sqlite",
     "prisma:validate:mysql": "node ./scripts/prisma-runner.ts validate --provider=mysql",
-    "postinstall": "npm run prisma:generate",
+    "postinstall": "pnpm run prisma:generate",
     "prestart": "node ./scripts/prisma-runner.ts generate && node ./scripts/prisma-runner.ts db push --skip-generate",
     "start": "node --no-deprecation app.ts",
     "openapi:generate": "node ./scripts/generate-openapi.ts",
@@ -66,7 +68,6 @@
     "test": "node ./scripts/run-tests.ts"
   },
   "devDependencies": {
-    "@asteasolutions/zod-to-openapi": "9.1.0",
     "@types/bcrypt": "^6.0.0",
     "@types/better-sqlite3": "^9.6.0",
     "@types/compression": "^1.8.1",
@@ -86,7 +87,6 @@
     "@types/web-push": "3.6.4",
     "@types/ws": "^8.18.2",
     "prisma": "^7.10.1",
-    "swagger-ui-express": "5.0.1",
     "typescript": "7.0.2"
   },
   "pnpm": {
