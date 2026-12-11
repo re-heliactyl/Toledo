@@ -6,13 +6,13 @@
 
 import chalk from "./colors.ts";
 import path from "path";
-import { promises as fs } from "fs";
 import fsSync from "fs";
 import type { NextFunction, Request, Response } from "express";
 
 // Create logs directory if it doesn't exist
-if (!fsSync.existsSync(path.join(process.cwd(), "logs"))) {
-  fsSync.mkdirSync(path.join(process.cwd(), "logs"));
+const logsDir = path.join(process.cwd(), "logs");
+if (!fsSync.existsSync(logsDir)) {
+  fsSync.mkdirSync(logsDir, { recursive: true });
 }
 
 /**
@@ -44,21 +44,30 @@ const ERROR_FILTERS = {
   },
 };
 
+let consoleIntercepted = false;
+let processHandlersInstalled = false;
+
 /**
  * Logger class with Rust-like formatting
  */
 export class RustStyleLogger {
   private readonly logFile: string;
   private readonly errorFile: string;
+  private readonly logStream: fsSync.WriteStream;
+  private readonly errorStream: fsSync.WriteStream;
 
   constructor() {
     this.logFile = path.join("logs", "combined.log");
     this.errorFile = path.join("logs", "error.log");
+    this.logStream = fsSync.createWriteStream(this.logFile, { flags: "a" });
+    this.errorStream = fsSync.createWriteStream(this.errorFile, { flags: "a" });
+    this.logStream.on("error", () => {});
+    this.errorStream.on("error", () => {});
 
-    // Intercept console methods
+    // Intercept console methods once
     this.interceptConsole();
 
-    // Intercept process errors
+    // Intercept process errors once without wiping existing handlers
     this.setupProcessHandlers();
   }
 
@@ -111,13 +120,13 @@ export class RustStyleLogger {
     const consoleMessage = this.formatLogMessage(level, formattedMessage, color);
     process.stdout.write(consoleMessage + "\n");
 
-    // File output without color
-    const fileMessage = `${this.getTimestamp()} ${level} ${formattedMessage}`;
-    fs.appendFile(this.logFile, fileMessage + "\n").catch(() => {});
+    // File output without color (buffered append stream)
+    const fileMessage = `${this.getTimestamp()} ${level} ${formattedMessage}\n`;
+    this.logStream.write(fileMessage);
 
     // Write errors to error log
     if (level === "ERR") {
-      fs.appendFile(this.errorFile, fileMessage + "\n").catch(() => {});
+      this.errorStream.write(fileMessage);
     }
   }
 
@@ -203,6 +212,10 @@ export class RustStyleLogger {
    * Override console methods
    */
   interceptConsole(): void {
+    if (consoleIntercepted) {
+      return;
+    }
+    consoleIntercepted = true;
     const formatArgs = (args: unknown[]): string =>
       args
         .map((arg) => (typeof arg === "object" ? JSON.stringify(arg, null, 2) : String(arg)))
@@ -246,6 +259,11 @@ export class RustStyleLogger {
    * Setup process error handlers
    */
   setupProcessHandlers(): void {
+    if (processHandlersInstalled) {
+      return;
+    }
+    processHandlersInstalled = true;
+
     const errorHandler = (error: unknown): void => {
       if (ERROR_FILTERS.shouldFilter(error)) {
         return;
@@ -253,21 +271,22 @@ export class RustStyleLogger {
       this.error("Process error", error);
     };
 
-    // Remove existing listeners
-    process.removeAllListeners("uncaughtException");
-    process.removeAllListeners("unhandledRejection");
-
-    // Add filtered handlers
+    // Add filtered handlers without removing existing application listeners
     process.on("uncaughtException", errorHandler);
     process.on("unhandledRejection", errorHandler);
   }
 }
 
+let singletonLogger: RustStyleLogger | null = null;
+
 /**
- * Create and export logger instance
+ * Return the singleton logger instance
  */
 export function createLogger(): RustStyleLogger {
-  return new RustStyleLogger();
+  if (!singletonLogger) {
+    singletonLogger = new RustStyleLogger();
+  }
+  return singletonLogger;
 }
 
 export default createLogger;
