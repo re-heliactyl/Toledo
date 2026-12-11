@@ -5,26 +5,22 @@ RUN apt-get update && apt-get install -y git python3 make g++ openssl && rm -rf 
 
 WORKDIR /app
 
-COPY server/package.json server/pnpm-lock.yaml server/pnpm-workspace.yaml* ./
-COPY server/prisma/ ./prisma/
-COPY server/prisma/ ./prisma_backup/
-COPY server/scripts/ ./scripts/
+COPY server-toledo/package.json server-toledo/pnpm-lock.yaml server-toledo/pnpm-workspace.yaml* ./
+COPY server-toledo/prisma/ ./prisma/
+COPY server-toledo/prisma/ ./prisma_backup/
+COPY server-toledo/scripts/ ./scripts/
 
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 RUN npm install -g pnpm@9 && pnpm install --frozen-lockfile
-# Prebuilt sqlite3 binaries need a newer glibc than node:20-slim ships: compile every copy from source
-RUN for dir in /app/node_modules/.pnpm/sqlite3@*/node_modules/sqlite3 /app/node_modules/sqlite3; do \
-      if [ -d "$dir" ]; then (cd "$dir" && npm run rebuild) || exit 1; fi; \
-    done
 
 # Copy only backend source files (avoids copying host node_modules and sessions.db)
-COPY server/app.ts ./
-COPY server/db.ts ./
-COPY server/tsconfig.json ./
-COPY server/config.toml* server/example_config.toml* ./
-COPY server/handlers/ ./handlers/
-COPY server/modules/ ./modules/
-COPY server/public/ ./public/
+COPY server-toledo/app.ts ./
+COPY server-toledo/db.ts ./
+COPY server-toledo/tsconfig.json ./
+COPY server-toledo/config.toml* server-toledo/example_config.toml* ./
+COPY server-toledo/handlers/ ./handlers/
+COPY server-toledo/modules/ ./modules/
+COPY server-toledo/public/ ./public/
 
 # Copy the pre-built frontend dist folder directly from the context
 COPY frontend/dist /frontend/dist

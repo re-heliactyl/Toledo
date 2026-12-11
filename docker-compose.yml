@@ -2,10 +2,10 @@ services:
   server:
     build:
       context: ..
-      dockerfile: server/Dockerfile
+      dockerfile: server-toledo/Dockerfile
     container_name: toledo-server
     ports:
-      - "13000:13000"
+      - "17000:17000"
     volumes:
       - backend-data:/app/prisma
       - backend-sessions:/app/sessions
