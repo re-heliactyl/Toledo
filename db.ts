@@ -1,3 +1,4 @@
+import "./environment.ts";
 import type { PrismaClient as SqlitePrismaClient } from "./generated/sqlite-client/index.js";
 
 const dbProvider = (process.env.DB_PROVIDER || "sqlite").toLowerCase();

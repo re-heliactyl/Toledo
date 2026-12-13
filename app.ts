@@ -1,3 +1,4 @@
+import "./environment.ts";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
@@ -5,7 +6,6 @@ import session from "express-session";
 import compression from "compression";
 import cookieParser from "cookie-parser";
 import expressWs from "express-ws";
-import dotenv from "dotenv";
 
 import chalk from "./handlers/colors.ts";
 import createLogger from "./handlers/console.ts";
@@ -17,8 +17,6 @@ import createSessionIpCheck from "./handlers/sessionIpCheck.ts";
 import { BetterSqlite3SessionStore } from "./handlers/sessionStore.ts";
 
 const startTime = process.hrtime();
-
-dotenv.config({ path: path.join(import.meta.dirname, ".env") });
 
 interface AppSettings {
   database?: string | { url?: string };
