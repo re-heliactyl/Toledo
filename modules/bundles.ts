@@ -5,6 +5,7 @@ import axios from "axios";
 import type Stripe from "stripe";
 import loadConfig from "../handlers/config.ts";
 import { getStripe } from "../handlers/stripe.ts";
+import { fulfillCreditPurchase } from "../handlers/creditFulfillment.ts";
 import log from "../handlers/log.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
 import { validate, schemas } from "../handlers/validate.ts";
@@ -27,7 +28,7 @@ const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Bundles",
-  version: "1.3.0",
+  version: "1.3.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Bundle subscriptions (Auto Renew, Upgraded Pack, God Pack)",
@@ -848,6 +849,13 @@ export class BundleManager {
       case "checkout.session.completed":
       case "checkout.session.async_payment_succeeded": {
         const s = event.data.object as Stripe.Checkout.Session;
+        if (
+          s.mode === "payment" &&
+          s.metadata?.type === "credit_purchase" &&
+          s.payment_status === "paid"
+        ) {
+          await fulfillCreditPurchase(this.db, s);
+        }
         if (
           s.mode === "subscription" &&
           s.metadata?.bundleType &&

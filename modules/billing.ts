@@ -3,6 +3,7 @@ import type { Application, NextFunction, Request, Response } from "express";
 import type Stripe from "stripe";
 import loadConfig from "../handlers/config.ts";
 import { getStripe } from "../handlers/stripe.ts";
+import { CreditFulfillmentError, fulfillCreditPurchase } from "../handlers/creditFulfillment.ts";
 import log from "../handlers/log.ts";
 import { validate, schemas } from "../handlers/validate.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
@@ -26,7 +27,7 @@ const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Billing",
-  version: "1.1.2",
+  version: "1.1.3",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Core module",
@@ -184,12 +185,6 @@ class BillingManager {
 
   constructor(db: PrismaClient) {
     this.db = db;
-  }
-
-  async isSessionProcessed(sessionId: string): Promise<Transaction | null> {
-    return await this.db.transaction.findUnique({
-      where: { externalId: sessionId },
-    });
   }
 
   async getCreditBalance(userId: string): Promise<number> {
@@ -485,138 +480,12 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
 
         const userId = getSessionUserInfo(req, authz).id;
 
-        const isProcessed = await billingManager.isSessionProcessed(sessionId);
-        if (isProcessed) {
-          return res.status(400).json({ error: "This payment has already been processed" });
-        }
-
         const session = await getStripe().checkout.sessions.retrieve(sessionId);
-
-        if (session.payment_status !== "paid") {
-          return res.status(400).json({ error: "Payment not completed" });
-        }
-
-        if (session.mode !== "payment" || session.metadata?.type !== "credit_purchase") {
-          return res.status(400).json({ error: "Invalid checkout session type" });
-        }
-
-        if (session.metadata?.userId !== userId) {
-          return res.status(403).json({ error: "Unauthorized payment session" });
-        }
-
-        const currency = (
-          session.metadata.currency || (session.metadata.amount_usd ? "USD" : "EUR")
-        ).toUpperCase();
-        const rawAmount =
-          session.metadata.amount_eur || session.metadata.amount_usd || session.metadata.amount || "";
-        const amountVal = Number.parseFloat(rawAmount);
-        if (!Number.isFinite(amountVal) || amountVal <= 0) {
-          return res.status(400).json({ error: "Invalid checkout session amount" });
-        }
-
-        // --- Capture payment method & customer details from Stripe ---
-        let paymentMethodLabel = "Card";
-        let firstName = "";
-        let lastName = "";
-
-        try {
-          const customerDetails = session.customer_details;
-          if (customerDetails?.name) {
-            const nameParts = customerDetails.name.trim().split(/\s+/);
-            firstName = nameParts[0] || "";
-            lastName = nameParts.slice(1).join(" ") || "";
-          }
-
-          const paymentIntentId =
-            typeof session.payment_intent === "string"
-              ? session.payment_intent
-              : session.payment_intent?.id;
-          if (paymentIntentId) {
-            const paymentIntent = await getStripe().paymentIntents.retrieve(paymentIntentId, {
-              expand: ["payment_method"],
-            });
-
-            const pm = paymentIntent.payment_method;
-            if (pm && typeof pm === "object") {
-              if (pm.type === "card") {
-                const wallet = pm.card?.wallet?.type;
-                if (wallet === "apple_pay") {
-                  paymentMethodLabel = "Apple Pay";
-                } else {
-                  const brand = pm.card?.brand;
-                  paymentMethodLabel = brand
-                    ? `Card ${brand.charAt(0).toUpperCase() + brand.slice(1)}`
-                    : "Card";
-                }
-              } else if (pm.type) {
-                paymentMethodLabel = pm.type;
-              }
-            }
-          }
-        } catch (err: unknown) {
-          console.error("Failed to retrieve payment details from Stripe:", err);
-        }
-
-        const transactionDetails = {
-          checkout_session: sessionId,
-          amount_eur: currency === "EUR" ? amountVal : undefined,
-          amount_usd: currency === "USD" ? amountVal : undefined,
-          amount: amountVal,
-          currency,
-          first_name: firstName,
-          last_name: lastName,
-          payment_method: paymentMethodLabel,
-          item_type: "credit",
-          quantity: 1,
-          unit_price: amountVal,
-        };
-
-        await db.$transaction(async (tx) => {
-          const alreadyProcessed = await tx.transaction.findUnique({
-            where: { externalId: sessionId },
-          });
-          if (alreadyProcessed) throw new Error("ALREADY_PROCESSED");
-
-          await tx.user.update({
-            where: { id: userId },
-            data: { creditUsd: { increment: amountVal } },
-          });
-
-          await tx.transaction.create({
-            data: {
-              userId,
-              type: "purchase",
-              amount: Math.round(amountVal * 100),
-              description:
-                currency === "USD"
-                  ? "Credit Top-up ($" + amountVal.toFixed(2) + ")"
-                  : "Credit Top-up (" + amountVal.toFixed(2) + " €)",
-              details: JSON.stringify(transactionDetails),
-              externalId: sessionId,
-            },
-          });
-        });
-
-        log(
-          "payment_success",
-          `User ${userId} added ${amountVal.toFixed(2)} ${currency} credit balance via Stripe Checkout (${paymentMethodLabel})`,
-        );
-
-        res.json({
-          success: true,
-          transaction: {
-            id: sessionId,
-            amount_eur: currency === "EUR" ? amountVal : undefined,
-            amount_usd: currency === "USD" ? amountVal : undefined,
-            currency,
-            date: new Date().toISOString(),
-            status: "completed",
-            method: paymentMethodLabel,
-          },
-        });
+        const result = await fulfillCreditPurchase(db, session, userId);
+        res.json({ success: true, transaction: result.transaction });
       } catch (error: unknown) {
-        if (error instanceof Error && error.message === "ALREADY_PROCESSED") {
-          return res.status(400).json({ error: "This payment has already been processed" });
+        if (error instanceof CreditFulfillmentError) {
+          return res.status(error.status).json({ error: error.message });
         }
         console.error("Error verifying checkout:", error);
         res.status(500).json({ error: "Failed to verify checkout" });
