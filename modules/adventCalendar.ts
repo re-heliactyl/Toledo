@@ -133,16 +133,31 @@ async function grantPack(
     type === "god_pack" ? ["god_pack", "auto_renew", "upgraded_pack"] : [type];
   for (const packType of types) {
     const latest = await tx.userPack.findFirst({
-      where: { userId, type: packType, status: "active", expiresAt: { gt: now } },
+      where: {
+        userId,
+        type: packType,
+        status: "active",
+        expiresAt: { gt: now },
+        stripeSubscriptionId: null,
+        stripeCustomerId: null,
+      },
       orderBy: { expiresAt: "desc" },
     });
     const base = latest ? latest.expiresAt : now;
     const expiresAt = new Date(base.getTime() + days * DAY_MS);
-    if (latest && !latest.stripeSubscriptionId) {
+    if (latest) {
       await tx.userPack.update({ where: { id: latest.id }, data: { expiresAt } });
     } else {
       await tx.userPack.create({
-        data: { userId, type: packType, status: "active", startedAt: now, expiresAt },
+        data: {
+          userId,
+          type: packType,
+          status: "active",
+          startedAt: now,
+          expiresAt,
+          stripeSubscriptionId: null,
+          stripeCustomerId: null,
+        },
       });
     }
   }

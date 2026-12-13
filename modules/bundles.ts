@@ -213,6 +213,27 @@ class BundleError extends Error {
   }
 }
 
+function subscriptionSubsidiaryWhere(
+  userId: string,
+  stripeSubscriptionId: string,
+  stripeCustomerId?: string | null,
+) {
+  const subsidiaryIds = [`${stripeSubscriptionId}:auto_renew`, `${stripeSubscriptionId}:upgraded_pack`];
+  return stripeCustomerId
+    ? {
+        OR: [
+          { userId, stripeSubscriptionId: { in: subsidiaryIds } },
+          {
+            userId,
+            type: { in: ["auto_renew", "upgraded_pack"] },
+            stripeSubscriptionId: null,
+            stripeCustomerId,
+          },
+        ],
+      }
+    : { userId, stripeSubscriptionId: { in: subsidiaryIds } };
+}
+
 export class BundleManager {
   private readonly db: PrismaClient;
   private stripePrices: Partial<Record<BundleType, string>>;
@@ -385,7 +406,7 @@ export class BundleManager {
               type: "auto_renew",
               status: "active",
               expiresAt: exp,
-              stripeSubscriptionId: null,
+              stripeSubscriptionId: subscriptionId ? `${subscriptionId}:auto_renew` : null,
               stripeCustomerId: customerId,
             },
             {
@@ -393,7 +414,7 @@ export class BundleManager {
               type: "upgraded_pack",
               status: "active",
               expiresAt: exp,
-              stripeSubscriptionId: null,
+              stripeSubscriptionId: subscriptionId ? `${subscriptionId}:upgraded_pack` : null,
               stripeCustomerId: customerId,
             },
           ],
@@ -786,11 +807,7 @@ export class BundleManager {
 
         if (pack.type === "god_pack") {
           await this.db.userPack.updateMany({
-            where: {
-              userId: pack.userId,
-              type: { in: ["auto_renew", "upgraded_pack"] },
-              stripeSubscriptionId: null,
-            },
+            where: subscriptionSubsidiaryWhere(pack.userId, subId, pack.stripeCustomerId),
             data: { status: "active", expiresAt: periodEnd },
           });
           try {
@@ -936,11 +953,7 @@ export class BundleManager {
             });
             if (pack.type === "god_pack") {
               await this.db.userPack.updateMany({
-                where: {
-                  userId: pack.userId,
-                  type: { in: ["auto_renew", "upgraded_pack"] },
-                  stripeSubscriptionId: null,
-                },
+                where: subscriptionSubsidiaryWhere(pack.userId, s.id, pack.stripeCustomerId),
                 data: { status: "active", expiresAt: periodEnd },
               });
               try {
@@ -1012,6 +1025,11 @@ export class BundleManager {
     isGodPack: boolean,
     hadResourceBoost = false,
   ): Promise<void> {
+    const mainPack = await this.db.userPack.findFirst({
+      where: { stripeSubscriptionId },
+      select: { stripeCustomerId: true },
+    });
+
     await this.db.userPack.updateMany({
       where: { stripeSubscriptionId, status: "active" },
       data: { status: "cancelled" },
@@ -1020,22 +1038,35 @@ export class BundleManager {
     if (isGodPack) {
       await this.db.userPack.updateMany({
         where: {
-          userId,
+          ...subscriptionSubsidiaryWhere(userId, stripeSubscriptionId, mainPack?.stripeCustomerId),
           status: "active",
-          type: { in: ["auto_renew", "upgraded_pack"] },
-          stripeSubscriptionId: null,
         },
         data: { status: "cancelled" },
       });
-      try {
-        await this.removeDiscordRole(userId);
-      } catch {}
+      const remainingGod = await this.db.userPack.findFirst({
+        where: { userId, type: "god_pack", status: "active", expiresAt: { gt: new Date() } },
+      });
+      if (!remainingGod) {
+        try {
+          await this.removeDiscordRole(userId);
+        } catch {}
+      }
     }
 
     if (hadResourceBoost || isGodPack) {
-      try {
-        await this.downgradeUserServerResources(userId);
-      } catch {}
+      const remainingBoost = await this.db.userPack.findFirst({
+        where: {
+          userId,
+          type: { in: ["god_pack", "upgraded_pack"] },
+          status: "active",
+          expiresAt: { gt: new Date() },
+        },
+      });
+      if (!remainingBoost) {
+        try {
+          await this.downgradeUserServerResources(userId);
+        } catch {}
+      }
     }
   }
 
@@ -1123,13 +1154,18 @@ export class BundleManager {
           continue;
         }
 
-        // If subsidiary entry of an active God Pack, sync expiry instead of expiring
-        if (
-          !freshPack.stripeSubscriptionId &&
-          ["auto_renew", "upgraded_pack"].includes(freshPack.type)
-        ) {
+        // If subsidiary entry of an active God Pack subscription, sync expiry instead of expiring
+        const isSubsidiary =
+          (typeof freshPack.stripeSubscriptionId === "string" &&
+            (freshPack.stripeSubscriptionId.endsWith(":auto_renew") ||
+              freshPack.stripeSubscriptionId.endsWith(":upgraded_pack"))) ||
+          (!freshPack.stripeSubscriptionId && Boolean(freshPack.stripeCustomerId));
+        if (isSubsidiary && ["auto_renew", "upgraded_pack"].includes(freshPack.type)) {
+          const parentSubId = freshPack.stripeSubscriptionId?.replace(/:(auto_renew|upgraded_pack)$/, "");
           const userGodPack = await this.db.userPack.findFirst({
-            where: { userId: freshPack.userId, type: "god_pack", status: "active" },
+            where: parentSubId
+              ? { userId: freshPack.userId, type: "god_pack", status: "active", stripeSubscriptionId: parentSubId }
+              : { userId: freshPack.userId, type: "god_pack", status: "active" },
           });
           if (userGodPack && userGodPack.expiresAt > new Date()) {
             await this.db.userPack.update({
@@ -1157,11 +1193,11 @@ export class BundleManager {
                 });
                 if (freshPack.type === "god_pack") {
                   await this.db.userPack.updateMany({
-                    where: {
-                      userId: freshPack.userId,
-                      type: { in: ["auto_renew", "upgraded_pack"] },
-                      stripeSubscriptionId: null,
-                    },
+                    where: subscriptionSubsidiaryWhere(
+                      freshPack.userId,
+                      subId,
+                      freshPack.stripeCustomerId,
+                    ),
                     data: { status: "active", expiresAt: newExp },
                   });
                   try {
@@ -1243,15 +1279,21 @@ export class BundleManager {
     try {
       const activePacks = await this.db.userPack.findMany({
         where: { status: "active", stripeSubscriptionId: { not: null } },
-        select: { id: true, userId: true, type: true, stripeSubscriptionId: true },
+        select: { id: true, userId: true, type: true, stripeSubscriptionId: true, stripeCustomerId: true },
       });
 
       const seen = new Set<string>();
-      const unique: Array<{ id: string; userId: string; type: string; stripeSubscriptionId: string }> = [];
+      const unique: Array<{
+        id: string;
+        userId: string;
+        type: string;
+        stripeSubscriptionId: string;
+        stripeCustomerId: string | null;
+      }> = [];
       for (const p of activePacks) {
         const subId =
           typeof p.stripeSubscriptionId === "string" ? p.stripeSubscriptionId.trim() : "";
-        if (!subId || seen.has(subId)) continue;
+        if (!subId || subId.includes(":") || seen.has(subId)) continue;
         seen.add(subId);
         unique.push({ ...p, stripeSubscriptionId: subId });
       }
@@ -1296,11 +1338,11 @@ export class BundleManager {
               });
               if (pack.type === "god_pack") {
                 await this.db.userPack.updateMany({
-                  where: {
-                    userId: pack.userId,
-                    type: { in: ["auto_renew", "upgraded_pack"] },
-                    stripeSubscriptionId: null,
-                  },
+                  where: subscriptionSubsidiaryWhere(
+                    pack.userId,
+                    pack.stripeSubscriptionId,
+                    pack.stripeCustomerId,
+                  ),
                   data: { status: "active", expiresAt: periodEnd },
                 });
                 try {
