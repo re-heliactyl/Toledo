@@ -5,7 +5,7 @@ import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
 
 export const HeliactylModule = {
   name: "Daily Rewards",
-  version: "1.0.2",
+  version: "1.0.3",
   api_level: 4,
   target_platform: "10.0.0",
   description: "Core module",
@@ -480,15 +480,6 @@ class DailyRewardsManager {
         throw new DailyRewardsError("Invalid protection level", "INVALID_LEVEL");
       }
 
-      const user = await this.db.user.findUnique({
-        where: { id: userId },
-        select: { coins: true, streakProtection: true },
-      });
-
-      if (!user) {
-        throw new DailyRewardsError("User not found", "USER_NOT_FOUND");
-      }
-
       const protectionPrices: Record<ProtectionLevel, number> = {
         bronze: 100,
         silver: 250,
@@ -498,37 +489,51 @@ class DailyRewardsManager {
       const price = protectionPrices[level];
       const protectionDays = this.DAILY_REWARDS.streakProtection[level];
 
-      if (user.streakProtection >= protectionDays) {
-        throw new DailyRewardsError(
-          "You already have equal or better streak protection",
-          "ALREADY_PROTECTED",
-        );
-      }
+      const updatedUser = await this.db.$transaction(async (tx) => {
+        const purchase = await tx.user.updateMany({
+          where: {
+            id: userId,
+            coins: { gte: price },
+            streakProtection: { lt: protectionDays },
+          },
+          data: {
+            coins: { decrement: price },
+            streakProtection: protectionDays,
+          },
+        });
 
-      if (user.coins < price) {
-        throw new DailyRewardsError("Insufficient coins", "INSUFFICIENT_COINS");
-      }
+        if (purchase.count !== 1) {
+          const user = await tx.user.findUnique({
+            where: { id: userId },
+            select: { coins: true, streakProtection: true },
+          });
+          if (!user) {
+            throw new DailyRewardsError("User not found", "USER_NOT_FOUND");
+          }
+          if (user.streakProtection >= protectionDays) {
+            throw new DailyRewardsError(
+              "You already have equal or better streak protection",
+              "ALREADY_PROTECTED",
+            );
+          }
+          throw new DailyRewardsError("Insufficient coins", "INSUFFICIENT_COINS");
+        }
 
-      const updatedUser = await this.db.user.update({
-        where: { id: userId },
-        data: {
-          coins: { decrement: price },
-          streakProtection: protectionDays,
-        },
-      });
+        await tx.transaction.create({
+          data: {
+            userId,
+            type: "protection_purchase",
+            amount: -price,
+            description: `Streak Protection: ${level.toUpperCase()}`,
+            details: JSON.stringify({
+              level,
+              protectionDays,
+              timestamp: Date.now(),
+            }),
+          },
+        });
 
-      await this.db.transaction.create({
-        data: {
-          userId,
-          type: "protection_purchase",
-          amount: -price,
-          description: `Streak Protection: ${level.toUpperCase()}`,
-          details: JSON.stringify({
-            level,
-            protectionDays,
-            timestamp: Date.now(),
-          }),
-        },
+        return tx.user.findUniqueOrThrow({ where: { id: userId } });
       });
 
       return {

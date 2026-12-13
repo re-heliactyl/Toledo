@@ -14,7 +14,7 @@ const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Boosts",
-  version: "1.1.0",
+  version: "1.1.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Server resource boosts integrated with Skyport Panel v1",
@@ -630,36 +630,68 @@ class BoostManager {
 
       const extensionPrice = boostConfig.prices[additionalDuration];
 
-      const user = await this.db.user.findUnique({
-        where: { id: userId },
-        select: { coins: true },
-      });
-      const userCoins = user?.coins ?? 0;
-      if (userCoins < extensionPrice) {
-        throw new BoostError("Insufficient coins", "INSUFFICIENT_COINS");
-      }
-
       const durationInHours = Number.parseInt(additionalDuration.replace("h", ""), 10);
       const additionalMs = durationInHours * 60 * 60 * 1000;
-      const baseExpiry = boost.expiresAt?.getTime() ?? Date.now();
-      const newExpiresAt = new Date(baseExpiry + additionalMs);
-
-      const [updatedUser, updatedBoost] = await this.db.$transaction([
-        this.db.user.update({
-          where: { id: userId },
+      const { updatedUser, updatedBoost } = await this.db.$transaction(async (tx) => {
+        const debit = await tx.user.updateMany({
+          where: { id: userId, coins: { gte: extensionPrice } },
           data: { coins: { decrement: extensionPrice } },
-        }),
-        this.db.boost.update({
-          where: { id: boostId },
-          data: {
-            expiresAt: newExpiresAt,
-            durationMs: boost.durationMs + additionalMs,
-            price: boost.price + extensionPrice,
-          },
-        }),
-      ]);
+        });
+        if (debit.count !== 1) {
+          throw new BoostError("Insufficient coins", "INSUFFICIENT_COINS");
+        }
 
-      const newExpiresAtMs = updatedBoost.expiresAt?.getTime() ?? newExpiresAt.getTime();
+        const currentBoost = await tx.boost.findUnique({ where: { id: boostId } });
+        if (
+          !currentBoost ||
+          currentBoost.status !== "active" ||
+          currentBoost.serverId !== serverId ||
+          currentBoost.userId !== userId
+        ) {
+          throw new BoostError("Boost not found", "BOOST_NOT_FOUND");
+        }
+
+        const baseExpiry = currentBoost.expiresAt?.getTime() ?? Date.now();
+        const extension = await tx.boost.updateMany({
+          where: {
+            id: boostId,
+            userId,
+            serverId,
+            status: "active",
+            expiresAt: currentBoost.expiresAt,
+          },
+          data: {
+            expiresAt: new Date(baseExpiry + additionalMs),
+            durationMs: { increment: additionalMs },
+            price: { increment: extensionPrice },
+          },
+        });
+        if (extension.count !== 1) {
+          throw new BoostError("Boost not found", "BOOST_NOT_FOUND");
+        }
+
+        await tx.transaction.create({
+          data: {
+            userId,
+            type: "boost_extend",
+            amount: -extensionPrice,
+            description: `Boost Extend: ${currentBoost.boostType} (+${additionalDuration})`,
+            details: JSON.stringify({
+              boostType: currentBoost.boostType,
+              additionalDuration,
+              newExpiresAt: baseExpiry + additionalMs,
+              price: extensionPrice,
+            }),
+          },
+        });
+
+        return {
+          updatedUser: await tx.user.findUniqueOrThrow({ where: { id: userId } }),
+          updatedBoost: await tx.boost.findUniqueOrThrow({ where: { id: boostId } }),
+        };
+      });
+
+      const newExpiresAtMs = updatedBoost.expiresAt?.getTime();
       const formattedBoost: FormattedActiveBoost = {
         ...updatedBoost,
         appliedAt: updatedBoost.appliedAt?.getTime(),
@@ -671,13 +703,6 @@ class BoostManager {
         },
         initialResources: parseLimits(updatedBoost.initialLimits),
       };
-
-      await this.logBoostActivity(userId, serverId, "extended", {
-        boostType: updatedBoost.boostType,
-        additionalDuration,
-        newExpiresAt: newExpiresAtMs,
-        price: extensionPrice,
-      });
 
       return {
         boost: formattedBoost,
@@ -891,10 +916,6 @@ class BoostManager {
         walletType = "boost_purchase";
         walletAmount = -(details.price || 0);
         walletDesc = `Boost: ${details.boostType} (${details.duration})`;
-      } else if (type === "extended") {
-        walletType = "boost_extend";
-        walletAmount = -(details.price || 0);
-        walletDesc = `Boost Extend: ${details.boostType} (+${details.additionalDuration})`;
       } else if (
         type === "cancelled" ||
         type === "scheduled_cancelled" ||
