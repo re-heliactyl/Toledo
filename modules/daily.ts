@@ -126,7 +126,7 @@ class DailyRewardsError extends Error {
   }
 }
 
-class DailyRewardsManager {
+export class DailyRewardsManager {
   private readonly db: PrismaClient;
   readonly DAILY_REWARDS: DailyRewardsConfig;
 
@@ -238,6 +238,7 @@ class DailyRewardsManager {
       }
 
       const daysSinceLastClaim = this.calculateDaysSinceLastClaim(lastClaimTimestamp);
+      const missedDays = daysSinceLastClaim - this.DAILY_REWARDS.maxStreakGap;
 
       let newStreak = 0;
       let streakMaintained = false;
@@ -247,16 +248,11 @@ class DailyRewardsManager {
       if (lastClaimTimestamp === 0 || daysSinceLastClaim <= this.DAILY_REWARDS.maxStreakGap) {
         newStreak = streakInfo.currentStreak + 1;
         streakMaintained = true;
-      } else if (streakProtectionRemaining > 0) {
-        if (daysSinceLastClaim <= streakProtectionRemaining) {
-          newStreak = streakInfo.currentStreak + 1;
-          streakMaintained = true;
-          streakProtectionUsed = true;
-          streakProtectionRemaining--;
-        } else {
-          newStreak = 1;
-          streakMaintained = false;
-        }
+      } else if (streakProtectionRemaining > 0 && missedDays <= streakProtectionRemaining) {
+        newStreak = streakInfo.currentStreak + 1;
+        streakMaintained = true;
+        streakProtectionUsed = true;
+        streakProtectionRemaining -= missedDays;
       } else {
         newStreak = 1;
         streakMaintained = false;
@@ -435,6 +431,7 @@ class DailyRewardsManager {
       : 0;
     const canClaim = lastClaimTimestamp !== today;
     const daysSinceLastClaim = this.calculateDaysSinceLastClaim(lastClaimTimestamp);
+    const missedDays = daysSinceLastClaim - this.DAILY_REWARDS.maxStreakGap;
 
     let projectedStreak = 0;
     let streakWillMaintain = false;
@@ -443,7 +440,7 @@ class DailyRewardsManager {
     if (lastClaimTimestamp === 0 || daysSinceLastClaim <= this.DAILY_REWARDS.maxStreakGap) {
       projectedStreak = streakInfo.currentStreak + 1;
       streakWillMaintain = true;
-    } else if (streakInfo.streakProtection > 0 && daysSinceLastClaim <= streakInfo.streakProtection) {
+    } else if (streakInfo.streakProtection > 0 && missedDays <= streakInfo.streakProtection) {
       projectedStreak = streakInfo.currentStreak + 1;
       streakWillMaintain = true;
       willUseProtection = true;
