@@ -82,12 +82,12 @@ class StakingError extends Error {
   }
 }
 
-class StakingManager {
+export class StakingManager {
   private readonly db: PrismaClient;
   readonly STAKING_PLANS: Record<string, StakingPlan>;
   private readonly REWARDS_INTERVAL_MS: number;
 
-  constructor(db: PrismaClient) {
+  constructor(db: PrismaClient, options: { startProcessor?: boolean } = {}) {
     this.db = db;
 
     // Define staking plans with increasing rates
@@ -135,7 +135,9 @@ class StakingManager {
     };
 
     this.REWARDS_INTERVAL_MS = 24 * 60 * 60 * 1000;
-    this.startDailyRewardsProcessor();
+    if (options.startProcessor !== false) {
+      this.startDailyRewardsProcessor();
+    }
   }
 
   startDailyRewardsProcessor(): void {
@@ -165,19 +167,23 @@ class StakingManager {
           const now = new Date();
           const lastRewardAt = new Date(stake.lastRewardAt);
           const timeSinceLastReward = now.getTime() - lastRewardAt.getTime();
+          const daysElapsed = Math.floor(timeSinceLastReward / this.REWARDS_INTERVAL_MS);
 
-          if (timeSinceLastReward >= 24 * 60 * 60 * 1000) {
+          if (daysElapsed >= 1) {
             const plan = this.STAKING_PLANS[stake.planId];
             if (!plan) continue;
 
             const dailyRate = plan.apy / 365 / 100;
-            const dailyReward = stake.amount * dailyRate;
+            const reward = stake.amount * dailyRate * daysElapsed;
+            const nextLastRewardAt = new Date(
+              lastRewardAt.getTime() + daysElapsed * this.REWARDS_INTERVAL_MS,
+            );
 
-            await this.db.stake.update({
-              where: { id: stake.id },
+            await this.db.stake.updateMany({
+              where: { id: stake.id, status: "active", lastRewardAt: stake.lastRewardAt },
               data: {
-                accruedRewards: { increment: dailyReward },
-                lastRewardAt: now,
+                accruedRewards: { increment: reward },
+                lastRewardAt: nextLastRewardAt,
               },
             });
           }
@@ -272,11 +278,24 @@ class StakingManager {
       throw new StakingError("Invalid staking plan", "INVALID_PLAN");
     }
 
+    const now = new Date();
     const createdAtTime = stake.createdAt.getTime();
     const isEarlyWithdrawal =
-      plan.minDuration > 0 && Date.now() < createdAtTime + plan.minDuration;
+      plan.minDuration > 0 && now.getTime() < createdAtTime + plan.minDuration;
 
-    let totalReward = stake.amount + stake.accruedRewards;
+    const lastRewardAt = new Date(stake.lastRewardAt);
+    const unsettledDays = Math.max(
+      0,
+      Math.floor((now.getTime() - lastRewardAt.getTime()) / this.REWARDS_INTERVAL_MS),
+    );
+    const dailyRate = plan.apy / 365 / 100;
+    const unsettledRewards = stake.amount * dailyRate * unsettledDays;
+    const totalAccruedRewards = stake.accruedRewards + unsettledRewards;
+    const nextLastRewardAt = new Date(
+      lastRewardAt.getTime() + unsettledDays * this.REWARDS_INTERVAL_MS,
+    );
+
+    let totalReward = stake.amount + totalAccruedRewards;
     let penalty = 0;
 
     if (isEarlyWithdrawal) {
@@ -286,10 +305,12 @@ class StakingManager {
 
     const { updatedUser, updatedStake } = await this.db.$transaction(async (tx) => {
       const stakeUpdate = await tx.stake.updateMany({
-        where: { id: stakeId, status: "active" },
+        where: { id: stakeId, status: "active", lastRewardAt: stake.lastRewardAt },
         data: {
           status: "completed",
-          claimedAt: new Date(),
+          claimedAt: now,
+          accruedRewards: totalAccruedRewards,
+          lastRewardAt: nextLastRewardAt,
           returnedAmount: Math.floor(totalReward),
           penalty,
         },
@@ -318,12 +339,12 @@ class StakingManager {
     await this.logWalletTransaction(
       userId,
       "stake_claim",
-      `Claimed Stake (Reward: ${stake.accruedRewards.toFixed(2)})`,
+      `Claimed Stake (Reward: ${totalAccruedRewards.toFixed(2)})`,
       Math.floor(totalReward),
       {
         stakeId,
         amount: stake.amount,
-        rewards: stake.accruedRewards,
+        rewards: totalAccruedRewards,
         penalty,
         totalReturned: totalReward,
       },
