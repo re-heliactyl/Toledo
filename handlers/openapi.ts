@@ -41,6 +41,7 @@
  
  export type RouteParams = NonNullable<RouteConfig['request']>['params'];
  export type RouteQuery = NonNullable<RouteConfig['request']>['query'];
+ export type RequestContentType = 'application/json' | 'application/x-www-form-urlencoded' | 'multipart/form-data' | 'text/plain';
  
  export interface EndpointDefinition {
    method: HttpMethod;
@@ -50,7 +51,7 @@
    params?: RouteParams;
    query?: RouteQuery;
    body?: ZodTypeAny;
-   bodyContentType?: 'application/json' | 'multipart/form-data' | 'text/plain';
+   bodyContentType?: RequestContentType | RequestContentType[];
    bodyRequired?: boolean;
    successStatus?: 200 | 201 | 204 | 302;
    successContentType?: 'application/json' | 'text/html' | 'application/octet-stream' | 'text/event-stream';
@@ -102,7 +103,7 @@
   { method: 'get', path: '/auth/desktop/start', tag: 'Auth', summary: 'Start browser-mediated desktop authentication flow', query: schemas.desktopAuthStartQuery, successStatus: 302 },
   { method: 'get', path: '/auth/desktop/passkey', tag: 'Auth', summary: 'Render WebAuthn passkey prompt for desktop authentication', successContentType: 'text/html' },
   { method: 'get', path: '/auth/desktop/complete', tag: 'Auth', summary: 'Render explicit desktop authentication consent page', successContentType: 'text/html' },
-  { method: 'post', path: '/auth/desktop/complete', tag: 'Auth', summary: 'Confirm desktop authentication consent and redirect to local callback', body: schemas.desktopAuthConsent, successStatus: 302 },
+  { method: 'post', path: '/auth/desktop/complete', tag: 'Auth', summary: 'Confirm desktop authentication consent and redirect to local callback', body: schemas.desktopAuthConsent, bodyContentType: ['application/json', 'application/x-www-form-urlencoded'], successStatus: 302 },
   { method: 'get', path: '/auth/desktop/error', tag: 'Auth', summary: 'Forward desktop authentication error to local callback', query: schemas.desktopAuthErrorQuery, successStatus: 302 },
   { method: 'post', path: '/api/v5/auth/desktop/exchange', tag: 'Auth', summary: 'Exchange desktop one-time code for an authenticated session', body: schemas.desktopAuthExchange, bodyRequired: true },
    { method: 'post', path: '/api/user/logout', tag: 'Auth', summary: 'Logout and terminate active session', security: 'sessionAuth' },
@@ -354,14 +355,11 @@
    }
    if (ep.body) {
      const contentType = ep.bodyContentType || 'application/json';
+     const contentTypes = Array.isArray(contentType) ? contentType : [contentType];
      const isRequired = ep.bodyRequired !== undefined ? ep.bodyRequired : !(ep.body instanceof z.ZodDefault);
      requestDef.body = {
        required: isRequired,
-       content: {
-         [contentType]: {
-           schema: ep.body
-         }
-       }
+       content: Object.fromEntries(contentTypes.map((type) => [type, { schema: ep.body }]))
      };
    }
  

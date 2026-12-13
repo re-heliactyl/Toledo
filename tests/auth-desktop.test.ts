@@ -44,7 +44,7 @@ interface TokenRecord {
 }
 
 assert.strictEqual(authDesktopModule.HeliactylModule.name, "Desktop Authentication");
-assert.strictEqual(authDesktopModule.HeliactylModule.version, "1.0.0");
+assert.strictEqual(authDesktopModule.HeliactylModule.version, "1.0.1");
 
 (async () => {
   const routes: Record<string, RouteHandler> = {};

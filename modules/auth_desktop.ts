@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { urlencoded } from "express";
 import type { Application, NextFunction, Request, Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import loadConfig from "../handlers/config.ts";
@@ -19,7 +20,7 @@ const DESKTOP_CODE_TTL_MS = 2 * 60 * 1000;
 
 export const HeliactylModule = {
   name: "Desktop Authentication",
-  version: "1.0.0",
+  version: "1.0.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Browser-mediated PKCE authentication handoff for native desktop clients",
@@ -780,6 +781,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   // Finalize browser authentication after explicit POST consent and issue a short-lived PKCE-bound one-time code
   app.post(
     "/auth/desktop/complete",
+    urlencoded({ extended: false, limit: "1kb", parameterLimit: 1 }),
     validate(schemas.desktopAuthConsent),
     async (req: Request, res: Response) => {
       const typedReq = req as DesktopRequest;
