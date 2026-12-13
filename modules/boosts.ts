@@ -1,5 +1,5 @@
 import type { Application, NextFunction, Request, Response } from "express";
-import type { PrismaClient } from "../generated/sqlite-client/index.js";
+import type { Boost, PrismaClient } from "../generated/sqlite-client/index.js";
 import loadConfig from "../handlers/config.ts";
 import getPteroUser from "../handlers/getPteroUser.ts";
 import { validate, schemas } from "../handlers/validate.ts";
@@ -14,7 +14,7 @@ const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Boosts",
-  version: "1.1.1",
+  version: "1.1.2",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Server resource boosts integrated with Skyport Panel v1",
@@ -59,6 +59,54 @@ interface BoostLimits {
   memory: number;
   cpu: number;
   disk: number;
+}
+
+interface BoostAllocationSnapshot extends BoostLimits {
+  baseLimits?: BoostLimits;
+  cancellationRefund?: number;
+}
+
+const serverMutations = new Map<string, Promise<void>>();
+
+function isBoostLimits(value: unknown): value is BoostLimits {
+  if (!value || typeof value !== "object") return false;
+  const limits = value as Record<string, unknown>;
+  return [limits.memory, limits.cpu, limits.disk].every(
+    (limit) => typeof limit === "number" && Number.isFinite(limit) && limit >= 0,
+  );
+}
+
+function parseAllocationSnapshot(raw: string | null): BoostAllocationSnapshot {
+  const snapshot: unknown = JSON.parse(raw || "null");
+  if (!isBoostLimits(snapshot)) {
+    throw new BoostError("Invalid boost allocation snapshot", "INVALID_ALLOCATION_STATE");
+  }
+  const metadata = snapshot as BoostLimits & Record<string, unknown>;
+  if (metadata.baseLimits !== undefined && !isBoostLimits(metadata.baseLimits)) {
+    throw new BoostError("Invalid boost base allocation", "INVALID_ALLOCATION_STATE");
+  }
+  if (metadata.cancellationRefund !== undefined &&
+      (typeof metadata.cancellationRefund !== "number" ||
+       !Number.isSafeInteger(metadata.cancellationRefund) || metadata.cancellationRefund < 0)) {
+    throw new BoostError("Invalid boost refund", "INVALID_ALLOCATION_STATE");
+  }
+  return {
+    memory: snapshot.memory,
+    cpu: snapshot.cpu,
+    disk: snapshot.disk,
+    ...(isBoostLimits(metadata.baseLimits) ? { baseLimits: metadata.baseLimits } : {}),
+    ...(typeof metadata.cancellationRefund === "number"
+      ? { cancellationRefund: metadata.cancellationRefund }
+      : {}),
+  };
+}
+
+function addBoostDeltas(baseLimits: BoostLimits, boosts: Boost[]): BoostLimits {
+  return boosts.reduce((limits, boost) => ({
+    memory: limits.memory + boost.memoryDelta,
+    cpu: limits.cpu + boost.cpuDelta,
+    disk: limits.disk + boost.diskDelta,
+  }), { ...baseLimits });
 }
 
 interface BoostTypeConfig {
@@ -174,11 +222,11 @@ class BoostError extends Error {
   }
 }
 
-class BoostManager {
+export class BoostManager {
   private readonly db: PrismaClient;
   readonly BOOST_TYPES: Record<string, BoostTypeConfig>;
 
-  constructor(db: PrismaClient) {
+  constructor(db: PrismaClient, options: { startChecker?: boolean } = {}) {
     this.db = db;
 
     this.BOOST_TYPES = {
@@ -274,7 +322,101 @@ class BoostManager {
       },
     };
 
-    void this.initializeBoostChecker();
+    if (options.startChecker !== false) void this.initializeBoostChecker();
+  }
+
+  private async withServerMutation<T>(serverId: string, mutate: () => Promise<T>): Promise<T> {
+    const previous = serverMutations.get(serverId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => { release = resolve; });
+    const queued = previous.then(() => current);
+    serverMutations.set(serverId, queued);
+    await previous;
+    try {
+      return await mutate();
+    } finally {
+      release();
+      if (serverMutations.get(serverId) === queued) serverMutations.delete(serverId);
+    }
+  }
+
+  private async getServerAllocation(serverId: string): Promise<{
+    boosts: Boost[];
+    baseLimits: BoostLimits | undefined;
+  }> {
+    const boosts = await this.db.boost.findMany({
+      where: { serverId, status: { in: ["active", "applying", "cancelling"] } },
+      orderBy: [{ appliedAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+    });
+    const snapshots = boosts.map((boost) => parseAllocationSnapshot(boost.initialLimits));
+    return {
+      boosts,
+      baseLimits: snapshots.find((snapshot) => snapshot.baseLimits)?.baseLimits ??
+        (snapshots[0] ? parseLimits(boosts[0].initialLimits) : undefined),
+    };
+  }
+
+  private async reconcileServerBoosts(serverId: string): Promise<boolean> {
+    const { boosts, baseLimits } = await this.getServerAllocation(serverId);
+    if (!boosts.length || !baseLimits) return true;
+    const now = new Date();
+    const remaining = boosts.filter((boost) => boost.status !== "cancelling" &&
+      boost.expiresAt !== null && boost.expiresAt > now);
+    const clampedBase = await this.clampRevertResourcesToQuota(boosts[0].userId, serverId, baseLimits);
+    await this.db.$transaction(async (tx) => {
+      for (const boost of boosts) {
+        await tx.boost.update({
+          where: { id: boost.id },
+          data: { initialLimits: JSON.stringify({
+            ...parseAllocationSnapshot(boost.initialLimits),
+            baseLimits: clampedBase,
+          }) },
+        });
+      }
+    });
+    if (!await this.updateServerResources(serverId, addBoostDeltas(clampedBase, remaining))) {
+      return false;
+    }
+    await this.db.$transaction(async (tx) => {
+      for (const boost of boosts) {
+        if (boost.status === "cancelling") {
+          const refundAmount = parseAllocationSnapshot(boost.initialLimits).cancellationRefund;
+          if (refundAmount === undefined) {
+            throw new BoostError("Missing pending boost refund", "INVALID_ALLOCATION_STATE");
+          }
+          const claimed = await tx.boost.updateMany({
+            where: { id: boost.id, status: "cancelling" },
+            data: { status: "cancelled" },
+          });
+          if (claimed.count === 1 && refundAmount > 0) {
+            await tx.user.update({
+              where: { id: boost.userId },
+              data: { coins: { increment: refundAmount } },
+            });
+            await tx.transaction.create({
+              data: {
+                userId: boost.userId,
+                type: "boost_refund",
+                amount: refundAmount,
+                description: `Boost Refund: ${boost.boostType}`,
+                details: JSON.stringify({ boostType: boost.boostType, duration: boost.duration, refundAmount }),
+              },
+            });
+          }
+        } else if (!remaining.includes(boost)) {
+          await tx.boost.updateMany({
+            where: { id: boost.id, status: boost.status },
+            data: { status: "expired" },
+          });
+        } else if (boost.status === "applying") {
+          await tx.boost.updateMany({
+            where: { id: boost.id, status: "applying" },
+            data: { status: "active" },
+          });
+        }
+      }
+    });
+    return true;
   }
 
   async initializeBoostChecker(): Promise<void> {
@@ -291,34 +433,19 @@ class BoostManager {
     try {
       const expiredBoosts = await this.db.boost.findMany({
         where: {
-          status: "active",
-          expiresAt: { lt: new Date() },
+          OR: [
+            { status: "active", expiresAt: { lte: new Date() } },
+            { status: { in: ["applying", "cancelling"] } },
+          ],
         },
       });
 
-      for (const boost of expiredBoosts) {
-        const initialResources = parseLimits(boost.initialLimits);
-        const clampedResources = await this.clampRevertResourcesToQuota(
-          boost.userId,
-          boost.serverId,
-          initialResources,
-        );
-        await this.revertServerResources(boost.serverId, clampedResources);
-
-        await this.db.boost.update({
-          where: { id: boost.id },
-          data: { status: "expired" },
-        });
-
-        await this.logBoostActivity(boost.userId, boost.serverId, "expired", {
-          boostType: boost.boostType,
-          duration: boost.duration,
-          resources: {
-            memory: boost.memoryDelta,
-            cpu: boost.cpuDelta,
-            disk: boost.diskDelta,
-          },
-        });
+      for (const serverId of new Set(expiredBoosts.map((boost) => boost.serverId))) {
+        try {
+          await this.withServerMutation(serverId, () => this.reconcileServerBoosts(serverId));
+        } catch (err: unknown) {
+          console.error(`[BOOST] Error reconciling server ${serverId}:`, err);
+        }
       }
     } catch (err: unknown) {
       console.error("[BOOST] Error in checkExpiredBoosts:", err);
@@ -341,6 +468,7 @@ class BoostManager {
     for (const boost of boosts) {
       formattedBoosts[boost.id] = {
         ...boost,
+        initialLimits: JSON.stringify(parseLimits(boost.initialLimits)),
         appliedAt: boost.appliedAt?.getTime(),
         expiresAt: boost.expiresAt?.getTime(),
         appliedChange: {
@@ -371,6 +499,7 @@ class BoostManager {
       }
       userBoosts[boost.serverId][boost.id] = {
         ...boost,
+        initialLimits: JSON.stringify(parseLimits(boost.initialLimits)),
         appliedAt: boost.appliedAt?.getTime(),
         expiresAt: boost.expiresAt?.getTime(),
         appliedChange: {
@@ -392,6 +521,19 @@ class BoostManager {
     boostType: string,
     duration: string,
     options: ApplyBoostOptions = {},
+  ): Promise<{ boost: FormattedActiveBoost; newBalance: number }> {
+    return this.withServerMutation(serverId, () => this.applyBoostUnlocked(
+      userId, serverId, serverAttributes, boostType, duration, options,
+    ));
+  }
+
+  private async applyBoostUnlocked(
+    userId: string,
+    serverId: string,
+    serverAttributes: ServerAttributesForBoost,
+    boostType: string,
+    duration: string,
+    options: ApplyBoostOptions,
   ): Promise<{ boost: FormattedActiveBoost; newBalance: number }> {
     const skipCharge = options.skipCharge === true;
     try {
@@ -418,11 +560,15 @@ class BoostManager {
         }
       }
 
+      if (!await this.reconcileServerBoosts(serverId)) {
+        throw new BoostError("Pending boost resources could not be reconciled", "UPDATE_FAILED");
+      }
+
       const activeTypeBoost = await this.db.boost.findFirst({
         where: {
           serverId,
           boostType,
-          status: "active",
+          status: { in: ["active", "applying", "cancelling"] },
         },
       });
 
@@ -430,11 +576,17 @@ class BoostManager {
         throw new BoostError("Server already has this boost type active", "BOOST_ALREADY_ACTIVE");
       }
 
-      const initialLimits = serverAttributes.limits;
+      const allocation = await this.getServerAllocation(serverId);
+      const rawServer = await skyport.application.servers.get(serverId);
+      const currentLimits = adaptApplicationServer(rawServer).attributes.limits;
+      const baseLimits = await this.clampRevertResourcesToQuota(
+        userId, serverId, allocation.baseLimits ?? currentLimits,
+      );
+      const initialLimits = addBoostDeltas(baseLimits, allocation.boosts);
       const appliedChange: BoostLimits = {
-        memory: Math.floor(initialLimits.memory * boostConfig.resourceMultiplier.ram) - initialLimits.memory,
-        cpu: Math.floor(initialLimits.cpu * boostConfig.resourceMultiplier.cpu) - initialLimits.cpu,
-        disk: Math.floor(initialLimits.disk * boostConfig.resourceMultiplier.disk) - initialLimits.disk,
+        memory: Math.floor(baseLimits.memory * boostConfig.resourceMultiplier.ram) - baseLimits.memory,
+        cpu: Math.floor(baseLimits.cpu * boostConfig.resourceMultiplier.cpu) - baseLimits.cpu,
+        disk: Math.floor(baseLimits.disk * boostConfig.resourceMultiplier.disk) - baseLimits.disk,
       };
 
       const durationInHours = Number.parseInt(duration.replace("h", ""), 10);
@@ -469,19 +621,19 @@ class BoostManager {
             duration,
             durationMs,
             price: boostConfig.prices[duration],
-            status: "active",
+            status: "applying",
             appliedAt: new Date(),
             expiresAt: new Date(Date.now() + durationMs),
             memoryDelta: appliedChange.memory,
             cpuDelta: appliedChange.cpu,
             diskDelta: appliedChange.disk,
-            initialLimits: JSON.stringify(initialLimits),
+            initialLimits: JSON.stringify({ ...initialLimits, baseLimits }),
           },
         });
         return { nextUser, createdBoost };
       });
 
-      const success = await this.updateServerResources(serverId, newLimits);
+      const success = await this.reconcileServerBoosts(serverId);
 
       if (!success) {
         await this.db.$transaction([
@@ -498,6 +650,8 @@ class BoostManager {
 
       const formattedBoost: FormattedActiveBoost = {
         ...boost,
+        status: "active",
+        initialLimits: JSON.stringify(initialLimits),
         appliedAt: appliedAtMs,
         expiresAt: expiresAtMs,
         appliedChange,
@@ -531,12 +685,20 @@ class BoostManager {
     serverId: string,
     boostId: string,
   ): Promise<{ refundAmount: number; newBalance: number }> {
+    return this.withServerMutation(serverId, () => this.cancelBoostUnlocked(userId, serverId, boostId));
+  }
+
+  private async cancelBoostUnlocked(
+    userId: string,
+    serverId: string,
+    boostId: string,
+  ): Promise<{ refundAmount: number; newBalance: number }> {
     try {
       const boost = await this.db.boost.findUnique({
         where: { id: boostId },
       });
 
-      if (!boost || boost.status !== "active" || boost.serverId !== serverId) {
+      if (!boost || !["active", "cancelling"].includes(boost.status) || boost.serverId !== serverId) {
         throw new BoostError("Boost not found", "BOOST_NOT_FOUND");
       }
 
@@ -551,49 +713,35 @@ class BoostManager {
       const remaining = Math.max(0, total - elapsed);
 
       const refundPercent = total > 0 ? (remaining / total) * 0.5 : 0;
-      const refundAmount = Math.floor(boost.price * refundPercent);
-
-      // Revert server resources before committing cancellation/refund so a Skyport error keeps the boost active for retry
-      const initialResources = parseLimits(boost.initialLimits);
-      const clampedResources = await this.clampRevertResourcesToQuota(
-        userId,
-        serverId,
-        initialResources,
-      );
-      const reverted = await this.revertServerResources(serverId, clampedResources);
+      const snapshot = parseAllocationSnapshot(boost.initialLimits);
+      const refundAmount = snapshot.cancellationRefund ?? Math.floor(boost.price * refundPercent);
+      if (boost.status === "active") {
+        const allocation = await this.getServerAllocation(serverId);
+        await this.db.$transaction(async (tx) => {
+          for (const activeBoost of allocation.boosts) {
+            await tx.boost.update({
+              where: { id: activeBoost.id },
+              data: { initialLimits: JSON.stringify({
+                ...parseAllocationSnapshot(activeBoost.initialLimits),
+                baseLimits: allocation.baseLimits,
+                ...(activeBoost.id === boostId ? { cancellationRefund: refundAmount } : {}),
+              }), ...(activeBoost.id === boostId ? { status: "cancelling" } : {}) },
+            });
+          }
+        });
+      }
+      const reverted = await this.reconcileServerBoosts(serverId);
       if (!reverted) {
         throw new BoostError("Failed to revert server resources", "UPDATE_FAILED");
       }
-
-      // Atomically claim cancellation before refunding so concurrent calls cannot double-refund
-      const updatedUser = await this.db.$transaction(async (tx) => {
-        const claimed = await tx.boost.updateMany({
-          where: { id: boostId, userId, status: "active" },
-          data: { status: "cancelled" },
-        });
-        if (claimed.count !== 1) {
-          throw new BoostError("Boost already cancelled or expired", "BOOST_NOT_FOUND");
-        }
-        return tx.user.update({
-          where: { id: userId },
-          data: { coins: { increment: refundAmount } },
-        });
-      });
-
-      await this.logBoostActivity(userId, serverId, "cancelled", {
-        boostType: boost.boostType,
-        duration: boost.duration,
-        refundAmount,
-        resources: {
-          memory: boost.memoryDelta,
-          cpu: boost.cpuDelta,
-          disk: boost.diskDelta,
-        },
+      const updatedUser = await this.db.user.findUnique({
+        where: { id: userId },
+        select: { coins: true },
       });
 
       return {
         refundAmount,
-        newBalance: updatedUser.coins,
+        newBalance: updatedUser?.coins ?? 0,
       };
     } catch (err: unknown) {
       if (err instanceof BoostError) {
@@ -605,6 +753,17 @@ class BoostManager {
   }
 
   async extendBoost(
+    userId: string,
+    serverId: string,
+    boostId: string,
+    additionalDuration: string,
+  ): Promise<{ boost: FormattedActiveBoost; newBalance: number }> {
+    return this.withServerMutation(serverId, () => this.extendBoostUnlocked(
+      userId, serverId, boostId, additionalDuration,
+    ));
+  }
+
+  private async extendBoostUnlocked(
     userId: string,
     serverId: string,
     boostId: string,
@@ -694,6 +853,7 @@ class BoostManager {
       const newExpiresAtMs = updatedBoost.expiresAt?.getTime();
       const formattedBoost: FormattedActiveBoost = {
         ...updatedBoost,
+        initialLimits: JSON.stringify(parseLimits(updatedBoost.initialLimits)),
         appliedAt: updatedBoost.appliedAt?.getTime(),
         expiresAt: newExpiresAtMs,
         appliedChange: {
@@ -994,8 +1154,7 @@ class BoostManager {
       const activeBoosts = await this.db.boost.findMany({
         where: {
           userId,
-          status: "active",
-          expiresAt: { gt: new Date() },
+          status: { in: ["active", "cancelling"] },
         },
         select: { serverId: true, memoryDelta: true, diskDelta: true, cpuDelta: true },
       });
@@ -1042,20 +1201,7 @@ class BoostManager {
       };
     } catch (err: unknown) {
       console.error("[BOOST] Error clamping revert resources to quota:", err);
-      return initialLimits;
-    }
-  }
-
-  async revertServerResources(serverId: string, initialLimits: BoostLimits): Promise<boolean> {
-    try {
-      return await this.updateServerResources(serverId, {
-        memory: initialLimits.memory,
-        cpu: initialLimits.cpu,
-        disk: initialLimits.disk,
-      });
-    } catch (err: unknown) {
-      console.error("[BOOST] Error reverting server resources:", err);
-      return false;
+      throw err;
     }
   }
 }
