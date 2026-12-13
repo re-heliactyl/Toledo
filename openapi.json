@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Heliactyl Next API",
-    "version": "11.1.0",
+    "version": "11.1.1",
     "description": "Official API specification for Heliactyl Next (Toledo on Skyport Panel v1).",
     "contact": {
       "name": "Heliactyl Next",
@@ -3803,6 +3803,20 @@
           "required": true,
           "content": {
             "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "nonce": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "nonce"
+                ]
+              }
+            },
+            "application/x-www-form-urlencoded": {
               "schema": {
                 "type": "object",
                 "properties": {
