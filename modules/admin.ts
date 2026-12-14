@@ -65,7 +65,7 @@ const settings = loadConfig("./config.toml") as AdminSettings;
 
 export const HeliactylModule = {
   name: "Admin",
-  version: "1.2.1",
+  version: "1.2.2",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Administrative API module integrated with Skyport Panel v1",
@@ -75,6 +75,7 @@ export const HeliactylModule = {
     url: "https://ether.pizza",
   },
   contributors: [
+    { name: "achul123", email: "achul123@users.noreply.github.com", url: "https://github.com/achul123" },
     {
       name: "aachul123",
       email: "ludo@overnode.fr",
@@ -1633,7 +1634,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
   });
 
   // Get multiple users' coins in bulk (MUST be before /api/users/:id/coins)
-  app.get("/api/users/bulk/coins", validate(schemas.emptyPayload, "query"), async (req: Request, res: Response) => {
+  app.get("/api/users/bulk/coins", validate(schemas.bulkUserQuery, "query"), async (req: Request, res: Response) => {
     if (!(await authz.getAdminStatus(req as unknown as AuthzRequest))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -1674,7 +1675,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
   });
 
   // Get multiple users' resources in bulk (MUST be before /api/users/:id/resources)
-  app.get("/api/users/bulk/resources", validate(schemas.emptyPayload, "query"), async (req: Request, res: Response) => {
+  app.get("/api/users/bulk/resources", validate(schemas.bulkUserQuery, "query"), async (req: Request, res: Response) => {
     if (!(await authz.getAdminStatus(req as unknown as AuthzRequest))) {
       return res.status(403).json({ error: "Unauthorized" });
     }
@@ -1719,7 +1720,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     }
   });
 
-  app.get("/api/users/bulk/ban-status", validate(schemas.emptyPayload, "query"), async (req: Request, res: Response) => {
+  app.get("/api/users/bulk/ban-status", validate(schemas.bulkUserQuery, "query"), async (req: Request, res: Response) => {
     if (!(await authz.getAdminStatus(req as unknown as AuthzRequest))) {
       return res.status(403).json({ error: "Unauthorized" });
     }

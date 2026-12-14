@@ -290,6 +290,20 @@ const pushPreferenceFields = {
 };
 
 export const schemas = {
+  ticketListQuery: z.object({
+    page: z.string().optional(),
+    per_page: z.string().optional(),
+    query: z.string().optional(),
+    status: z.string().optional(),
+    priority: z.string().optional(),
+    category: z.string().optional(),
+  }),
+  bulkUserQuery: z.object({ ids: z.string().min(1) }),
+  serverLogsQuery: z.object({
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+  }),
+  pluginPlatformQuery: z.object({ platform: z.string().optional() }),
   // Store purchases
   storeBuy: z.object({
     resourceType: z.enum(["ram", "disk", "cpu", "servers"], { error: "Invalid resource type. Must be: ram, disk, cpu, or servers" }),

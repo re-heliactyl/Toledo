@@ -158,7 +158,7 @@ function logTicket(action: string, message: string): void {
 /* Ensure platform release target is met */
 export const HeliactylModule = {
   name: "Support Tickets",
-  version: "1.2.0",
+  version: "1.2.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Support ticket system integrated with Skyport Panel v1",
@@ -167,6 +167,7 @@ export const HeliactylModule = {
     email: "me@ether.pizza",
     url: "https://ether.pizza",
   },
+  contributors: [{ name: "achul123", email: "achul123@users.noreply.github.com", url: "https://github.com/achul123" }],
   dependencies: [],
   permissions: [],
   routes: [],
@@ -457,7 +458,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   // Get all tickets (admin only) with pagination
   app.get(
     "/api/tickets/all",
-    validate(schemas.emptyPayload, "query"),
+    validate(schemas.ticketListQuery, "query"),
     async (req: Request, res: Response) => {
       if (!(await checkAdmin(req, res, settings, db))) {
         return res.status(403).json({ error: "Unauthorized" });
@@ -517,7 +518,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   // Get user's tickets with pagination
   app.get(
     "/api/tickets",
-    validate(schemas.emptyPayload, "query"),
+    validate(schemas.ticketListQuery, "query"),
     async (req: Request, res: Response) => {
       const authReq = req as unknown as AuthzRequest;
       if (!authz.hasUserSession(authReq)) return res.status(401).json({ error: "Unauthorized" });

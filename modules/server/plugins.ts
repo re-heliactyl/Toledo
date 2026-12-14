@@ -18,7 +18,7 @@ import {
 /* --------------------------------------------- */
 export const HeliactylModule = {
   name: "Server -> Plugins",
-  version: "1.1.0",
+  version: "1.1.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Spigot and Modrinth plugin discovery, scan, and direct installation via Skyport",
@@ -28,6 +28,7 @@ export const HeliactylModule = {
     url: "https://ether.pizza",
   },
   contributors: [
+    { name: "achul123", email: "achul123@users.noreply.github.com", url: "https://github.com/achul123" },
     {
       name: "aachul123",
       email: "ludo@overnode.fr",
@@ -214,7 +215,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   });
 
   // GET /api/plugins/categories - List plugin categories
-  router.get("/plugins/categories", validate(schemas.emptyPayload, "query"), async (req: Request, res: Response) => {
+  router.get("/plugins/categories", validate(schemas.pluginPlatformQuery, "query"), async (req: Request, res: Response) => {
     const platform = String(req.query.platform || "spigot");
 
     if (!PLATFORMS.includes(platform)) {
@@ -471,6 +472,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   router.get(
     "/plugins/details/:pluginId",
     validate(schemas.pluginIdParam, "params"),
+    validate(schemas.pluginPlatformQuery, "query"),
     async (req: Request, res: Response) => {
       const pluginId = String(req.params.pluginId || "");
       const platform = String(req.query.platform || "spigot");

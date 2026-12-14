@@ -54,7 +54,7 @@
    bodyContentType?: RequestContentType | RequestContentType[];
    bodyRequired?: boolean;
    successStatus?: 200 | 201 | 204 | 302;
-   successContentType?: 'application/json' | 'text/html' | 'application/octet-stream' | 'text/event-stream';
+   successContentType?: 'application/json' | 'text/plain' | 'text/html' | 'application/octet-stream' | 'text/event-stream';
    security?: SecuritySchemeType;
  }
 
@@ -140,7 +140,7 @@
    { method: 'patch', path: '/api/v5/servers/{idOrIdentifier}', tag: 'Servers', summary: 'Modify allocated server resources', params: schemas.serverIdParam, body: schemas.serverModify, security: 'sessionAuth' },
    { method: 'delete', path: '/api/v5/servers/{idOrIdentifier}', tag: 'Servers', summary: 'Delete game server', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/server/{id}/minecraft-status', tag: 'Servers', summary: 'Check live Minecraft server status', params: schemas.serverIdParam, security: 'sessionAuth' },
-   { method: 'get', path: '/api/server/{id}/logs', tag: 'Servers', summary: 'Get server activity logs', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/logs', tag: 'Servers', summary: 'Get server activity logs', params: schemas.serverIdParam, query: schemas.serverLogsQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/websocket', tag: 'Servers', summary: 'Get Skyport daemon WebSocket token', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/variables', tag: 'Servers', summary: 'List Cargo environment variables and startup metadata', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'put', path: '/api/server/{id}/variables', tag: 'Servers', summary: 'Update an editable Cargo variable', params: schemas.serverIdParam, body: schemas.serverVariable, security: 'sessionAuth' },
@@ -155,7 +155,7 @@
    // --- Server Files ---
    { method: 'get', path: '/api/server/{id}/files/list', tag: 'Files', summary: 'List files in remote server directory', params: schemas.serverIdParam, query: schemas.directoryQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/files/folder-size', tag: 'Files', summary: 'Compute recursive folder size', params: schemas.serverIdParam, query: schemas.directoryQuery, security: 'sessionAuth' },
-   { method: 'get', path: '/api/server/{id}/files/contents', tag: 'Files', summary: 'Get file content from server', params: schemas.serverIdParam, query: schemas.filePathQuery, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/files/contents', tag: 'Files', summary: 'Get file content from server', params: schemas.serverIdParam, query: schemas.filePathQuery, successContentType: 'text/plain', security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/files/write', tag: 'Files', summary: 'Write or save content to remote file', params: schemas.serverIdParam, query: schemas.filePathQuery, body: fileWriteRawBodySchema, bodyContentType: 'text/plain', successStatus: 204, security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/files/create-file', tag: 'Files', summary: 'Create an empty file on remote server', params: schemas.serverIdParam, body: schemas.fileCreateFile, successStatus: 204, security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/files/delete', tag: 'Files', summary: 'Delete files on remote server', params: schemas.serverIdParam, body: schemas.fileDelete, successStatus: 204, security: 'sessionAuth' },
@@ -211,10 +211,10 @@
  
    // --- Plugins ---
    { method: 'get', path: '/api/plugins/platforms', tag: 'Plugins', summary: 'List supported plugin platforms (Spigot, Modrinth, Hangar)', security: 'sessionAuth' },
-   { method: 'get', path: '/api/plugins/categories', tag: 'Plugins', summary: 'List plugin categories', security: 'sessionAuth' },
+   { method: 'get', path: '/api/plugins/categories', tag: 'Plugins', summary: 'List plugin categories', query: schemas.pluginPlatformQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/plugins/list', tag: 'Plugins', summary: 'List popular plugins', query: schemas.pluginSearchQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/plugins/search', tag: 'Plugins', summary: 'Search plugins with filters', query: schemas.pluginSearchQuery, security: 'sessionAuth' },
-   { method: 'get', path: '/api/plugins/details/{pluginId}', tag: 'Plugins', summary: 'Get plugin details and versions', params: schemas.pluginIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/plugins/details/{pluginId}', tag: 'Plugins', summary: 'Get plugin details and versions', params: schemas.pluginIdParam, query: schemas.pluginPlatformQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/plugins/installed/{serverId}', tag: 'Plugins', summary: 'List tracked installed plugins on server', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/plugins/scan/{serverId}', tag: 'Plugins', summary: 'Scan remote plugins directory on server', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/plugins/install/{serverId}', tag: 'Plugins', summary: 'Install plugin on server', params: schemas.serverIdParam, body: schemas.pluginInstall, security: 'sessionAuth' },
@@ -295,7 +295,7 @@
    { method: 'post', path: '/api/user/sessions/revoke-others', tag: 'Sessions', summary: 'Disconnect all other sessions', security: 'sessionAuth' },
  
    // --- Support Tickets ---
-   { method: 'get', path: '/api/tickets', tag: 'Support', summary: 'List tickets for current user', security: 'sessionAuth' },
+   { method: 'get', path: '/api/tickets', tag: 'Support', summary: 'List tickets for current user', query: schemas.ticketListQuery, security: 'sessionAuth' },
    { method: 'post', path: '/api/tickets', tag: 'Support', summary: 'Create new support ticket', body: schemas.ticketCreate, security: 'sessionAuth' },
    { method: 'get', path: '/api/tickets/{id}', tag: 'Support', summary: 'Get ticket thread and messages', params: schemas.stringIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/tickets/{id}/messages', tag: 'Support', summary: 'Reply to support ticket', params: schemas.stringIdParam, body: schemas.ticketMessage, security: 'sessionAuth' },
@@ -386,7 +386,7 @@
    { method: 'get', path: '/api/tickets/activity', tag: 'Support', summary: 'Get recent support ticket activity', security: 'sessionAuth' },
    { method: 'get', path: '/api/tickets/search', tag: 'Support', summary: 'Search support tickets', security: 'sessionAuth' },
    { method: 'get', path: '/api/tickets/export', tag: 'Support', summary: 'Export support tickets', security: 'sessionAuth' },
-   { method: 'get', path: '/api/tickets/all', tag: 'Support', summary: 'List all support tickets (admin/staff)', security: 'sessionAuth' },
+   { method: 'get', path: '/api/tickets/all', tag: 'Support', summary: 'List all support tickets (admin/staff)', query: schemas.ticketListQuery, security: 'sessionAuth' },
    { method: 'patch', path: '/api/tickets/{id}/priority', tag: 'Support', summary: 'Update support ticket priority', params: schemas.stringIdParam, body: schemas.ticketPriority, security: 'sessionAuth' },
 
    // --- Admin: Config, Panel, Reboot, Stats & Webhooks ---
@@ -437,9 +437,9 @@
    { method: 'get', path: '/api/users/{id}/anti-vpn-allowlist', tag: 'Admin', summary: 'Get user anti-VPN IP allowlist', params: schemas.userIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/users/{id}/anti-vpn-allowlist', tag: 'Admin', summary: 'Add IP to user anti-VPN allowlist', params: schemas.userIdParam, body: schemas.adminAntiVpnAllowlistCreate, security: 'sessionAuth' },
    { method: 'delete', path: '/api/users/{id}/anti-vpn-allowlist/{entryId}', tag: 'Admin', summary: 'Remove IP from user anti-VPN allowlist', params: schemas.userAllowlistParam, security: 'sessionAuth' },
-   { method: 'get', path: '/api/users/bulk/coins', tag: 'Admin', summary: 'Bulk fetch user coin balances', security: 'sessionAuth' },
-   { method: 'get', path: '/api/users/bulk/resources', tag: 'Admin', summary: 'Bulk fetch user resource allocations', security: 'sessionAuth' },
-   { method: 'get', path: '/api/users/bulk/ban-status', tag: 'Admin', summary: 'Bulk fetch user ban statuses', security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/bulk/coins', tag: 'Admin', summary: 'Bulk fetch user coin balances', query: schemas.bulkUserQuery, security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/bulk/resources', tag: 'Admin', summary: 'Bulk fetch user resource allocations', query: schemas.bulkUserQuery, security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/bulk/ban-status', tag: 'Admin', summary: 'Bulk fetch user ban statuses', query: schemas.bulkUserQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/users/bulk/discord-ids', tag: 'Admin', summary: 'Bulk fetch user Discord IDs', security: 'sessionAuth' },
    { method: 'get', path: '/api/users/{id}/ban', tag: 'Admin', summary: 'Get user ban status', params: schemas.userIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/users/{id}/ban', tag: 'Admin', summary: 'Ban a user account', params: schemas.userIdParam, body: schemas.adminBanUser, security: 'sessionAuth' },

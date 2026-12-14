@@ -25,7 +25,7 @@ function parseLogDetails(details: string | null): unknown {
 /* --------------------------------------------- */
 export const HeliactylModule = {
   name: "Server -> Logs",
-  version: "1.0.0",
+  version: "1.0.1",
   api_level: 4,
   target_platform: "10.0.0",
   description: "Core module",
@@ -34,6 +34,7 @@ export const HeliactylModule = {
     email: "me@ether.pizza",
     url: "https://ether.pizza",
   },
+  contributors: [{ name: "achul123", email: "achul123@users.noreply.github.com", url: "https://github.com/achul123" }],
   dependencies: [],
   permissions: [],
   routes: [],
@@ -52,6 +53,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
     isAuthenticated,
     ownsServer,
     validate(schemas.serverIdParam, "params"),
+    validate(schemas.serverLogsQuery, "query"),
     async (req: Request, res: Response) => {
       try {
         const serverId = req.serverIdentifier || String(req.params.id);
