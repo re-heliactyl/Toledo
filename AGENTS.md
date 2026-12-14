@@ -6,7 +6,7 @@ Provides the core REST API, `skyportd` WebSocket credential proxying, OpenAPI 3.
 ## Tech Stack
 
 - **Runtime**: Node.js v20+
-- **Framework**: Express 5 + TypeScript (`tsx/cjs` runtime loader, strict `tsc --noEmit`)
+- **Framework**: Express 5 + TypeScript 7 (Node native TypeScript via `node --no-deprecation app.ts`, strict `tsc --noEmit`)
 - **Panel Upstream**: Skyport Panel v1 (`/api/v1/application/*`, `/api/v1/client/*`) & `skyportd`
 - **Database**: Prisma ORM with strict SQLite and MySQL/MariaDB dual parity
 - **Validation & Contract**: Zod schemas + OpenAPI 3.1 generator (`handlers/openapi.ts`)
@@ -44,7 +44,7 @@ The detailed rules live in `.agents/rules/`. Read the relevant file before actin
 - Prefer `pnpm` when available; fall back to `npm` if pnpm is missing or if `node_modules` was already installed via npm. Never mix lockfiles.
 - Never add backend routes without Zod validation and OpenAPI registration in `handlers/openapi.ts`.
 - Never use the `any` type in TypeScript: always use explicit interfaces, types, or `unknown` with type narrowing.
-- Always route Skyport Panel v1 calls through `handlers/skyport.ts` (`handlers/skyportRuntime.js`) and `handlers/skyportAdapters.ts`.
+- Always route Skyport Panel v1 calls through `handlers/skyport.ts` (`handlers/skyportRuntime.ts`) and `handlers/skyportAdapters.ts`.
 - Always keep SQLite and MySQL schemas in strict parity when modifying Prisma models.
 - Never expose internal tokens or server version signatures in public response headers.
 - All agent rules, `AGENTS.md`, and code documentation must strictly be written in English.

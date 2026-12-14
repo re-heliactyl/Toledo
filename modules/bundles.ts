@@ -8,7 +8,7 @@ import { getStripe } from "../handlers/stripe.ts";
 import { fulfillCreditPurchase } from "../handlers/creditFulfillment.ts";
 import log from "../handlers/log.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
-import { validate, schemas } from "../handlers/validate.ts";
+import { validate, schemas, requireTosAcceptance } from "../handlers/validate.ts";
 import { getPerkFlags } from "../handlers/packPerks.ts";
 import { skyport, extractSkyportError } from "../handlers/skyportRuntime.ts";
 import {
@@ -172,7 +172,7 @@ function getBundleProducts(): Record<BundleType, BundleProductInfo> {
     },
     god_pack: {
       name: "God Pack",
-      description: `Everything in Auto Renew + Upgraded Pack + exclusive custom games (FiveM, PocketMine-MP, GMod, etc.) + dedicated high-performance nodes & network + Discord role + priority support + Overnode App customization + ${godExtras}`,
+      description: `Everything in Auto Renew + Upgraded Pack + exclusive custom games (FiveM, PocketMine-MP, GMod, etc.) + dedicated high-performance nodes & network + Discord role + priority support + Desktop App customization + ${godExtras}`,
     },
   };
 }
@@ -1448,14 +1448,7 @@ export function load(app: Application, db: PrismaClient): void {
   const requireSessionAndTos = (req: Request, res: Response, next: NextFunction) => {
     const authReq = req as unknown as AuthzRequest;
     if (!authz.hasUserSession(authReq)) return res.status(401).json({ error: "Unauthorized" });
-    const body = req.body as { tosAccepted?: unknown } | undefined;
-    if (body?.tosAccepted !== true) {
-      return res.status(400).json({
-        error: "Terms of Service acceptance is required before making a purchase",
-        code: "TOS_NOT_ACCEPTED",
-      });
-    }
-    next();
+    return requireTosAcceptance(req, res, next);
   };
 
   app.post(

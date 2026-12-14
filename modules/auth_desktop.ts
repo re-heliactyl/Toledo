@@ -956,7 +956,8 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           global_name: user.username,
         };
         typedReq.session.sessionIp = clientIp;
-        typedReq.session.userAgent = req.headers["user-agent"] || "OvernodeDesktop/1.0";
+        const fallbackApp = (settings.website?.name || "Toledo").replace(/[^a-zA-Z0-9]/g, "") || "Toledo";
+        typedReq.session.userAgent = req.headers["user-agent"] || `${fallbackApp}Desktop/1.0`;
         typedReq.session.createdAt = Date.now();
 
         if (user.skyportId) {

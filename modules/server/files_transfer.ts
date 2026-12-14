@@ -123,7 +123,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   const router = express.Router();
   const authz = createAuthz(db);
 
-  // POST /api/server/:id/sftp/credentials - SFTP login for the Overnode Desktop app (only while [desktop_app] is enabled)
+  // POST /api/server/:id/sftp/credentials - SFTP login for the desktop app (only while [desktop_app] is enabled)
   router.post(
     "/server/:id/sftp/credentials",
     validate(schemas.serverIdParam, "params"),

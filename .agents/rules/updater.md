@@ -4,7 +4,7 @@ Ensure reliable repository, database, and process upgrades across Toledo install
 
 ## When this applies
 
-- Modifying `update.sh` or `modules/updater.js`.
+- Modifying `update.sh` or `modules/updater.ts`.
 - Adding new persistent state files, database migrations, or build steps that must survive updates.
 - Performing manual or automated updates on production or local installations.
 

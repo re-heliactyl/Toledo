@@ -116,7 +116,7 @@ async function main(): Promise<void> {
   await createDatabase(file);
   const db = new PrismaClient({ adapter: new PrismaBetterSqlite3({ url: `file:${file}` }) });
   const post = routes(db);
-  const extend = () => post(extensionPath, { serverId: "server", boostId: "boost", additionalDuration: "1h" });
+  const extend = () => post(extensionPath, { serverId: "server", boostId: "boost", additionalDuration: "1h", tosAccepted: true });
   const protect = () => post(protectionPath, { level: "silver" });
   const expiresAt = new Date(Date.now() + HOUR);
 
@@ -151,7 +151,7 @@ async function main(): Promise<void> {
     const competingPost = routes(simultaneousBalanceReads(db));
     const competing = await Promise.all([
       competingPost(protectionPath, { level: "silver" }),
-      competingPost(extensionPath, { serverId: "server", boostId: "boost", additionalDuration: "1h" }),
+      competingPost(extensionPath, { serverId: "server", boostId: "boost", additionalDuration: "1h", tosAccepted: true }),
     ]);
     assert.equal(competing.filter((result) => result.status === 200).length, 1);
     assert.equal(competing.find((result) => result.status !== 200)?.body.code, "INSUFFICIENT_COINS");
@@ -206,7 +206,7 @@ async function main(): Promise<void> {
       },
     });
     const cancelled = await routes(racedDb)(extensionPath, {
-      serverId: "server", boostId: "boost", additionalDuration: "1h",
+      serverId: "server", boostId: "boost", additionalDuration: "1h", tosAccepted: true,
     });
     assert.equal(cancelled.status, 400);
     assert.equal(cancelled.body.code, "BOOST_NOT_FOUND");

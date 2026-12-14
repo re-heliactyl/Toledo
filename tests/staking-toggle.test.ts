@@ -406,7 +406,7 @@ async function runTests(): Promise<void> {
   // Creating a stake while disabled returns 403 STAKING_DISABLED
   const createHandlers = getRouteHandler(app, "post", "/api/staking/stakes");
   const createRes = await invokeChain(createHandlers, {
-    body: { planId: "flexible", amount: 100 },
+    body: { planId: "flexible", amount: 100, tosAccepted: true },
     session: { userinfo: { id: "u1", username: "alice" } },
   });
   assert.strictEqual(createRes.statusCode, 403);

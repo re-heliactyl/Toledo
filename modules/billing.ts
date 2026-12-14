@@ -1,11 +1,11 @@
 import express from "express";
-import type { Application, NextFunction, Request, Response } from "express";
+import type { Application, Request, Response } from "express";
 import type Stripe from "stripe";
 import loadConfig from "../handlers/config.ts";
 import { getStripe } from "../handlers/stripe.ts";
 import { CreditFulfillmentError, fulfillCreditPurchase } from "../handlers/creditFulfillment.ts";
 import log from "../handlers/log.ts";
-import { validate, schemas } from "../handlers/validate.ts";
+import { validate, schemas, requireTosAcceptance } from "../handlers/validate.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
 import { financialRateLimit } from "../handlers/rateLimit.ts";
 import InvoiceGenerator from "./invoice.ts";
@@ -423,17 +423,6 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
     }
   });
 
-  const requireTosAcceptance = (req: Request, res: Response, next: NextFunction) => {
-    const body = req.body as { tosAccepted?: unknown } | undefined;
-    if (body?.tosAccepted !== true) {
-      return res.status(400).json({
-        error: "Terms of Service acceptance is required before making a purchase",
-        code: "TOS_NOT_ACCEPTED",
-      });
-    }
-    next();
-  };
-
   // Create checkout session for adding credit
   router.post(
     "/billing/checkout",
@@ -635,6 +624,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   router.post(
     "/billing/transfer-coins",
     financialRateLimit,
+    requireTosAcceptance,
     validate(schemas.coinTransfer),
     async (req: Request, res: Response) => {
       try {

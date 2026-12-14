@@ -9,14 +9,14 @@ Rules governing all backend communication between Toledo and Skyport Panel v1 (`
 
 ## Rules
 
-- **Centralized Client Only**: ALWAYS call Skyport through `handlers/skyportRuntime.js` (`handlers/skyport.ts`). NEVER construct raw `axios` instances or call legacy Pterodactyl `/api/application/` or `/api/client/` URLs.
+- **Centralized Client Only**: ALWAYS call Skyport through `handlers/skyportRuntime.ts` (`handlers/skyport.ts`). NEVER construct raw `axios` instances or call legacy Pterodactyl `/api/application/` or `/api/client/` URLs.
 - **O(1) Cursor Pagination**: Skyport clamps `per_page` to `1..100`. ALWAYS use `listAll()` / `paginateCursor()` (`?pagination=cursor&per_page=100`) for full scans; NEVER pass `per_page=10000` or offset loops.
 - **Integer Resource IDs**: Skyport routes bind strictly by integer ID (`{server}`, `{user}`, `{node}`, `{location}`, `{cargo}`, `{backup}`, `{database}`, `{rule}`). Accept legacy string/UUID parameters gracefully via adapters where needed, but always resolve to Skyport integer IDs before calling upstream.
 - **Unified Contract Adapters**: ALWAYS normalize upstream Skyport responses through `handlers/skyportAdapters.ts` so both Skyport-native fields and backward-compatible keys remain present for web and native Swift/C# clients.
 - **Safe Partial Server & Startup Updates**:
   - ALWAYS use `skyport.application.servers.updateResources()` for resource changes (`PATCH /application/servers/{id}` requires all core fields).
   - ALWAYS use `skyport.application.servers.updateStartup()` for environment updates so `startup_command_override` and `docker_image_override` are never accidentally reset to `null`.
-- **Per-Server Suspension**: Skyport natively suspends users, not individual servers. ALWAYS enforce per-server suspension via `handlers/suspensions.js` (`ServerSuspension` table + `power("stop")`) and check `isServerSuspended()` before starting servers, dispatching commands, opening WebSockets, or deleting servers.
+- **Per-Server Suspension**: Skyport natively suspends users, not individual servers. ALWAYS enforce per-server suspension via `handlers/suspensions.ts` (`ServerSuspension` table + `power("stop")`) and check `isServerSuspended()` before starting servers, dispatching commands, opening WebSockets, or deleting servers.
 - **Password & Subuser Policies**:
   - ALWAYS generate random Skyport passwords with `generateStrongPassword()` (minimum 12 characters with mixed case, letters, digits, and symbols).
   - ALWAYS send canonical permissions from `SKYPORT_SUBUSER_PERMISSIONS` / `normalizeSkyportSubuserPermissions()` when creating or updating subusers.

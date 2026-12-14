@@ -23,6 +23,7 @@ interface AppSettings {
   session?: { db?: string };
   website: {
     secret: string;
+    domain?: string;
     host?: string;
     port: number;
   };
@@ -68,8 +69,29 @@ app.use(
 );
 app.use(express.text({ limit: "5mb", type: "text/plain" }));
 
-app.use((_req: Request, res: Response, next: NextFunction) => {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+const configuredOrigin = (() => {
+  const domain = settings.website?.domain;
+  if (!domain) return null;
+  try {
+    return new URL(domain).origin;
+  } catch {
+    return null;
+  }
+})();
+const DEV_LOCAL_ORIGIN_PATTERN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const origin = req.headers.origin;
+  const isAllowedOrigin =
+    typeof origin === "string" &&
+    ((configuredOrigin !== null && origin === configuredOrigin) ||
+      (process.env.NODE_ENV !== "production" && DEV_LOCAL_ORIGIN_PATTERN.test(origin)));
+
+  if (isAllowedOrigin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+  }
   next();
 });
 

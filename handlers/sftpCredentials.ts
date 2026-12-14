@@ -13,7 +13,7 @@ export interface DesktopAppSettings {
 }
 
 /**
- * Native SFTP for the Overnode Desktop app follows the `[desktop_app] enabled` switch:
+ * Native SFTP for the desktop app follows the `[desktop_app] enabled` switch:
  * when the desktop app is turned off, its SFTP credential endpoint is turned off too.
  */
 export function isDesktopSftpEnabled(settings: DesktopAppSettings | null | undefined): boolean {

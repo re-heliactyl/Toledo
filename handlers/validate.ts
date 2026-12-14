@@ -116,6 +116,20 @@ export function validateMultiple(
   };
 }
 
+/**
+ * Enforce Terms of Service acceptance before financial actions.
+ */
+export function requireTosAcceptance(req: Request, res: Response, next: NextFunction) {
+  const body = req.body as { tosAccepted?: unknown } | undefined;
+  if (body?.tosAccepted !== true) {
+    return res.status(400).json({
+      error: "Terms of Service acceptance is required before making a purchase",
+      code: "TOS_NOT_ACCEPTED",
+    });
+  }
+  next();
+}
+
 // ============================================
 // Common Validation Schemas
 // ============================================
@@ -284,6 +298,7 @@ export const schemas = {
       .int("Amount must be a whole number")
       .min(1, "Amount must be at least 1")
       .max(100, "Amount cannot exceed 100"),
+    tosAccepted: z.boolean().optional(),
   }),
 
   // Coin transfer
@@ -296,6 +311,7 @@ export const schemas = {
       .number({ error: "Amount must be a number" })
       .int("Amount must be a whole number")
       .min(1, "Amount must be at least 1"),
+    tosAccepted: z.boolean().optional(),
   }),
 
   // Ticket creation
@@ -998,6 +1014,7 @@ export const schemas = {
       .int("Amount must be a whole number of coins")
       .positive("Amount must be positive")
       .min(1, "Amount must be at least 1"),
+    tosAccepted: z.boolean().optional(),
   }),
 
   stakeIdParam: z.object({

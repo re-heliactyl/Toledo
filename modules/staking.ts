@@ -1,6 +1,6 @@
 import type { Application, Request, Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
-import { validate, schemas } from "../handlers/validate.ts";
+import { validate, schemas, requireTosAcceptance } from "../handlers/validate.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
 import { adminWriteRateLimit } from "../handlers/rateLimit.ts";
 import log from "../handlers/log.ts";
@@ -580,7 +580,12 @@ export function load(app: Application, db: PrismaClient): void {
   });
 
   // Create a new stake
-  app.post("/api/staking/stakes", validate(schemas.stakingCreate), async (req: Request, res: Response) => {
+  app.post(
+    "/api/staking/stakes",
+    authz.requireSession,
+    requireTosAcceptance,
+    validate(schemas.stakingCreate),
+    async (req: Request, res: Response) => {
     try {
       const authReq = req as unknown as AuthzRequest;
       if (!authz.hasUserSession(authReq)) {

@@ -5,7 +5,7 @@ Enforce continuous contract-first synchronization between backend Express routes
 ## When this applies
 
 - Creating, modifying, or refactoring HTTP endpoints in `modules/`.
-- Defining or editing request schemas in `handlers/validate.js`.
+- Defining or editing request schemas in `handlers/validate.ts`.
 - Updating the API contract registry in `handlers/openapi.ts`.
 
 ## Rules

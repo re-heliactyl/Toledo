@@ -33,7 +33,7 @@ export const HeliactylModule = {
   name: "Updater",
   version: "2.0.0",
   api_level: 4,
-  target_platform: "10.0.0",
+  target_platform: "11.1.1",
   description:
     "Hybrid Git/Release auto-update system with pre-checks, real-time SSE streaming, backup rollback, and run history",
   author: {

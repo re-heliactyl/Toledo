@@ -245,11 +245,11 @@ enabled = true # Set to false to stop serving the web app manifest (users can no
 # vapid_subject = "https://example.com" # Contact for push services: an https URL or a mailto: address
 
 # ---------------------------------
-# Overnode Desktop App Configuration
+# Desktop App Configuration
 # ---------------------------------
 [desktop_app]
-enabled = true # Set to false to disable the Overnode Desktop showcase & download buttons on the home page and the desktop SFTP credentials endpoint
-updater_url = "url-updater-overnode" # Official updater service URL
+enabled = true # Set to false to disable the Desktop App showcase & download buttons on the home page and the desktop SFTP credentials endpoint
+updater_url = "https://updater.example.com" # Desktop app updater service URL
 
 # ---------------------------------
 # Seasonal Effects

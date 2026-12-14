@@ -357,7 +357,7 @@ export function describeGrant(reward: { type: RewardType | string; amount: numbe
 export function describeUserAgent(userAgent: unknown): string {
   const ua = String(userAgent || "");
   if (!ua) return "Unknown client";
-  if (/OvernodeDesktop|ToledoDesktop|Electron/i.test(ua)) return "Desktop app";
+  if (/ToledoDesktop|Desktop\/\d|Electron/i.test(ua)) return "Desktop app";
 
   let browser = "Browser";
   if (/Edg\//.test(ua)) browser = "Edge";

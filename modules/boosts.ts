@@ -2,7 +2,7 @@ import type { Application, NextFunction, Request, Response } from "express";
 import type { Boost, PrismaClient } from "../generated/sqlite-client/index.js";
 import loadConfig from "../handlers/config.ts";
 import getPteroUser from "../handlers/getPteroUser.ts";
-import { validate, schemas } from "../handlers/validate.ts";
+import { validate, schemas, requireTosAcceptance } from "../handlers/validate.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
 import {
   skyport,
@@ -1349,6 +1349,8 @@ export function load(app: Application, db: PrismaClient): void {
   app.post(
     "/api/boosts/apply",
     boostsEnabled,
+    authz.requireSession,
+    requireTosAcceptance,
     validate(schemas.boostApply),
     async (req: Request, res: Response) => {
       try {
@@ -1449,6 +1451,8 @@ export function load(app: Application, db: PrismaClient): void {
   app.post(
     "/api/boosts/extend",
     boostsEnabled,
+    authz.requireSession,
+    requireTosAcceptance,
     validate(schemas.boostExtend),
     async (req: Request, res: Response) => {
       try {
@@ -1493,6 +1497,8 @@ export function load(app: Application, db: PrismaClient): void {
   app.post(
     "/api/boosts/schedule",
     boostsEnabled,
+    authz.requireSession,
+    requireTosAcceptance,
     validate(schemas.boostSchedule),
     async (req: Request, res: Response) => {
       try {

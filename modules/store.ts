@@ -3,7 +3,7 @@ import type { Application, Request, Response } from "express";
 import type { Prisma, PrismaClient } from "../generated/sqlite-client/index.js";
 import loadConfig from "../handlers/config.ts";
 import log from "../handlers/log.ts";
-import { validate, schemas } from "../handlers/validate.ts";
+import { validate, schemas, requireTosAcceptance } from "../handlers/validate.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
 import { getClientIp, type ClientIpRequest } from "../handlers/antiVpnAllowlist.ts";
 import {
@@ -957,7 +957,12 @@ export function load(
     }
   });
 
-  app.post("/api/store/buy", validate(schemas.storeBuy), async (req: Request, res: Response) => {
+  app.post(
+    "/api/store/buy",
+    authz.requireSession,
+    requireTosAcceptance,
+    validate(schemas.storeBuy),
+    async (req: Request, res: Response) => {
     try {
       const authReq = req as unknown as AuthzRequest;
       if (!authz.hasUserSession(authReq)) {

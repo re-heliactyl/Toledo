@@ -19,6 +19,5 @@
  - **ALWAYS** regenerate both client bindings when updating models:
    - `pnpm run prisma:generate:sqlite`
    - `pnpm run prisma:generate:mysql`
-- If pnpm is unavailable, run the same scripts with 
-pm run ... (matching dependencies.md).
+ - If pnpm is unavailable, run the same scripts with `npm run ...` (matching `dependencies.md`).
  - **NEVER** write raw SQL queries (`$queryRaw`) that depend on dialect-specific syntax. Prefer standard Prisma ORM methods.

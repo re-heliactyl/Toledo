@@ -146,10 +146,12 @@ async function fetchLatestAppRelease(): Promise<DesktopReleasePayload> {
 
   const updaterBase = normalizeUpdaterBase(settings.desktop_app?.updater_url);
 
+  const appName = `${settings.website?.name || "Heliactyl"} Desktop`;
+
   const fallback: DesktopReleasePayload = {
     enabled: settings.desktop_app?.enabled !== false,
     latestVersion: "1.1.57",
-    releaseNotes: "Official Overnode Desktop native application for macOS and Windows.",
+    releaseNotes: `Official ${appName} native application for macOS and Windows.`,
     publishedAt: new Date().toISOString(),
     platforms: {
       mac: {
@@ -445,9 +447,10 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
   app.get("/api/v5/app/latest", validate(schemas.emptyPayload, "query"), async (_req: Request, res: Response) => {
     const isAppEnabled = settings.desktop_app?.enabled !== false;
     if (!isAppEnabled) {
+      const appName = `${settings.website?.name || "Heliactyl"} Desktop`;
       return res.json({
         enabled: false,
-        message: "Overnode Desktop is disabled in configuration.",
+        message: `${appName} is disabled in configuration.`,
       });
     }
 
@@ -461,7 +464,8 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     async (req: Request, res: Response) => {
       const isAppEnabled = settings.desktop_app?.enabled !== false;
       if (!isAppEnabled) {
-        return res.status(403).json({ error: "Overnode Desktop download is disabled." });
+        const appName = `${settings.website?.name || "Heliactyl"} Desktop`;
+        return res.status(403).json({ error: `${appName} download is disabled.` });
       }
 
       const rawPlatform = String(req.params.platform || "").toLowerCase();

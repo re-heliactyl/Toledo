@@ -170,7 +170,7 @@
    { method: 'get', path: '/api/server/{id}/files/download/raw', tag: 'Files', summary: 'Stream file contents as download attachment', params: schemas.serverIdParam, query: schemas.filePathQuery, successContentType: 'application/octet-stream', security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/files/upload', tag: 'Files', summary: 'Get direct file upload endpoint URL', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/files/upload', tag: 'Files', summary: 'Upload files via multipart/form-data to Skyport (query directory takes precedence over multipart path/directory)', params: schemas.serverIdParam, query: schemas.directoryQuery, body: fileUploadBodySchema, bodyContentType: 'multipart/form-data', security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/sftp/credentials', tag: 'Files', summary: 'Get SFTP credentials for the Overnode Desktop app (404 when [desktop_app] is disabled; never rotates an existing password)', params: schemas.serverIdParam, body: schemas.emptyPayload, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/sftp/credentials', tag: 'Files', summary: 'Get SFTP credentials for the desktop app (404 when [desktop_app] is disabled; never rotates an existing password)', params: schemas.serverIdParam, body: schemas.emptyPayload, security: 'sessionAuth' },
  
    // --- Network, Allocations & Firewall ---
    { method: 'get', path: '/api/server/{id}/allocations', tag: 'Network', summary: 'Get assigned server allocations', params: schemas.serverIdParam, security: 'sessionAuth' },
@@ -339,7 +339,146 @@
    { method: 'put', path: '/api/v5/account/theme', tag: 'Themes', summary: 'Set the personal dashboard theme (requires an active God Pack; null follows the default)', body: schemas.userThemeUpdate, security: 'sessionAuth' },
    { method: 'get', path: '/api/admin/themes', tag: 'Themes', summary: 'Get installed themes and global theme settings', security: 'sessionAuth' },
    { method: 'patch', path: '/api/admin/themes', tag: 'Themes', summary: 'Update the default theme and God Pack theme selection toggle', body: schemas.adminThemeSettingsUpdate, security: 'sessionAuth' },
-   { method: 'get', path: '/api/v5/app/latest', tag: 'API v5', summary: 'Get latest desktop app release info' }
+   { method: 'get', path: '/api/v5/app/latest', tag: 'API v5', summary: 'Get latest desktop app release info' },
+
+   // --- Auth (Discord, Passkeys, Password) ---
+   { method: 'get', path: '/auth/discord/login', tag: 'Auth', summary: 'Initiate Discord OAuth2 login redirect', successStatus: 302 },
+   { method: 'get', path: '/auth/discord/callback', tag: 'Auth', summary: 'Handle Discord OAuth2 callback and establish session', query: schemas.discordCallbackQuery, successStatus: 302 },
+   { method: 'post', path: '/auth/discord/refresh', tag: 'Auth', summary: 'Refresh Discord OAuth2 tokens and guild roles', security: 'sessionAuth' },
+   { method: 'post', path: '/api/passkey/registration-options', tag: 'Passkeys', summary: 'Generate WebAuthn passkey registration options', body: schemas.passkeyRegistration, security: 'sessionAuth' },
+   { method: 'get', path: '/api/password', tag: 'Auth', summary: 'Get current SFTP/panel password status', security: 'sessionAuth' },
+   { method: 'post', path: '/api/password/change', tag: 'Auth', summary: 'Change SFTP/panel password directly', body: schemas.passwordChangeDirect, security: 'sessionAuth' },
+
+   // --- User, Coins & Legacy Subusers ---
+   { method: 'get', path: '/api/v5/settings', tag: 'API v5', summary: 'Get public platform settings' },
+   { method: 'get', path: '/api/v5/app/download/{platform}', tag: 'API v5', summary: 'Redirect to desktop app installer download for platform', params: schemas.platformParam, successStatus: 302 },
+   { method: 'get', path: '/api/coins', tag: 'Store', summary: 'Get current user coin balance', security: 'sessionAuth' },
+   { method: 'get', path: '/api/user', tag: 'Auth', summary: 'Get current authenticated user profile', security: 'sessionAuth' },
+   { method: 'get', path: '/api/remote/user', tag: 'Auth', summary: 'Get current panel user profile', security: 'sessionAuth' },
+   { method: 'post', path: '/api/v5/node/list', tag: 'API v5', summary: 'List deployment nodes via API v5', security: 'apiKeyAuth' },
+   { method: 'post', path: '/api/v5/stats', tag: 'API v5', summary: 'Get platform statistics via API v5', security: 'apiKeyAuth' },
+   { method: 'get', path: '/api/subuser-servers', tag: 'Subusers', summary: 'List servers where current user is a subuser', security: 'sessionAuth' },
+   { method: 'post', path: '/api/subuser-servers-sync', tag: 'Subusers', summary: 'Sync subuser server access with panel', security: 'sessionAuth' },
+
+   // --- Eggs & Locations (Public / User) ---
+   { method: 'get', path: '/api/eggs', tag: 'Servers', summary: 'List enabled server eggs for deployment', security: 'sessionAuth' },
+   { method: 'get', path: '/api/eggs/categories', tag: 'Servers', summary: 'List egg categories', security: 'sessionAuth' },
+   { method: 'get', path: '/api/locations', tag: 'Servers', summary: 'Get enabled location and node counts' },
+
+   // --- Billing, Bundles, Boosts, Staking, Daily, Store & Referrals ---
+   { method: 'post', path: '/api/v5/billing/purchase-bundle', tag: 'Billing', summary: 'Purchase a subscription bundle with wallet credit', body: schemas.bundlePurchase, security: 'sessionAuth' },
+   { method: 'post', path: '/api/bundles/stripe-webhook', tag: 'Billing', summary: 'Handle Stripe webhook events for bundle subscriptions' },
+   { method: 'get', path: '/api/boosts/server/{serverId}', tag: 'Boosts', summary: 'Get active and scheduled boosts for a server', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/boosts/history', tag: 'Boosts', summary: 'Get server boost history for current user', query: schemas.boostHistoryQuery, security: 'sessionAuth' },
+   { method: 'get', path: '/api/daily-rewards/history', tag: 'Daily Rewards', summary: 'Get daily reward claim history for current user', security: 'sessionAuth' },
+   { method: 'get', path: '/api/staking/history', tag: 'Staking', summary: 'Get coin staking history for current user', security: 'sessionAuth' },
+   { method: 'get', path: '/api/staking/calculate', tag: 'Staking', summary: 'Calculate projected staking rewards for a plan and amount', query: schemas.stakingCalcQuery, security: 'sessionAuth' },
+   { method: 'get', path: '/api/store/history', tag: 'Store', summary: 'Get resource store purchase history for current user', security: 'sessionAuth' },
+   { method: 'post', path: '/generate', tag: 'Referrals', summary: 'Generate a referral code', body: schemas.referralGenerate, security: 'sessionAuth' },
+   { method: 'post', path: '/claim', tag: 'Referrals', summary: 'Claim a referral code', body: schemas.referralClaim, security: 'sessionAuth' },
+
+   // --- Notifications, Sessions & Support ---
+   { method: 'post', path: '/api/notifications/{id}/read', tag: 'Notifications', summary: 'Mark notification as read (legacy route)', params: schemas.stringIdParam, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/user/sessions/revoke-others', tag: 'Sessions', summary: 'Disconnect all other sessions (DELETE alias)', security: 'sessionAuth' },
+   { method: 'delete', path: '/api/user/sessions/others', tag: 'Sessions', summary: 'Disconnect all other sessions (legacy alias)', security: 'sessionAuth' },
+   { method: 'get', path: '/api/tickets/stats', tag: 'Support', summary: 'Get support ticket statistics', security: 'sessionAuth' },
+   { method: 'get', path: '/api/tickets/count', tag: 'Support', summary: 'Get open support ticket count', security: 'sessionAuth' },
+   { method: 'get', path: '/api/tickets/activity', tag: 'Support', summary: 'Get recent support ticket activity', security: 'sessionAuth' },
+   { method: 'get', path: '/api/tickets/search', tag: 'Support', summary: 'Search support tickets', security: 'sessionAuth' },
+   { method: 'get', path: '/api/tickets/export', tag: 'Support', summary: 'Export support tickets', security: 'sessionAuth' },
+   { method: 'get', path: '/api/tickets/all', tag: 'Support', summary: 'List all support tickets (admin/staff)', security: 'sessionAuth' },
+   { method: 'patch', path: '/api/tickets/{id}/priority', tag: 'Support', summary: 'Update support ticket priority', params: schemas.stringIdParam, body: schemas.ticketPriority, security: 'sessionAuth' },
+
+   // --- Admin: Config, Panel, Reboot, Stats & Webhooks ---
+   { method: 'get', path: '/api/admin', tag: 'Admin', summary: 'Check admin access status', security: 'sessionAuth' },
+   { method: 'patch', path: '/api/config/name', tag: 'Admin', summary: 'Update dashboard website name', body: schemas.configName, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/config/logo', tag: 'Admin', summary: 'Update dashboard website logo', body: schemas.configLogo, security: 'sessionAuth' },
+   { method: 'post', path: '/api/panel/rebuild', tag: 'Admin', summary: 'Trigger frontend panel rebuild', security: 'sessionAuth' },
+   { method: 'get', path: '/api/config/backups', tag: 'Admin', summary: 'List config.toml backup files', security: 'sessionAuth' },
+   { method: 'get', path: '/api/config', tag: 'Admin', summary: 'Get sanitized admin configuration', security: 'sessionAuth' },
+   { method: 'get', path: '/api/settings/sftp', tag: 'Admin', summary: 'Get SFTP password display mode', security: 'sessionAuth' },
+   { method: 'patch', path: '/api/settings/sftp', tag: 'Admin', summary: 'Update SFTP password display mode', body: schemas.configSftpMode, security: 'sessionAuth' },
+   { method: 'get', path: '/api/config/backups/{file}', tag: 'Admin', summary: 'Download or inspect a config backup file', params: schemas.fileParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/config/backups/{file}/restore', tag: 'Admin', summary: 'Restore configuration from a backup file', params: schemas.fileParam, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/config/backups/{file}', tag: 'Admin', summary: 'Delete a config backup file', params: schemas.fileParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/config/raw', tag: 'Admin', summary: 'Get raw config.toml contents', security: 'sessionAuth' },
+   { method: 'post', path: '/api/config/raw', tag: 'Admin', summary: 'Save raw config.toml contents', body: schemas.rawConfigText, bodyContentType: 'text/plain', security: 'sessionAuth' },
+   { method: 'get', path: '/api/reboot/status', tag: 'Admin', summary: 'Get server reboot requirement status', security: 'sessionAuth' },
+   { method: 'post', path: '/api/reboot', tag: 'Admin', summary: 'Trigger application reboot', security: 'sessionAuth' },
+   { method: 'get', path: '/api/stats', tag: 'Admin', summary: 'Get admin platform statistics', security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/afk/config', tag: 'Admin', summary: 'Get AFK reward configuration (admin)', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/afk/config', tag: 'Admin', summary: 'Update AFK reward configuration', body: schemas.afkConfigUpdate, security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/staking/active-users', tag: 'Admin', summary: 'List users with active coin stakes', security: 'sessionAuth' },
+   { method: 'post', path: '/api/webhooks/github', tag: 'Admin Updater', summary: 'Receive GitHub push/release webhook for auto-updater' },
+
+   // --- Admin: Radar ---
+   { method: 'get', path: '/api/radar/nodes', tag: 'Admin', summary: 'List configured Radar anti-abuse nodes', security: 'sessionAuth' },
+   { method: 'get', path: '/api/radar/nodes/{id}', tag: 'Admin', summary: 'Get Radar node details', params: schemas.stringIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/radar/nodes', tag: 'Admin', summary: 'Register a Radar node', body: schemas.nodeCreate, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/radar/nodes/{id}', tag: 'Admin', summary: 'Update a Radar node', params: schemas.stringIdParam, body: schemas.nodeUpdate, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/radar/nodes/{id}', tag: 'Admin', summary: 'Delete a Radar node', params: schemas.stringIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/radar/analytics', tag: 'Admin', summary: 'Get Radar detection analytics', security: 'sessionAuth' },
+   { method: 'get', path: '/api/radar/nodes/{id}/detections', tag: 'Admin', summary: 'List Radar detections for a node', params: schemas.stringIdParam, security: 'sessionAuth' },
+
+   // --- Admin: Servers, Nests, Nodes & Users ---
+   { method: 'get', path: '/api/servers', tag: 'Admin', summary: 'List all panel servers (admin)', security: 'sessionAuth' },
+   { method: 'get', path: '/api/servers/{id}', tag: 'Admin', summary: 'Get panel server details (admin)', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/servers/{id}', tag: 'Admin', summary: 'Delete panel server (admin)', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/nests', tag: 'Admin', summary: 'List panel nests', security: 'sessionAuth' },
+   { method: 'get', path: '/api/nests/{id}/eggs', tag: 'Admin', summary: 'List eggs in a panel nest', params: schemas.idParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/nodes', tag: 'Admin', summary: 'List panel nodes (admin)', security: 'sessionAuth' },
+   { method: 'get', path: '/api/nodes/{id}', tag: 'Admin', summary: 'Get panel node details (admin)', params: schemas.idParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/nodes/{id}/configuration', tag: 'Admin', summary: 'Get panel node daemon configuration', params: schemas.idParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/users', tag: 'Admin', summary: 'List all users (admin)', security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/{id}', tag: 'Admin', summary: 'Get user details (admin)', params: schemas.userIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/users', tag: 'Admin', summary: 'Create a new user (admin)', body: schemas.adminCreateUser, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/users/{id}', tag: 'Admin', summary: 'Update user details (admin)', params: schemas.userIdParam, body: schemas.adminUpdateUser, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/users/{id}', tag: 'Admin', summary: 'Delete a user (admin)', params: schemas.userIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/{id}/anti-vpn-allowlist', tag: 'Admin', summary: 'Get user anti-VPN IP allowlist', params: schemas.userIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/users/{id}/anti-vpn-allowlist', tag: 'Admin', summary: 'Add IP to user anti-VPN allowlist', params: schemas.userIdParam, body: schemas.adminAntiVpnAllowlistCreate, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/users/{id}/anti-vpn-allowlist/{entryId}', tag: 'Admin', summary: 'Remove IP from user anti-VPN allowlist', params: schemas.userAllowlistParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/bulk/coins', tag: 'Admin', summary: 'Bulk fetch user coin balances', security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/bulk/resources', tag: 'Admin', summary: 'Bulk fetch user resource allocations', security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/bulk/ban-status', tag: 'Admin', summary: 'Bulk fetch user ban statuses', security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/bulk/discord-ids', tag: 'Admin', summary: 'Bulk fetch user Discord IDs', security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/{id}/ban', tag: 'Admin', summary: 'Get user ban status', params: schemas.userIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/users/{id}/ban', tag: 'Admin', summary: 'Ban a user account', params: schemas.userIdParam, body: schemas.adminBanUser, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/users/{id}/ban', tag: 'Admin', summary: 'Unban a user account', params: schemas.userIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/{id}/coins', tag: 'Admin', summary: 'Get user coin balance (admin)', params: schemas.userIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/{id}/resources', tag: 'Admin', summary: 'Get user resources (admin)', params: schemas.userIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/users/{id}/addcoins/{coins}', tag: 'Admin', summary: 'Add coins to user balance (admin)', params: schemas.userAddCoinsParam, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/users/{id}/coins', tag: 'Admin', summary: 'Set user coin balance (admin)', params: schemas.userIdParam, body: schemas.adminSetCoins, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/users/{id}/resources', tag: 'Admin', summary: 'Set user resources (admin)', params: schemas.userIdParam, body: schemas.adminSetResources, security: 'sessionAuth' },
+
+   // --- Admin: Eggs & Categories ---
+   { method: 'get', path: '/api/admin/eggs', tag: 'Admin', summary: 'List all configured eggs (admin)', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/eggs/sync', tag: 'Admin', summary: 'Sync eggs from Skyport/Pterodactyl panel', security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/eggs/{id}', tag: 'Admin', summary: 'Update egg configuration', params: schemas.stringIdParam, body: schemas.eggUpdate, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/eggs/{id}/toggle', tag: 'Admin', summary: 'Toggle egg enabled status', params: schemas.stringIdParam, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/eggs/{id}/toggle-gold', tag: 'Admin', summary: 'Toggle egg gold-only status', params: schemas.stringIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/eggs/batch', tag: 'Admin', summary: 'Batch update eggs', body: schemas.eggBatch, security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/eggs/categories', tag: 'Admin', summary: 'List egg categories (admin)', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/eggs/categories', tag: 'Admin', summary: 'Create an egg category', body: schemas.eggCategory, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/eggs/categories/{id}', tag: 'Admin', summary: 'Update an egg category', params: schemas.stringIdParam, body: schemas.eggCategoryUpdate, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/admin/eggs/categories/{id}', tag: 'Admin', summary: 'Delete an egg category', params: schemas.stringIdParam, security: 'sessionAuth' },
+
+   // --- Admin: Locations & Nodes ---
+   { method: 'get', path: '/api/admin/locations-nodes', tag: 'Admin', summary: 'List configured locations and nodes (admin)', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/locations-nodes/sync', tag: 'Admin', summary: 'Sync locations and nodes from panel', security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/locations/{id}', tag: 'Admin', summary: 'Update location configuration', params: schemas.stringIdParam, body: schemas.locationConfigUpdate, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/locations/{id}/toggle', tag: 'Admin', summary: 'Toggle location enabled status', params: schemas.stringIdParam, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/nodes/{id}', tag: 'Admin', summary: 'Update node configuration', params: schemas.stringIdParam, body: schemas.nodeConfigUpdate, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/nodes/{id}/toggle', tag: 'Admin', summary: 'Toggle node enabled status', params: schemas.stringIdParam, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/nodes/{id}/toggle-gold', tag: 'Admin', summary: 'Toggle node gold-only status', params: schemas.stringIdParam, security: 'sessionAuth' },
+
+   // --- Admin: Roles & Permissions ---
+   { method: 'get', path: '/api/admin/permissions', tag: 'Admin', summary: 'List available RBAC permissions', security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/roles', tag: 'Admin', summary: 'List RBAC roles', security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/roles', tag: 'Admin', summary: 'Create an RBAC role', body: schemas.roleCreate, security: 'sessionAuth' },
+   { method: 'patch', path: '/api/admin/roles/{id}', tag: 'Admin', summary: 'Update an RBAC role', params: schemas.idParam, body: schemas.roleUpdate, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/admin/roles/{id}', tag: 'Admin', summary: 'Delete an RBAC role', params: schemas.idParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/admin/users/{id}/roles', tag: 'Admin', summary: 'Get roles assigned to a user', params: schemas.idParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/admin/users/{id}/roles', tag: 'Admin', summary: 'Update roles assigned to a user', params: schemas.idParam, body: schemas.userRolesUpdate, security: 'sessionAuth' }
  ];
  
  // Register each endpoint with OpenAPI 3.1
