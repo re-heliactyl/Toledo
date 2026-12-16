@@ -1032,6 +1032,77 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     }
   });
 
+  app.get("/api/servers/:id/transfer", validate(schemas.serverIdParam, "params"), async (req: Request, res: Response) => {
+    if (!(await checkAdmin(req, "admin.servers.view"))) {
+      return res.status(403).json({ error: "Unauthorized" });
+    }
+
+    try {
+      const server = await skyport.application.servers.get(String(req.params.id));
+      const activeTransfer = server.attributes.active_transfer ?? null;
+      return res.json({
+        transferring: Boolean(activeTransfer) || server.attributes.status === "transferring",
+        transfer: activeTransfer,
+        status: server.attributes.status,
+      });
+    } catch (error: unknown) {
+      const extracted = extractSkyportError(error);
+      if (extracted.status === 404) {
+        return res.status(404).json({ error: "Server not found" });
+      }
+      console.error("Error fetching server transfer status:", error);
+      return res.status(500).json({ error: extracted.message || "Internal server error" });
+    }
+  });
+
+  app.post(
+    "/api/servers/:id/transfer",
+    validateMultiple({ params: schemas.serverIdParam, body: schemas.serverTransfer }),
+    async (req: Request, res: Response) => {
+      if (!(await checkAdmin(req, "admin.servers.manage"))) {
+        return res.status(403).json({ error: "Unauthorized" });
+      }
+
+      try {
+        const body = req.body as { target_node_id: number; target_allocation_id: number };
+        const result = await skyport.application.servers.transfer(String(req.params.id), {
+          target_node_id: body.target_node_id,
+          target_allocation_id: body.target_allocation_id,
+        });
+        return res.status(202).json(result);
+      } catch (error: unknown) {
+        const extracted = extractSkyportError(error);
+        if (extracted.status >= 400 && extracted.status < 500) {
+          return res.status(extracted.status).json({
+            error: extracted.message || "Failed to start server transfer",
+          });
+        }
+        console.error("Error starting server transfer:", error);
+        return res.status(500).json({ error: extracted.message || "Internal server error" });
+      }
+    },
+  );
+
+  app.post("/api/servers/:id/transfer/cancel", validate(schemas.serverIdParam, "params"), async (req: Request, res: Response) => {
+    if (!(await checkAdmin(req, "admin.servers.manage"))) {
+      return res.status(403).json({ error: "Unauthorized" });
+    }
+
+    try {
+      const result = await skyport.application.servers.cancelTransfer(String(req.params.id));
+      return res.json(result);
+    } catch (error: unknown) {
+      const extracted = extractSkyportError(error);
+      if (extracted.status >= 400 && extracted.status < 500) {
+        return res.status(extracted.status).json({
+          error: extracted.message || "Failed to cancel server transfer",
+        });
+      }
+      console.error("Error cancelling server transfer:", error);
+      return res.status(500).json({ error: extracted.message || "Internal server error" });
+    }
+  });
+
   app.delete("/api/servers/:id", validate(schemas.serverIdParam, "params"), async (req: Request, res: Response) => {
     if (!(await checkAdmin(req, "admin.servers.delete"))) {
       return res.status(403).json({ error: "Unauthorized" });

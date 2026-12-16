@@ -289,7 +289,34 @@ const pushPreferenceFields = {
   notifyBroadcasts: z.boolean().optional(),
 };
 
+const publicSettingsFeatures = z.object({
+  coinTransfer: z.boolean(),
+  boosts: z.boolean(),
+  staking: z.boolean(),
+  desktopApp: z.boolean(),
+  christmasEffects: z.boolean(),
+  adventCalendar: z.boolean(),
+  godPackVpnAccess: z.boolean(),
+}).catchall(z.boolean());
+
+const publicSettingsResponse = z.object({
+  name: z.string(),
+  logo: z.string(),
+  domain: z.string().optional(),
+  console: z.string().optional(),
+  skyport: z.string(),
+  panelUrl: z.string(),
+  pterodactyl: z.string(),
+  features: publicSettingsFeatures,
+  desktopApp: z.object({
+    enabled: z.boolean(),
+    updaterUrl: z.string(),
+  }).passthrough(),
+}).passthrough();
+
 export const schemas = {
+  publicSettingsFeatures,
+  publicSettingsResponse,
   ticketListQuery: z.object({
     page: z.string().optional(),
     per_page: z.string().optional(),
@@ -1054,6 +1081,24 @@ export const schemas = {
     })
     .optional()
     .default({}),
+
+  serverTransfer: z.object({
+    target_node_id: z.coerce
+      .number({ error: "Target node ID is required" })
+      .int("Target node ID must be an integer")
+      .positive("Target node ID must be positive"),
+    target_allocation_id: z.coerce
+      .number({ error: "Target allocation ID is required" })
+      .int("Target allocation ID must be an integer")
+      .positive("Target allocation ID must be positive"),
+  }),
+
+  userServerTransfer: z.object({
+    target_node_id: z.coerce
+      .number({ error: "Target node ID is required" })
+      .int("Target node ID must be an integer")
+      .positive("Target node ID must be positive"),
+  }),
 
   afkConfigUpdate: z.object({
     enabled: z.boolean().optional(),

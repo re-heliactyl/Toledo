@@ -54,6 +54,7 @@
    bodyContentType?: RequestContentType | RequestContentType[];
    bodyRequired?: boolean;
    successStatus?: 200 | 201 | 204 | 302;
+   successSchema?: z.ZodType;
    successContentType?: 'application/json' | 'text/plain' | 'text/html' | 'application/octet-stream' | 'text/event-stream';
    security?: SecuritySchemeType;
  }
@@ -137,6 +138,9 @@
    { method: 'patch', path: '/api/server/{id}/docker-image', tag: 'Servers', summary: 'Select a Cargo-approved Docker image', params: schemas.serverIdParam, body: schemas.dockerImageUpdate, security: 'sessionAuth' },
    { method: 'patch', path: '/api/server/{id}/startup-command', tag: 'Servers', summary: 'Update or reset custom server startup command override', params: schemas.serverIdParam, body: schemas.startupCommandUpdate, security: 'sessionAuth' },
    { method: 'post', path: '/api/server/{id}/reinstall', tag: 'Servers', summary: 'Reinstall server via Skyport', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/transfer', tag: 'Servers', summary: 'Get server transfer status (owner only)', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/transfer', tag: 'Servers', summary: 'Initiate server transfer to another node (owner only)', params: schemas.serverIdParam, body: schemas.userServerTransfer, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/transfer/cancel', tag: 'Servers', summary: 'Cancel active server transfer (owner only)', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'patch', path: '/api/v5/servers/{idOrIdentifier}', tag: 'Servers', summary: 'Modify allocated server resources', params: schemas.serverIdParam, body: schemas.serverModify, security: 'sessionAuth' },
    { method: 'delete', path: '/api/v5/servers/{idOrIdentifier}', tag: 'Servers', summary: 'Delete game server', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/server/{id}/minecraft-status', tag: 'Servers', summary: 'Check live Minecraft server status', params: schemas.serverIdParam, security: 'sessionAuth' },
@@ -207,6 +211,9 @@
    { method: 'get', path: '/api/cargo', tag: 'Admin', summary: 'List Skyport Cargo templates from Panel', security: 'sessionAuth' },
    { method: 'post', path: '/api/servers/{id}/suspend', tag: 'Admin', summary: 'Suspend a server', params: schemas.stringIdParam, body: schemas.serverSuspend, security: 'sessionAuth' },
    { method: 'post', path: '/api/servers/{id}/unsuspend', tag: 'Admin', summary: 'Unsuspend a server', params: schemas.stringIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/servers/{id}/transfer', tag: 'Admin', summary: 'Get server transfer status', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/servers/{id}/transfer', tag: 'Admin', summary: 'Start a server transfer', params: schemas.serverIdParam, body: schemas.serverTransfer, security: 'sessionAuth' },
+   { method: 'post', path: '/api/servers/{id}/transfer/cancel', tag: 'Admin', summary: 'Cancel an active server transfer', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/skyport/health', tag: 'API v5', summary: 'Check Skyport Panel v1 health and protocol version' },
  
    // --- Plugins ---
@@ -350,7 +357,7 @@
    { method: 'post', path: '/api/password/change', tag: 'Auth', summary: 'Change SFTP/panel password directly', body: schemas.passwordChangeDirect, security: 'sessionAuth' },
 
    // --- User, Coins & Legacy Subusers ---
-   { method: 'get', path: '/api/v5/settings', tag: 'API v5', summary: 'Get public platform settings' },
+   { method: 'get', path: '/api/v5/settings', tag: 'API v5', summary: 'Get public platform settings', successSchema: schemas.publicSettingsResponse },
    { method: 'get', path: '/api/v5/app/download/{platform}', tag: 'API v5', summary: 'Redirect to desktop app installer download for platform', params: schemas.platformParam, successStatus: 302 },
    { method: 'get', path: '/api/coins', tag: 'Store', summary: 'Get current user coin balance', security: 'sessionAuth' },
    { method: 'get', path: '/api/user', tag: 'Auth', summary: 'Get current authenticated user profile', security: 'sessionAuth' },
@@ -531,9 +538,9 @@
      responses[302] = { description: 'Redirect' };
    } else {
      const mediaType = ep.successContentType || 'application/json';
-     const schema = mediaType === 'application/json'
+     const schema = ep.successSchema ?? (mediaType === 'application/json'
        ? z.object({ success: z.boolean().optional() }).passthrough()
-       : z.string();
+       : z.string());
      responses[status] = {
        description: status === 201 ? 'Created' : 'Successful operation',
        content: {

@@ -284,6 +284,30 @@ export interface SkyportApplicationServerAttributes {
   } | null;
 }
 
+export interface SkyportServerTransferAttributes {
+  id: number;
+  server_id?: number;
+  source_node_id?: number;
+  target_node_id?: number;
+  target_allocation_id?: number;
+  status: string;
+  progress?: number;
+  error?: string | null;
+}
+
+export interface SkyportClientTransferStatus {
+  transferring: boolean;
+  transfer: {
+    id: number;
+    status: string;
+    progress: number;
+    source_node_id: number;
+    target_node_id: number;
+    target_allocation_id: number;
+    error?: string | null;
+  } | null;
+}
+
 export interface SkyportClientServerAttributes {
   id: number;
   name: string;
@@ -1470,6 +1494,26 @@ export const skyport = {
       async bulkDelete(ids: number[]): Promise<void> {
         await appHttp.delete("/servers/bulk", { data: { ids } });
       },
+
+      async transfer(
+        serverId: number | string,
+        payload: { target_node_id: number; target_allocation_id: number },
+      ): Promise<SkyportResourceEnvelope<SkyportServerTransferAttributes>> {
+        const res = await appHttp.post<SkyportResourceEnvelope<SkyportServerTransferAttributes>>(
+          `/servers/${encodeURIComponent(String(serverId))}/transfer`,
+          payload,
+        );
+        return res.data;
+      },
+
+      async cancelTransfer(
+        serverId: number | string,
+      ): Promise<SkyportResourceEnvelope<SkyportServerTransferAttributes>> {
+        const res = await appHttp.post<SkyportResourceEnvelope<SkyportServerTransferAttributes>>(
+          `/servers/${encodeURIComponent(String(serverId))}/transfer/cancel`,
+        );
+        return res.data;
+      },
     },
 
     databaseHosts: {
@@ -1522,6 +1566,13 @@ export const skyport = {
         const res = await clientHttp.post<SkyportResourceEnvelope<SkyportPowerActionAttributes>>(
           `/servers/${encodeURIComponent(String(serverId))}/power`,
           { signal },
+        );
+        return res.data;
+      },
+
+      async transferStatus(serverId: number | string): Promise<SkyportClientTransferStatus> {
+        const res = await clientHttp.get<SkyportClientTransferStatus>(
+          `/servers/${encodeURIComponent(String(serverId))}/transfer`,
         );
         return res.data;
       },

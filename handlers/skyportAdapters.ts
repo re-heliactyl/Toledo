@@ -90,6 +90,14 @@ export interface AdaptedApplicationServerAttributes {
   startup_command_override: string | null;
   variables: Record<string, string>;
   last_error: string | null;
+  active_transfer: {
+    id: number;
+    status: string;
+    progress: number;
+    source_node_id: number;
+    target_node_id: number;
+    target_allocation_id: number;
+  } | null;
   limits: {
     memory: number;
     memory_mib: number;
@@ -568,6 +576,7 @@ export function adaptApplicationServer(
       startup_command_override: attrs.startup_command_override,
       variables: attrs.variables ?? {},
       last_error: attrs.last_error,
+      active_transfer: attrs.active_transfer ?? null,
       limits: {
         memory: attrs.memory_mib,
         memory_mib: attrs.memory_mib,

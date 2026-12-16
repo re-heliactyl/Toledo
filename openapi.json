@@ -31,6 +31,134 @@
       }
     },
     "schemas": {
+      "publicSettingsFeatures": {
+        "type": "object",
+        "properties": {
+          "coinTransfer": {
+            "type": "boolean"
+          },
+          "boosts": {
+            "type": "boolean"
+          },
+          "staking": {
+            "type": "boolean"
+          },
+          "desktopApp": {
+            "type": "boolean"
+          },
+          "christmasEffects": {
+            "type": "boolean"
+          },
+          "adventCalendar": {
+            "type": "boolean"
+          },
+          "godPackVpnAccess": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "coinTransfer",
+          "boosts",
+          "staking",
+          "desktopApp",
+          "christmasEffects",
+          "adventCalendar",
+          "godPackVpnAccess"
+        ],
+        "additionalProperties": {
+          "type": "boolean"
+        }
+      },
+      "publicSettingsResponse": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "logo": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "console": {
+            "type": "string"
+          },
+          "skyport": {
+            "type": "string"
+          },
+          "panelUrl": {
+            "type": "string"
+          },
+          "pterodactyl": {
+            "type": "string"
+          },
+          "features": {
+            "type": "object",
+            "properties": {
+              "coinTransfer": {
+                "type": "boolean"
+              },
+              "boosts": {
+                "type": "boolean"
+              },
+              "staking": {
+                "type": "boolean"
+              },
+              "desktopApp": {
+                "type": "boolean"
+              },
+              "christmasEffects": {
+                "type": "boolean"
+              },
+              "adventCalendar": {
+                "type": "boolean"
+              },
+              "godPackVpnAccess": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "coinTransfer",
+              "boosts",
+              "staking",
+              "desktopApp",
+              "christmasEffects",
+              "adventCalendar",
+              "godPackVpnAccess"
+            ],
+            "additionalProperties": {
+              "type": "boolean"
+            }
+          },
+          "desktopApp": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "updaterUrl": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "enabled",
+              "updaterUrl"
+            ],
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "name",
+          "logo",
+          "skyport",
+          "panelUrl",
+          "pterodactyl",
+          "features",
+          "desktopApp"
+        ],
+        "additionalProperties": {}
+      },
       "ticketListQuery": {
         "type": "object",
         "properties": {
@@ -1586,6 +1714,35 @@
           }
         },
         "default": {}
+      },
+      "serverTransfer": {
+        "type": "object",
+        "properties": {
+          "target_node_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "target_allocation_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "target_node_id",
+          "target_allocation_id"
+        ]
+      },
+      "userServerTransfer": {
+        "type": "object",
+        "properties": {
+          "target_node_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "target_node_id"
+        ]
       },
       "afkConfigUpdate": {
         "type": "object",
@@ -5900,6 +6057,194 @@
         }
       }
     },
+    "/api/server/{id}/transfer": {
+      "get": {
+        "summary": "Get server transfer status (owner only)",
+        "tags": [
+          "Servers"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      },
+      "post": {
+        "summary": "Initiate server transfer to another node (owner only)",
+        "tags": [
+          "Servers"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "target_node_id": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0
+                  }
+                },
+                "required": [
+                  "target_node_id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/server/{id}/transfer/cancel": {
+      "post": {
+        "summary": "Cancel active server transfer (owner only)",
+        "tags": [
+          "Servers"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
     "/api/v5/servers/{idOrIdentifier}": {
       "patch": {
         "summary": "Modify allocated server resources",
@@ -9909,6 +10254,199 @@
             "schema": {
               "type": "string",
               "minLength": 1
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/servers/{id}/transfer": {
+      "get": {
+        "summary": "Get server transfer status",
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      },
+      "post": {
+        "summary": "Start a server transfer",
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "target_node_id": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0
+                  },
+                  "target_allocation_id": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0
+                  }
+                },
+                "required": [
+                  "target_node_id",
+                  "target_allocation_id"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/servers/{id}/transfer/cancel": {
+      "post": {
+        "summary": "Cancel an active server transfer",
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
             },
             "required": true,
             "name": "id",
@@ -17430,10 +17968,91 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "success": {
-                      "type": "boolean"
+                    "name": {
+                      "type": "string"
+                    },
+                    "logo": {
+                      "type": "string"
+                    },
+                    "domain": {
+                      "type": "string"
+                    },
+                    "console": {
+                      "type": "string"
+                    },
+                    "skyport": {
+                      "type": "string"
+                    },
+                    "panelUrl": {
+                      "type": "string"
+                    },
+                    "pterodactyl": {
+                      "type": "string"
+                    },
+                    "features": {
+                      "type": "object",
+                      "properties": {
+                        "coinTransfer": {
+                          "type": "boolean"
+                        },
+                        "boosts": {
+                          "type": "boolean"
+                        },
+                        "staking": {
+                          "type": "boolean"
+                        },
+                        "desktopApp": {
+                          "type": "boolean"
+                        },
+                        "christmasEffects": {
+                          "type": "boolean"
+                        },
+                        "adventCalendar": {
+                          "type": "boolean"
+                        },
+                        "godPackVpnAccess": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "coinTransfer",
+                        "boosts",
+                        "staking",
+                        "desktopApp",
+                        "christmasEffects",
+                        "adventCalendar",
+                        "godPackVpnAccess"
+                      ],
+                      "additionalProperties": {
+                        "type": "boolean"
+                      }
+                    },
+                    "desktopApp": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "updaterUrl": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "updaterUrl"
+                      ],
+                      "additionalProperties": {}
                     }
                   },
+                  "required": [
+                    "name",
+                    "logo",
+                    "skyport",
+                    "panelUrl",
+                    "pterodactyl",
+                    "features",
+                    "desktopApp"
+                  ],
                   "additionalProperties": {}
                 }
               }
