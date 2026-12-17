@@ -13,6 +13,7 @@ import cache from "../handlers/cache.ts";
 import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
 import { getErrorMessage } from "../handlers/errors.ts";
 import { getPerkFlags } from "../handlers/packPerks.ts";
+import { getPromoBannersConfig, getReferralConfig } from "../handlers/promoConfig.ts";
 import { isStakingEnabled } from "../handlers/stakingConfig.ts";
 import log from "../handlers/log.ts";
 import { suspend as suspendIfNeeded, type AdminSettings } from "./admin.ts";
@@ -97,10 +98,34 @@ interface PublicSettingsPayload {
     christmasEffects: boolean;
     adventCalendar: boolean;
     godPackVpnAccess: boolean;
+    promoBanners: boolean;
+    referrals: boolean;
+    referralGodPackReward: boolean;
   };
   desktopApp: {
     enabled: boolean;
     updaterUrl: string;
+  };
+  promotions: {
+    banners: {
+      enabled: boolean;
+      ramWarningEnabled: boolean;
+      ramThresholdPercent: number;
+      renewalPromptEnabled: boolean;
+      veteranAccountDays: number;
+    };
+  };
+  referrals: {
+    enabled: boolean;
+    referrerCoins: number;
+    claimerCoins: number;
+    godPackReward: {
+      enabled: boolean;
+      requiredReferrals: number;
+      trialDays: number;
+      discountPercent: number;
+      promoCodeValidDays: number;
+    };
   };
 }
 
@@ -250,6 +275,8 @@ async function getPublicSettings(db: PrismaClient): Promise<PublicSettingsPayloa
   const stakingEnabled = await isStakingEnabled(db);
 
   const panelDomain = skyport.getConfig().domain;
+  const bannerConfig = getPromoBannersConfig(settings);
+  const referralConfig = getReferralConfig(settings);
 
   const payload: PublicSettingsPayload = {
     name: settings.website?.name || "Heliactyl",
@@ -266,10 +293,34 @@ async function getPublicSettings(db: PrismaClient): Promise<PublicSettingsPayloa
       christmasEffects: settings.seasonal?.christmas_effects === true,
       adventCalendar: settings.advent_calendar?.enabled === true,
       godPackVpnAccess: getPerkFlags().godPackVpnAccess,
+      promoBanners: bannerConfig.enabled,
+      referrals: referralConfig.enabled,
+      referralGodPackReward: referralConfig.godPackReward.enabled,
     },
     desktopApp: {
       enabled: isDesktopAppEnabled,
       updaterUrl: settings.desktop_app?.updater_url || "",
+    },
+    promotions: {
+      banners: {
+        enabled: bannerConfig.enabled,
+        ramWarningEnabled: bannerConfig.ramWarningEnabled,
+        ramThresholdPercent: bannerConfig.ramThresholdPercent,
+        renewalPromptEnabled: bannerConfig.renewalPromptEnabled,
+        veteranAccountDays: bannerConfig.veteranAccountDays,
+      },
+    },
+    referrals: {
+      enabled: referralConfig.enabled,
+      referrerCoins: referralConfig.referrerCoins,
+      claimerCoins: referralConfig.claimerCoins,
+      godPackReward: {
+        enabled: referralConfig.godPackReward.enabled,
+        requiredReferrals: referralConfig.godPackReward.requiredReferrals,
+        trialDays: referralConfig.godPackReward.trialDays,
+        discountPercent: referralConfig.godPackReward.discountPercent,
+        promoCodeValidDays: referralConfig.godPackReward.promoCodeValidDays,
+      },
     },
   };
   settingsCache.set("public", payload);
@@ -675,7 +726,13 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
       const [userRecord, subuserServersFromPanel, subuserServersFromUserId] = await Promise.all([
         db.user.findUnique({
           where: { id: userId },
-          select: { twoFactorEnabled: true, coins: true, skyportId: true, discordId: true },
+          select: {
+            twoFactorEnabled: true,
+            coins: true,
+            skyportId: true,
+            discordId: true,
+            createdAt: true,
+          },
         }),
         panelUser
           ? db.subuserServer.findMany({
@@ -745,6 +802,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
           global_name: userDataRecord.global_name || userData.username,
           skyportEmail: panelEmail || userData.email,
           pterodactylEmail: panelEmail || userData.email,
+          createdAt: userRecord?.createdAt ? userRecord.createdAt.toISOString() : null,
         },
         coins,
         admin: isAdmin,

@@ -10,6 +10,11 @@ import log from "../handlers/log.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
 import { validate, schemas, requireTosAcceptance } from "../handlers/validate.ts";
 import { getPerkFlags } from "../handlers/packPerks.ts";
+import {
+  getPromoBannersConfig,
+  getAccountAgeDays,
+  getRecommendedRenewalPack,
+} from "../handlers/promoConfig.ts";
 import { skyport, extractSkyportError } from "../handlers/skyportRuntime.ts";
 import {
   resolveDiscount,
@@ -334,6 +339,20 @@ export class BundleManager {
     );
   }
 
+  async hasActivePaidPack(uid: string, type: string): Promise<boolean> {
+    return Boolean(
+      await this.db.userPack.findFirst({
+        where: {
+          userId: uid,
+          type,
+          status: "active",
+          expiresAt: { gt: new Date() },
+          stripeSubscriptionId: { not: null },
+        },
+      }),
+    );
+  }
+
   async hasAutoRenew(uid: string): Promise<boolean> {
     return (await this.hasActivePack(uid, "auto_renew")) || (await this.hasActivePack(uid, "god_pack"));
   }
@@ -499,13 +518,13 @@ export class BundleManager {
       throw new BundleError("Already active", "ALREADY_ACTIVE");
     }
     if (type === "god_pack") {
-      if (await this.hasActivePack(uid, "god_pack")) {
+      if (await this.hasActivePaidPack(uid, "god_pack")) {
         throw new BundleError("God Pack already active", "ALREADY_ACTIVE");
       }
-      if (await this.hasActivePack(uid, "auto_renew")) {
+      if (await this.hasActivePaidPack(uid, "auto_renew")) {
         throw new BundleError("Cannot buy God Pack while Auto Renew is active", "CONFLICT");
       }
-      if (await this.hasActivePack(uid, "upgraded_pack")) {
+      if (await this.hasActivePaidPack(uid, "upgraded_pack")) {
         throw new BundleError("Cannot buy God Pack while Upgraded Pack is active", "CONFLICT");
       }
     }
@@ -1400,6 +1419,7 @@ interface PackStatusView {
   startedAt: string;
   expiresAt: string;
   daysRemaining: number;
+  hasStripeSubscription: boolean;
 }
 
 export function load(app: Application, db: PrismaClient): void {
@@ -1417,19 +1437,38 @@ export function load(app: Application, db: PrismaClient): void {
       if (!sessionUser?.id) {
         return res.status(401).json({ error: "Unauthorized" });
       }
-      const active = await mgr.getUserPacks(String(sessionUser.id));
+      const userId = String(sessionUser.id);
+      const [active, userRecord] = await Promise.all([
+        mgr.getUserPacks(userId),
+        db.user.findUnique({ where: { id: userId }, select: { createdAt: true } }),
+      ]);
       const pk: Record<string, PackStatusView> = {};
       for (const p of active) {
-        pk[p.type] = {
-          id: p.id,
-          type: p.type,
-          status: p.status,
-          startedAt: p.startedAt.toISOString(),
-          expiresAt: p.expiresAt.toISOString(),
-          daysRemaining: Math.max(0, Math.ceil((new Date(p.expiresAt).getTime() - Date.now()) / DAY_MS)),
-        };
+        const hasSub = Boolean(p.stripeSubscriptionId);
+        const existing = pk[p.type];
+        if (!existing) {
+          pk[p.type] = {
+            id: p.id,
+            type: p.type,
+            status: p.status,
+            startedAt: p.startedAt.toISOString(),
+            expiresAt: p.expiresAt.toISOString(),
+            daysRemaining: Math.max(0, Math.ceil((new Date(p.expiresAt).getTime() - Date.now()) / DAY_MS)),
+            hasStripeSubscription: hasSub,
+          };
+        } else {
+          const latestExp =
+            p.expiresAt.getTime() > new Date(existing.expiresAt).getTime()
+              ? p.expiresAt
+              : new Date(existing.expiresAt);
+          existing.expiresAt = latestExp.toISOString();
+          existing.daysRemaining = Math.max(0, Math.ceil((latestExp.getTime() - Date.now()) / DAY_MS));
+          existing.hasStripeSubscription = existing.hasStripeSubscription || hasSub;
+        }
       }
       const cfg = getBundleConfig();
+      const bannerCfg = getPromoBannersConfig(settings);
+      const accountAgeDays = getAccountAgeDays(userRecord?.createdAt);
       res.json({
         prices: mgr.getPrices(),
         subscriptionDays: cfg.subscriptionDays,
@@ -1437,8 +1476,16 @@ export function load(app: Application, db: PrismaClient): void {
         hasAutoRenew: Boolean(pk.auto_renew || pk.god_pack),
         hasUpgradedPack: Boolean(pk.upgraded_pack || pk.god_pack),
         hasGodPack: Boolean(pk.god_pack),
+        hasPaidGodPack: Boolean(pk.god_pack?.hasStripeSubscription),
         mantleBundleCard: cfg.mantleBundleCard !== false,
         perks: getPerkFlags(),
+        accountCreatedAt: userRecord?.createdAt ? userRecord.createdAt.toISOString() : null,
+        accountAgeDays,
+        recommendedRenewalPack: getRecommendedRenewalPack(
+          userRecord?.createdAt,
+          bannerCfg.veteranAccountDays,
+        ),
+        promoBanners: bannerCfg,
       });
     } catch {
       res.status(500).json({ error: "Internal server error" });

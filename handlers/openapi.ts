@@ -381,6 +381,7 @@
    { method: 'get', path: '/api/staking/history', tag: 'Staking', summary: 'Get coin staking history for current user', security: 'sessionAuth' },
    { method: 'get', path: '/api/staking/calculate', tag: 'Staking', summary: 'Calculate projected staking rewards for a plan and amount', query: schemas.stakingCalcQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/store/history', tag: 'Store', summary: 'Get resource store purchase history for current user', security: 'sessionAuth' },
+   { method: 'get', path: '/api/referrals/status', tag: 'Referrals', summary: 'Get current user referral status and milestone reward progress', security: 'sessionAuth', successSchema: schemas.referralStatusResponse },
    { method: 'post', path: '/generate', tag: 'Referrals', summary: 'Generate a referral code', body: schemas.referralGenerate, security: 'sessionAuth' },
    { method: 'post', path: '/claim', tag: 'Referrals', summary: 'Claim a referral code', body: schemas.referralClaim, security: 'sessionAuth' },
 

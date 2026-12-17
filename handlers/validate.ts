@@ -312,11 +312,70 @@ const publicSettingsResponse = z.object({
     enabled: z.boolean(),
     updaterUrl: z.string(),
   }).passthrough(),
+  promotions: z.object({
+    banners: z.object({
+      enabled: z.boolean(),
+      ramWarningEnabled: z.boolean(),
+      ramThresholdPercent: z.number(),
+      renewalPromptEnabled: z.boolean(),
+      veteranAccountDays: z.number(),
+    }),
+  }).optional(),
+  referrals: z.object({
+    enabled: z.boolean(),
+    referrerCoins: z.number(),
+    claimerCoins: z.number(),
+    godPackReward: z.object({
+      enabled: z.boolean(),
+      requiredReferrals: z.number(),
+      trialDays: z.number(),
+      discountPercent: z.number(),
+      promoCodeValidDays: z.number(),
+    }),
+  }).optional(),
 }).passthrough();
+
+const referralStatusResponse = z.object({
+  enabled: z.boolean(),
+  code: z.string().nullable(),
+  createdAt: z.string().nullable(),
+  referralCount: z.number(),
+  hasClaimedCode: z.boolean(),
+  claimedCode: z.string().nullable(),
+  rewards: z.object({
+    referrerCoins: z.number(),
+    claimerCoins: z.number(),
+  }),
+  milestone: z.object({
+    enabled: z.boolean(),
+    requiredReferrals: z.number(),
+    trialDays: z.number(),
+    discountPercent: z.number(),
+    promoCodeValidDays: z.number(),
+    progress: z.number(),
+    unlocked: z.boolean(),
+    grant: z.object({
+      grantedAt: z.string(),
+      trialDays: z.number(),
+      trialExpiresAt: z.string(),
+      trialActive: z.boolean(),
+      promoCode: z.string().nullable(),
+      discountPercent: z.number(),
+      promoExpiresAt: z.string().nullable(),
+      promoUsed: z.boolean(),
+      promoActive: z.boolean(),
+    }).nullable(),
+  }),
+  recentReferrals: z.array(z.object({
+    username: z.string(),
+    claimedAt: z.string(),
+  })),
+});
 
 export const schemas = {
   publicSettingsFeatures,
   publicSettingsResponse,
+  referralStatusResponse,
   ticketListQuery: z.object({
     page: z.string().optional(),
     per_page: z.string().optional(),

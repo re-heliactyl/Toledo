@@ -741,8 +741,16 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       const authReq = req as unknown as AuthzRequest;
       const sessionUser = authz.getSessionUser(authReq);
       const userId = sessionUser?.id ? String(sessionUser.id) : null;
+      const visibilityFilter: Prisma.DiscountWhereInput = userId
+        ? {
+            OR: [
+              { showPublicly: true, restrictedUserId: null },
+              { restrictedUserId: userId },
+            ],
+          }
+        : { showPublicly: true, restrictedUserId: null };
       const live = await db.discount.findMany({
-        where: { ...liveWhere(), showPublicly: true },
+        where: { AND: [liveWhere(), visibilityFilter] },
         orderBy: { createdAt: "desc" },
       });
       const eligibility: EligibilityCache = {};

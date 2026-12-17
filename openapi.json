@@ -146,6 +146,88 @@
               "updaterUrl"
             ],
             "additionalProperties": {}
+          },
+          "promotions": {
+            "type": "object",
+            "properties": {
+              "banners": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "ramWarningEnabled": {
+                    "type": "boolean"
+                  },
+                  "ramThresholdPercent": {
+                    "type": "number"
+                  },
+                  "renewalPromptEnabled": {
+                    "type": "boolean"
+                  },
+                  "veteranAccountDays": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "enabled",
+                  "ramWarningEnabled",
+                  "ramThresholdPercent",
+                  "renewalPromptEnabled",
+                  "veteranAccountDays"
+                ]
+              }
+            },
+            "required": [
+              "banners"
+            ]
+          },
+          "referrals": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "referrerCoins": {
+                "type": "number"
+              },
+              "claimerCoins": {
+                "type": "number"
+              },
+              "godPackReward": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "requiredReferrals": {
+                    "type": "number"
+                  },
+                  "trialDays": {
+                    "type": "number"
+                  },
+                  "discountPercent": {
+                    "type": "number"
+                  },
+                  "promoCodeValidDays": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "enabled",
+                  "requiredReferrals",
+                  "trialDays",
+                  "discountPercent",
+                  "promoCodeValidDays"
+                ]
+              }
+            },
+            "required": [
+              "enabled",
+              "referrerCoins",
+              "claimerCoins",
+              "godPackReward"
+            ]
           }
         },
         "required": [
@@ -158,6 +240,170 @@
           "desktopApp"
         ],
         "additionalProperties": {}
+      },
+      "referralStatusResponse": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "referralCount": {
+            "type": "number"
+          },
+          "hasClaimedCode": {
+            "type": "boolean"
+          },
+          "claimedCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rewards": {
+            "type": "object",
+            "properties": {
+              "referrerCoins": {
+                "type": "number"
+              },
+              "claimerCoins": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "referrerCoins",
+              "claimerCoins"
+            ]
+          },
+          "milestone": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "requiredReferrals": {
+                "type": "number"
+              },
+              "trialDays": {
+                "type": "number"
+              },
+              "discountPercent": {
+                "type": "number"
+              },
+              "promoCodeValidDays": {
+                "type": "number"
+              },
+              "progress": {
+                "type": "number"
+              },
+              "unlocked": {
+                "type": "boolean"
+              },
+              "grant": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "grantedAt": {
+                    "type": "string"
+                  },
+                  "trialDays": {
+                    "type": "number"
+                  },
+                  "trialExpiresAt": {
+                    "type": "string"
+                  },
+                  "trialActive": {
+                    "type": "boolean"
+                  },
+                  "promoCode": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "discountPercent": {
+                    "type": "number"
+                  },
+                  "promoExpiresAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "promoUsed": {
+                    "type": "boolean"
+                  },
+                  "promoActive": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "grantedAt",
+                  "trialDays",
+                  "trialExpiresAt",
+                  "trialActive",
+                  "promoCode",
+                  "discountPercent",
+                  "promoExpiresAt",
+                  "promoUsed",
+                  "promoActive"
+                ]
+              }
+            },
+            "required": [
+              "enabled",
+              "requiredReferrals",
+              "trialDays",
+              "discountPercent",
+              "promoCodeValidDays",
+              "progress",
+              "unlocked",
+              "grant"
+            ]
+          },
+          "recentReferrals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "username": {
+                  "type": "string"
+                },
+                "claimedAt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "username",
+                "claimedAt"
+              ]
+            }
+          }
+        },
+        "required": [
+          "enabled",
+          "code",
+          "createdAt",
+          "referralCount",
+          "hasClaimedCode",
+          "claimedCode",
+          "rewards",
+          "milestone",
+          "recentReferrals"
+        ]
       },
       "ticketListQuery": {
         "type": "object",
@@ -18042,6 +18288,88 @@
                         "updaterUrl"
                       ],
                       "additionalProperties": {}
+                    },
+                    "promotions": {
+                      "type": "object",
+                      "properties": {
+                        "banners": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "ramWarningEnabled": {
+                              "type": "boolean"
+                            },
+                            "ramThresholdPercent": {
+                              "type": "number"
+                            },
+                            "renewalPromptEnabled": {
+                              "type": "boolean"
+                            },
+                            "veteranAccountDays": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "ramWarningEnabled",
+                            "ramThresholdPercent",
+                            "renewalPromptEnabled",
+                            "veteranAccountDays"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "banners"
+                      ]
+                    },
+                    "referrals": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "referrerCoins": {
+                          "type": "number"
+                        },
+                        "claimerCoins": {
+                          "type": "number"
+                        },
+                        "godPackReward": {
+                          "type": "object",
+                          "properties": {
+                            "enabled": {
+                              "type": "boolean"
+                            },
+                            "requiredReferrals": {
+                              "type": "number"
+                            },
+                            "trialDays": {
+                              "type": "number"
+                            },
+                            "discountPercent": {
+                              "type": "number"
+                            },
+                            "promoCodeValidDays": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "enabled",
+                            "requiredReferrals",
+                            "trialDays",
+                            "discountPercent",
+                            "promoCodeValidDays"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "referrerCoins",
+                        "claimerCoins",
+                        "godPackReward"
+                      ]
                     }
                   },
                   "required": [
@@ -18977,6 +19305,207 @@
                     }
                   },
                   "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/referrals/status": {
+      "get": {
+        "summary": "Get current user referral status and milestone reward progress",
+        "tags": [
+          "Referrals"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "code": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "createdAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "referralCount": {
+                      "type": "number"
+                    },
+                    "hasClaimedCode": {
+                      "type": "boolean"
+                    },
+                    "claimedCode": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "rewards": {
+                      "type": "object",
+                      "properties": {
+                        "referrerCoins": {
+                          "type": "number"
+                        },
+                        "claimerCoins": {
+                          "type": "number"
+                        }
+                      },
+                      "required": [
+                        "referrerCoins",
+                        "claimerCoins"
+                      ]
+                    },
+                    "milestone": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "requiredReferrals": {
+                          "type": "number"
+                        },
+                        "trialDays": {
+                          "type": "number"
+                        },
+                        "discountPercent": {
+                          "type": "number"
+                        },
+                        "promoCodeValidDays": {
+                          "type": "number"
+                        },
+                        "progress": {
+                          "type": "number"
+                        },
+                        "unlocked": {
+                          "type": "boolean"
+                        },
+                        "grant": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "properties": {
+                            "grantedAt": {
+                              "type": "string"
+                            },
+                            "trialDays": {
+                              "type": "number"
+                            },
+                            "trialExpiresAt": {
+                              "type": "string"
+                            },
+                            "trialActive": {
+                              "type": "boolean"
+                            },
+                            "promoCode": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "discountPercent": {
+                              "type": "number"
+                            },
+                            "promoExpiresAt": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "promoUsed": {
+                              "type": "boolean"
+                            },
+                            "promoActive": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "grantedAt",
+                            "trialDays",
+                            "trialExpiresAt",
+                            "trialActive",
+                            "promoCode",
+                            "discountPercent",
+                            "promoExpiresAt",
+                            "promoUsed",
+                            "promoActive"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "requiredReferrals",
+                        "trialDays",
+                        "discountPercent",
+                        "promoCodeValidDays",
+                        "progress",
+                        "unlocked",
+                        "grant"
+                      ]
+                    },
+                    "recentReferrals": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "username": {
+                            "type": "string"
+                          },
+                          "claimedAt": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "username",
+                          "claimedAt"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "code",
+                    "createdAt",
+                    "referralCount",
+                    "hasClaimedCode",
+                    "claimedCode",
+                    "rewards",
+                    "milestone",
+                    "recentReferrals"
+                  ]
                 }
               }
             }

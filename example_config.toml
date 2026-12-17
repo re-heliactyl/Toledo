@@ -252,6 +252,32 @@ enabled = true # Set to false to disable the Desktop App showcase & download but
 updater_url = "https://updater.example.com" # Desktop app updater service URL
 
 # ---------------------------------
+# Contextual Promo Banners
+# ---------------------------------
+[promotions.banners]
+enabled = true # Master toggle for contextual bundle promotion banners
+ram_warning_enabled = true # Show an Upgraded Pack banner when a server exceeds the RAM usage threshold
+ram_threshold_percent = 70 # Server RAM usage percentage (1-100) that triggers the Upgraded Pack banner
+renewal_prompt_enabled = true # Show an Auto Renew or God Pack banner when a server requires renewal
+veteran_account_days = 30 # Accounts younger than this (in days) are offered Auto Renew; older accounts are offered God Pack
+
+# ---------------------------------
+# Referral System & Milestone Rewards
+# ---------------------------------
+[referrals]
+enabled = true # Enable or disable the referral system
+referrer_coins = 80 # Coins awarded to the referral code owner for each referred user
+claimer_coins = 250 # Coins awarded to the user who claims a referral code
+
+  [referrals.god_pack_reward]
+  enabled = false # Set to true (or "yes") to reward users who reach the referral milestone with a God Pack trial + renewal promo code
+  required_referrals = 3 # Number of referred users required to unlock the reward
+  trial_days = 7 # Duration in days of the free God Pack trial
+  discount_percent = 15 # Discount percentage (1-100) on the personal promo code for renewing the 1st month of God Pack
+  promo_code_valid_days = 30 # Validity duration in days for the generated promo code (0 = never expires)
+  send_email = true # Send a Resend email containing the trial details and promo code when Resend is configured
+
+# ---------------------------------
 # Seasonal Effects
 # ---------------------------------
 [seasonal]

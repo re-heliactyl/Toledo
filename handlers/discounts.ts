@@ -48,6 +48,7 @@ export interface DiscountRecord {
   stripeCheckout?: boolean;
   stripePromotionCodeId?: string | null;
   createdById?: string | null;
+  restrictedUserId?: string | null;
   deletedAt?: Date | string | null;
   totalSavedCents?: number;
   createdAt: Date | string;
@@ -387,6 +388,13 @@ export async function checkEligibility(
     const label = isDiscountTarget(target) ? TARGET_LABELS[target] : target;
     return new DiscountError(`This promotion does not apply to ${label}`, "DISCOUNT_NOT_APPLICABLE");
   }
+  if (discount.restrictedUserId && (!userId || discount.restrictedUserId !== userId)) {
+    return new DiscountError(
+      "This promotion is reserved for another account",
+      "DISCOUNT_RESTRICTED",
+      403,
+    );
+  }
   if (!userId) return null;
   if (discount.newUsersOnly) {
     if (cache.isNew === undefined) cache.isNew = await isNewCustomer(db, userId);
@@ -464,6 +472,13 @@ export async function claimRedemption(
   }
   if (fresh.expiresAt && new Date(fresh.expiresAt) <= claimNow) {
     throw new DiscountError("This promotion has expired", "DISCOUNT_EXPIRED");
+  }
+  if (fresh.restrictedUserId && fresh.restrictedUserId !== userId) {
+    throw new DiscountError(
+      "This promotion is reserved for another account",
+      "DISCOUNT_RESTRICTED",
+      403,
+    );
   }
   if (fresh.newUsersOnly && !(await isNewCustomer(tx, userId))) {
     throw new DiscountError("This promotion is reserved for new customers", "DISCOUNT_NEW_USERS_ONLY");
@@ -582,11 +597,12 @@ export async function getStripeCouponId(
  * so those codes stay limited to the dashboard field.
  */
 export function canUseOnStripeCheckout(
-  discount: Pick<DiscountRecord, "code" | "newUsersOnly" | "targets">,
+  discount: Pick<DiscountRecord, "code" | "newUsersOnly" | "targets" | "restrictedUserId">,
 ): boolean {
   return (
     Boolean(discount.code) &&
     !discount.newUsersOnly &&
+    !discount.restrictedUserId &&
     parseTargets(discount.targets).some((t) =>
       (SUBSCRIPTION_TARGETS as readonly string[]).includes(t),
     )

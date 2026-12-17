@@ -77,8 +77,11 @@ model User {
   notifications   Notification[]
   pushSubscriptions PushSubscription[]
   authTokens      AuthToken[]
-  referralOwned   Referral?       @relation("ReferralOwner")
-  referralClaimed Referral?       @relation("ReferralClaimer")
+  referralOwned           Referral?                @relation("ReferralOwner")
+  referralClaimed         Referral?                @relation("ReferralClaimer")
+  referralClaimsReceived  ReferralClaim[]          @relation("ReferralClaimsReceived")
+  referralClaimMade       ReferralClaim?           @relation("ReferralClaimMade")
+  referralMilestoneReward ReferralMilestoneReward?
   boosts          Boost[]
   stakes          Stake[]
   subuserServers  SubuserServer[]
@@ -235,8 +238,40 @@ model Referral {
   claimedAt   DateTime?
   createdAt   DateTime  @default(now())
 
-  user      User  @relation("ReferralOwner", fields: [userId], references: [id], onDelete: Cascade)
-  claimedBy User? @relation("ReferralClaimer", fields: [claimedById], references: [id])
+  user      User            @relation("ReferralOwner", fields: [userId], references: [id], onDelete: Cascade)
+  claimedBy User?           @relation("ReferralClaimer", fields: [claimedById], references: [id])
+  claims    ReferralClaim[]
+}
+
+model ReferralClaim {
+  id          String   @id @default(cuid())
+  referralId  String
+  referrerId  String
+  claimedById String   @unique
+  claimedAt   DateTime @default(now())
+
+  referral  Referral @relation(fields: [referralId], references: [id], onDelete: Cascade)
+  referrer  User     @relation("ReferralClaimsReceived", fields: [referrerId], references: [id], onDelete: Cascade)
+  claimedBy User     @relation("ReferralClaimMade", fields: [claimedById], references: [id], onDelete: Cascade)
+
+  @@index([referralId])
+  @@index([referrerId])
+}
+
+model ReferralMilestoneReward {
+  id                String   @id @default(cuid())
+  userId            String   @unique
+  referralsRequired Int
+  trialDays         Int
+  trialExpiresAt    DateTime
+  discountId        String?
+  promoCode         String?
+  discountPercent   Float
+  grantedAt         DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([discountId])
 }
 
 model Boost {
@@ -573,6 +608,7 @@ model Discount {
   stripeCheckout Boolean   @default(false) // also accepted in the Stripe Checkout promo code field
   stripePromotionCodeId String?
   createdById    String?
+  restrictedUserId String? // Optional: restricts this discount to a single user account
   deletedAt      DateTime? // soft delete: keeps redemption history
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -580,6 +616,7 @@ model Discount {
   redemptions DiscountRedemption[]
 
   @@index([isActive, expiresAt])
+  @@index([restrictedUserId])
 }
 
 model DiscountRedemption {
