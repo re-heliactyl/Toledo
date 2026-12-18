@@ -372,6 +372,20 @@ const referralStatusResponse = z.object({
   })),
 });
 
+const adsSlotConfigSchema = z.object({
+  enabled: z.boolean(),
+  type: z.enum(["banner", "native"]),
+  scriptUrl: z.string(),
+  containerId: z.string(),
+  atOptionsKey: z.string(),
+  width: z.number().int(),
+  height: z.number().int(),
+  mobileWidth: z.number().int(),
+  mobileHeight: z.number().int(),
+  minHeightPx: z.number().int(),
+  desktopOnly: z.boolean(),
+});
+
 export const schemas = {
   publicSettingsFeatures,
   publicSettingsResponse,
@@ -1887,6 +1901,121 @@ export const schemas = {
   desktopAuthExchange: z.object({
     code: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/),
     codeVerifier: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/),
+  }),
+
+  // --- Monetization: Ads & LootLabs ---
+  lootlabsStart: z.object({
+    purpose: z.enum(["coins", "server_renewal"]).default("coins"),
+    serverId: z
+      .string()
+      .trim()
+      .regex(
+        /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\d+)$/,
+        "Invalid server ID format",
+      )
+      .optional(),
+  }),
+
+  lootlabsTokenParam: z.object({
+    token: z
+      .string({ error: "Token is required" })
+      .trim()
+      .regex(/^[a-f0-9]{64}$/i, "Invalid LootLabs session token"),
+  }),
+
+  lootlabsCallbackQuery: z
+    .object({
+      token: z.string().trim().max(128).optional(),
+      unique_id: z.string().trim().max(128).optional(),
+      subid: z.string().trim().max(128).optional(),
+      click_id: z.string().trim().max(128).optional(),
+      secret: z.string().trim().max(512).optional(),
+      sig: z.string().trim().max(256).optional(),
+      format: z.enum(["json", "html"]).optional(),
+    })
+    .passthrough(),
+
+  lootlabsCallbackBody: z
+    .object({
+      token: z.string().trim().max(128).optional(),
+      unique_id: z.string().trim().max(128).optional(),
+      subid: z.string().trim().max(128).optional(),
+      click_id: z.string().trim().max(128).optional(),
+      secret: z.string().trim().max(512).optional(),
+      sig: z.string().trim().max(256).optional(),
+    })
+    .passthrough()
+    .optional(),
+
+  adsSlotConfigResponse: adsSlotConfigSchema,
+
+  adsConfigResponse: z.object({
+    enabled: z.boolean(),
+    respectDnt: z.boolean(),
+    dntActive: z.boolean(),
+    labelText: z.string(),
+    adFree: z.boolean(),
+    adFreeReason: z
+      .enum(["god_pack", "upgraded_pack", "auto_renew", "role", "manual"])
+      .nullable(),
+    antiAdblock: z.object({
+      enabled: z.boolean(),
+      pauseAfkEarning: z.boolean(),
+      blockLootlabsIfAdblock: z.boolean(),
+      showUpgradeCta: z.boolean(),
+      checkIntervalMs: z.number().int(),
+    }),
+    adsterra: z.object({
+      enabled: z.boolean(),
+      pauseWhenTabHidden: z.boolean(),
+      slots: z.object({
+        vitrine_footer: adsSlotConfigSchema,
+        afk_banner: adsSlotConfigSchema,
+        afk_native: adsSlotConfigSchema,
+        dashboard_store_bottom: adsSlotConfigSchema,
+        sidebar_desktop: adsSlotConfigSchema,
+      }),
+    }),
+    lootlabs: z.object({
+      enabled: z.boolean(),
+      rewardCoins: z.number().int(),
+      dailyLimit: z.number().int(),
+      cooldownMinutes: z.number().int(),
+      allowServerRenewalReward: z.boolean(),
+      renewalExtensionHours: z.number().int(),
+    }),
+  }),
+
+  lootlabsStatusResponse: z.object({
+    enabled: z.boolean(),
+    rewardCoins: z.number().int(),
+    dailyLimit: z.number().int(),
+    completedToday: z.number().int(),
+    remainingToday: z.number().int(),
+    cooldownMinutes: z.number().int(),
+    cooldownRemainingSeconds: z.number().int(),
+    nextAvailableAt: z.string().nullable(),
+    allowServerRenewalReward: z.boolean(),
+    renewalExtensionHours: z.number().int(),
+    blockedByAdblock: z.boolean(),
+  }),
+
+  lootlabsStartResponse: z.object({
+    url: z.string(),
+    expiresAt: z.string(),
+    purpose: z.enum(["coins", "server_renewal"]),
+    rewardCoins: z.number().int(),
+    renewalExtensionHours: z.number().int(),
+  }),
+
+  lootlabsSessionStatusResponse: z.object({
+    status: z.enum(["pending", "completed", "expired", "rejected"]),
+    purpose: z.enum(["coins", "server_renewal"]),
+    serverId: z.string().nullable(),
+    rewardCoins: z.number().int(),
+    renewalExtensionHours: z.number().int(),
+    expiresAt: z.string(),
+    completedAt: z.string().nullable(),
   }),
 };
 

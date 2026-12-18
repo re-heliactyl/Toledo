@@ -3728,6 +3728,699 @@
           "code",
           "codeVerifier"
         ]
+      },
+      "lootlabsStart": {
+        "type": "object",
+        "properties": {
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "coins",
+              "server_renewal"
+            ],
+            "default": "coins"
+          },
+          "serverId": {
+            "type": "string",
+            "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+          }
+        }
+      },
+      "lootlabsTokenParam": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$/i"
+          }
+        },
+        "required": [
+          "token"
+        ]
+      },
+      "lootlabsCallbackQuery": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "unique_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "subid": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "click_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "secret": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "sig": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "json",
+              "html"
+            ]
+          }
+        },
+        "additionalProperties": {}
+      },
+      "lootlabsCallbackBody": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "unique_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "subid": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "click_id": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "secret": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "sig": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "additionalProperties": {}
+      },
+      "adsSlotConfigResponse": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "banner",
+              "native"
+            ]
+          },
+          "scriptUrl": {
+            "type": "string"
+          },
+          "containerId": {
+            "type": "string"
+          },
+          "atOptionsKey": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "mobileWidth": {
+            "type": "integer"
+          },
+          "mobileHeight": {
+            "type": "integer"
+          },
+          "minHeightPx": {
+            "type": "integer"
+          },
+          "desktopOnly": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "type",
+          "scriptUrl",
+          "containerId",
+          "atOptionsKey",
+          "width",
+          "height",
+          "mobileWidth",
+          "mobileHeight",
+          "minHeightPx",
+          "desktopOnly"
+        ]
+      },
+      "adsConfigResponse": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "respectDnt": {
+            "type": "boolean"
+          },
+          "dntActive": {
+            "type": "boolean"
+          },
+          "labelText": {
+            "type": "string"
+          },
+          "adFree": {
+            "type": "boolean"
+          },
+          "adFreeReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "god_pack",
+              "upgraded_pack",
+              "auto_renew",
+              "role",
+              "manual",
+              null
+            ]
+          },
+          "antiAdblock": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "pauseAfkEarning": {
+                "type": "boolean"
+              },
+              "blockLootlabsIfAdblock": {
+                "type": "boolean"
+              },
+              "showUpgradeCta": {
+                "type": "boolean"
+              },
+              "checkIntervalMs": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "enabled",
+              "pauseAfkEarning",
+              "blockLootlabsIfAdblock",
+              "showUpgradeCta",
+              "checkIntervalMs"
+            ]
+          },
+          "adsterra": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "pauseWhenTabHidden": {
+                "type": "boolean"
+              },
+              "slots": {
+                "type": "object",
+                "properties": {
+                  "vitrine_footer": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "banner",
+                          "native"
+                        ]
+                      },
+                      "scriptUrl": {
+                        "type": "string"
+                      },
+                      "containerId": {
+                        "type": "string"
+                      },
+                      "atOptionsKey": {
+                        "type": "string"
+                      },
+                      "width": {
+                        "type": "integer"
+                      },
+                      "height": {
+                        "type": "integer"
+                      },
+                      "mobileWidth": {
+                        "type": "integer"
+                      },
+                      "mobileHeight": {
+                        "type": "integer"
+                      },
+                      "minHeightPx": {
+                        "type": "integer"
+                      },
+                      "desktopOnly": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "enabled",
+                      "type",
+                      "scriptUrl",
+                      "containerId",
+                      "atOptionsKey",
+                      "width",
+                      "height",
+                      "mobileWidth",
+                      "mobileHeight",
+                      "minHeightPx",
+                      "desktopOnly"
+                    ]
+                  },
+                  "afk_banner": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "banner",
+                          "native"
+                        ]
+                      },
+                      "scriptUrl": {
+                        "type": "string"
+                      },
+                      "containerId": {
+                        "type": "string"
+                      },
+                      "atOptionsKey": {
+                        "type": "string"
+                      },
+                      "width": {
+                        "type": "integer"
+                      },
+                      "height": {
+                        "type": "integer"
+                      },
+                      "mobileWidth": {
+                        "type": "integer"
+                      },
+                      "mobileHeight": {
+                        "type": "integer"
+                      },
+                      "minHeightPx": {
+                        "type": "integer"
+                      },
+                      "desktopOnly": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "enabled",
+                      "type",
+                      "scriptUrl",
+                      "containerId",
+                      "atOptionsKey",
+                      "width",
+                      "height",
+                      "mobileWidth",
+                      "mobileHeight",
+                      "minHeightPx",
+                      "desktopOnly"
+                    ]
+                  },
+                  "afk_native": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "banner",
+                          "native"
+                        ]
+                      },
+                      "scriptUrl": {
+                        "type": "string"
+                      },
+                      "containerId": {
+                        "type": "string"
+                      },
+                      "atOptionsKey": {
+                        "type": "string"
+                      },
+                      "width": {
+                        "type": "integer"
+                      },
+                      "height": {
+                        "type": "integer"
+                      },
+                      "mobileWidth": {
+                        "type": "integer"
+                      },
+                      "mobileHeight": {
+                        "type": "integer"
+                      },
+                      "minHeightPx": {
+                        "type": "integer"
+                      },
+                      "desktopOnly": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "enabled",
+                      "type",
+                      "scriptUrl",
+                      "containerId",
+                      "atOptionsKey",
+                      "width",
+                      "height",
+                      "mobileWidth",
+                      "mobileHeight",
+                      "minHeightPx",
+                      "desktopOnly"
+                    ]
+                  },
+                  "dashboard_store_bottom": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "banner",
+                          "native"
+                        ]
+                      },
+                      "scriptUrl": {
+                        "type": "string"
+                      },
+                      "containerId": {
+                        "type": "string"
+                      },
+                      "atOptionsKey": {
+                        "type": "string"
+                      },
+                      "width": {
+                        "type": "integer"
+                      },
+                      "height": {
+                        "type": "integer"
+                      },
+                      "mobileWidth": {
+                        "type": "integer"
+                      },
+                      "mobileHeight": {
+                        "type": "integer"
+                      },
+                      "minHeightPx": {
+                        "type": "integer"
+                      },
+                      "desktopOnly": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "enabled",
+                      "type",
+                      "scriptUrl",
+                      "containerId",
+                      "atOptionsKey",
+                      "width",
+                      "height",
+                      "mobileWidth",
+                      "mobileHeight",
+                      "minHeightPx",
+                      "desktopOnly"
+                    ]
+                  },
+                  "sidebar_desktop": {
+                    "type": "object",
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "banner",
+                          "native"
+                        ]
+                      },
+                      "scriptUrl": {
+                        "type": "string"
+                      },
+                      "containerId": {
+                        "type": "string"
+                      },
+                      "atOptionsKey": {
+                        "type": "string"
+                      },
+                      "width": {
+                        "type": "integer"
+                      },
+                      "height": {
+                        "type": "integer"
+                      },
+                      "mobileWidth": {
+                        "type": "integer"
+                      },
+                      "mobileHeight": {
+                        "type": "integer"
+                      },
+                      "minHeightPx": {
+                        "type": "integer"
+                      },
+                      "desktopOnly": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "enabled",
+                      "type",
+                      "scriptUrl",
+                      "containerId",
+                      "atOptionsKey",
+                      "width",
+                      "height",
+                      "mobileWidth",
+                      "mobileHeight",
+                      "minHeightPx",
+                      "desktopOnly"
+                    ]
+                  }
+                },
+                "required": [
+                  "vitrine_footer",
+                  "afk_banner",
+                  "afk_native",
+                  "dashboard_store_bottom",
+                  "sidebar_desktop"
+                ]
+              }
+            },
+            "required": [
+              "enabled",
+              "pauseWhenTabHidden",
+              "slots"
+            ]
+          },
+          "lootlabs": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "rewardCoins": {
+                "type": "integer"
+              },
+              "dailyLimit": {
+                "type": "integer"
+              },
+              "cooldownMinutes": {
+                "type": "integer"
+              },
+              "allowServerRenewalReward": {
+                "type": "boolean"
+              },
+              "renewalExtensionHours": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "enabled",
+              "rewardCoins",
+              "dailyLimit",
+              "cooldownMinutes",
+              "allowServerRenewalReward",
+              "renewalExtensionHours"
+            ]
+          }
+        },
+        "required": [
+          "enabled",
+          "respectDnt",
+          "dntActive",
+          "labelText",
+          "adFree",
+          "adFreeReason",
+          "antiAdblock",
+          "adsterra",
+          "lootlabs"
+        ]
+      },
+      "lootlabsStatusResponse": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "rewardCoins": {
+            "type": "integer"
+          },
+          "dailyLimit": {
+            "type": "integer"
+          },
+          "completedToday": {
+            "type": "integer"
+          },
+          "remainingToday": {
+            "type": "integer"
+          },
+          "cooldownMinutes": {
+            "type": "integer"
+          },
+          "cooldownRemainingSeconds": {
+            "type": "integer"
+          },
+          "nextAvailableAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "allowServerRenewalReward": {
+            "type": "boolean"
+          },
+          "renewalExtensionHours": {
+            "type": "integer"
+          },
+          "blockedByAdblock": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "rewardCoins",
+          "dailyLimit",
+          "completedToday",
+          "remainingToday",
+          "cooldownMinutes",
+          "cooldownRemainingSeconds",
+          "nextAvailableAt",
+          "allowServerRenewalReward",
+          "renewalExtensionHours",
+          "blockedByAdblock"
+        ]
+      },
+      "lootlabsStartResponse": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "coins",
+              "server_renewal"
+            ]
+          },
+          "rewardCoins": {
+            "type": "integer"
+          },
+          "renewalExtensionHours": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "url",
+          "expiresAt",
+          "purpose",
+          "rewardCoins",
+          "renewalExtensionHours"
+        ]
+      },
+      "lootlabsSessionStatusResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "completed",
+              "expired",
+              "rejected"
+            ]
+          },
+          "purpose": {
+            "type": "string",
+            "enum": [
+              "coins",
+              "server_renewal"
+            ]
+          },
+          "serverId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rewardCoins": {
+            "type": "integer"
+          },
+          "renewalExtensionHours": {
+            "type": "integer"
+          },
+          "expiresAt": {
+            "type": "string"
+          },
+          "completedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "purpose",
+          "serverId",
+          "rewardCoins",
+          "renewalExtensionHours",
+          "expiresAt",
+          "completedAt"
+        ]
       }
     },
     "parameters": {}
@@ -16948,6 +17641,1011 @@
             "sessionAuth": []
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/ads/config": {
+      "get": {
+        "summary": "Get public Adsterra, Anti-AdBlock, and LootLabs configuration along with dynamic user ad-free status",
+        "tags": [
+          "Ads"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "respectDnt": {
+                      "type": "boolean"
+                    },
+                    "dntActive": {
+                      "type": "boolean"
+                    },
+                    "labelText": {
+                      "type": "string"
+                    },
+                    "adFree": {
+                      "type": "boolean"
+                    },
+                    "adFreeReason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "enum": [
+                        "god_pack",
+                        "upgraded_pack",
+                        "auto_renew",
+                        "role",
+                        "manual",
+                        null
+                      ]
+                    },
+                    "antiAdblock": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "pauseAfkEarning": {
+                          "type": "boolean"
+                        },
+                        "blockLootlabsIfAdblock": {
+                          "type": "boolean"
+                        },
+                        "showUpgradeCta": {
+                          "type": "boolean"
+                        },
+                        "checkIntervalMs": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "pauseAfkEarning",
+                        "blockLootlabsIfAdblock",
+                        "showUpgradeCta",
+                        "checkIntervalMs"
+                      ]
+                    },
+                    "adsterra": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "pauseWhenTabHidden": {
+                          "type": "boolean"
+                        },
+                        "slots": {
+                          "type": "object",
+                          "properties": {
+                            "vitrine_footer": {
+                              "type": "object",
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "type": {
+                                  "type": "string",
+                                  "enum": [
+                                    "banner",
+                                    "native"
+                                  ]
+                                },
+                                "scriptUrl": {
+                                  "type": "string"
+                                },
+                                "containerId": {
+                                  "type": "string"
+                                },
+                                "atOptionsKey": {
+                                  "type": "string"
+                                },
+                                "width": {
+                                  "type": "integer"
+                                },
+                                "height": {
+                                  "type": "integer"
+                                },
+                                "mobileWidth": {
+                                  "type": "integer"
+                                },
+                                "mobileHeight": {
+                                  "type": "integer"
+                                },
+                                "minHeightPx": {
+                                  "type": "integer"
+                                },
+                                "desktopOnly": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "enabled",
+                                "type",
+                                "scriptUrl",
+                                "containerId",
+                                "atOptionsKey",
+                                "width",
+                                "height",
+                                "mobileWidth",
+                                "mobileHeight",
+                                "minHeightPx",
+                                "desktopOnly"
+                              ]
+                            },
+                            "afk_banner": {
+                              "type": "object",
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "type": {
+                                  "type": "string",
+                                  "enum": [
+                                    "banner",
+                                    "native"
+                                  ]
+                                },
+                                "scriptUrl": {
+                                  "type": "string"
+                                },
+                                "containerId": {
+                                  "type": "string"
+                                },
+                                "atOptionsKey": {
+                                  "type": "string"
+                                },
+                                "width": {
+                                  "type": "integer"
+                                },
+                                "height": {
+                                  "type": "integer"
+                                },
+                                "mobileWidth": {
+                                  "type": "integer"
+                                },
+                                "mobileHeight": {
+                                  "type": "integer"
+                                },
+                                "minHeightPx": {
+                                  "type": "integer"
+                                },
+                                "desktopOnly": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "enabled",
+                                "type",
+                                "scriptUrl",
+                                "containerId",
+                                "atOptionsKey",
+                                "width",
+                                "height",
+                                "mobileWidth",
+                                "mobileHeight",
+                                "minHeightPx",
+                                "desktopOnly"
+                              ]
+                            },
+                            "afk_native": {
+                              "type": "object",
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "type": {
+                                  "type": "string",
+                                  "enum": [
+                                    "banner",
+                                    "native"
+                                  ]
+                                },
+                                "scriptUrl": {
+                                  "type": "string"
+                                },
+                                "containerId": {
+                                  "type": "string"
+                                },
+                                "atOptionsKey": {
+                                  "type": "string"
+                                },
+                                "width": {
+                                  "type": "integer"
+                                },
+                                "height": {
+                                  "type": "integer"
+                                },
+                                "mobileWidth": {
+                                  "type": "integer"
+                                },
+                                "mobileHeight": {
+                                  "type": "integer"
+                                },
+                                "minHeightPx": {
+                                  "type": "integer"
+                                },
+                                "desktopOnly": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "enabled",
+                                "type",
+                                "scriptUrl",
+                                "containerId",
+                                "atOptionsKey",
+                                "width",
+                                "height",
+                                "mobileWidth",
+                                "mobileHeight",
+                                "minHeightPx",
+                                "desktopOnly"
+                              ]
+                            },
+                            "dashboard_store_bottom": {
+                              "type": "object",
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "type": {
+                                  "type": "string",
+                                  "enum": [
+                                    "banner",
+                                    "native"
+                                  ]
+                                },
+                                "scriptUrl": {
+                                  "type": "string"
+                                },
+                                "containerId": {
+                                  "type": "string"
+                                },
+                                "atOptionsKey": {
+                                  "type": "string"
+                                },
+                                "width": {
+                                  "type": "integer"
+                                },
+                                "height": {
+                                  "type": "integer"
+                                },
+                                "mobileWidth": {
+                                  "type": "integer"
+                                },
+                                "mobileHeight": {
+                                  "type": "integer"
+                                },
+                                "minHeightPx": {
+                                  "type": "integer"
+                                },
+                                "desktopOnly": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "enabled",
+                                "type",
+                                "scriptUrl",
+                                "containerId",
+                                "atOptionsKey",
+                                "width",
+                                "height",
+                                "mobileWidth",
+                                "mobileHeight",
+                                "minHeightPx",
+                                "desktopOnly"
+                              ]
+                            },
+                            "sidebar_desktop": {
+                              "type": "object",
+                              "properties": {
+                                "enabled": {
+                                  "type": "boolean"
+                                },
+                                "type": {
+                                  "type": "string",
+                                  "enum": [
+                                    "banner",
+                                    "native"
+                                  ]
+                                },
+                                "scriptUrl": {
+                                  "type": "string"
+                                },
+                                "containerId": {
+                                  "type": "string"
+                                },
+                                "atOptionsKey": {
+                                  "type": "string"
+                                },
+                                "width": {
+                                  "type": "integer"
+                                },
+                                "height": {
+                                  "type": "integer"
+                                },
+                                "mobileWidth": {
+                                  "type": "integer"
+                                },
+                                "mobileHeight": {
+                                  "type": "integer"
+                                },
+                                "minHeightPx": {
+                                  "type": "integer"
+                                },
+                                "desktopOnly": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "enabled",
+                                "type",
+                                "scriptUrl",
+                                "containerId",
+                                "atOptionsKey",
+                                "width",
+                                "height",
+                                "mobileWidth",
+                                "mobileHeight",
+                                "minHeightPx",
+                                "desktopOnly"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "vitrine_footer",
+                            "afk_banner",
+                            "afk_native",
+                            "dashboard_store_bottom",
+                            "sidebar_desktop"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "pauseWhenTabHidden",
+                        "slots"
+                      ]
+                    },
+                    "lootlabs": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "rewardCoins": {
+                          "type": "integer"
+                        },
+                        "dailyLimit": {
+                          "type": "integer"
+                        },
+                        "cooldownMinutes": {
+                          "type": "integer"
+                        },
+                        "allowServerRenewalReward": {
+                          "type": "boolean"
+                        },
+                        "renewalExtensionHours": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "enabled",
+                        "rewardCoins",
+                        "dailyLimit",
+                        "cooldownMinutes",
+                        "allowServerRenewalReward",
+                        "renewalExtensionHours"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "respectDnt",
+                    "dntActive",
+                    "labelText",
+                    "adFree",
+                    "adFreeReason",
+                    "antiAdblock",
+                    "adsterra",
+                    "lootlabs"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/ads/lootlabs/status": {
+      "get": {
+        "summary": "Get authenticated user LootLabs quota, cooldown, and reward configuration",
+        "tags": [
+          "Ads"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "rewardCoins": {
+                      "type": "integer"
+                    },
+                    "dailyLimit": {
+                      "type": "integer"
+                    },
+                    "completedToday": {
+                      "type": "integer"
+                    },
+                    "remainingToday": {
+                      "type": "integer"
+                    },
+                    "cooldownMinutes": {
+                      "type": "integer"
+                    },
+                    "cooldownRemainingSeconds": {
+                      "type": "integer"
+                    },
+                    "nextAvailableAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "allowServerRenewalReward": {
+                      "type": "boolean"
+                    },
+                    "renewalExtensionHours": {
+                      "type": "integer"
+                    },
+                    "blockedByAdblock": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "rewardCoins",
+                    "dailyLimit",
+                    "completedToday",
+                    "remainingToday",
+                    "cooldownMinutes",
+                    "cooldownRemainingSeconds",
+                    "nextAvailableAt",
+                    "allowServerRenewalReward",
+                    "renewalExtensionHours",
+                    "blockedByAdblock"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/ads/lootlabs/start": {
+      "post": {
+        "summary": "Create a tracked LootLabs session and generate a monetized task link",
+        "tags": [
+          "Ads"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "purpose": {
+                    "type": "string",
+                    "enum": [
+                      "coins",
+                      "server_renewal"
+                    ],
+                    "default": "coins"
+                  },
+                  "serverId": {
+                    "type": "string",
+                    "pattern": "^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|\\d+)$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "url": {
+                      "type": "string"
+                    },
+                    "expiresAt": {
+                      "type": "string"
+                    },
+                    "purpose": {
+                      "type": "string",
+                      "enum": [
+                        "coins",
+                        "server_renewal"
+                      ]
+                    },
+                    "rewardCoins": {
+                      "type": "integer"
+                    },
+                    "renewalExtensionHours": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "url",
+                    "expiresAt",
+                    "purpose",
+                    "rewardCoins",
+                    "renewalExtensionHours"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/ads/lootlabs/session/{token}": {
+      "get": {
+        "summary": "Check completion status of a LootLabs session owned by the current user",
+        "tags": [
+          "Ads"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$/i"
+            },
+            "required": true,
+            "name": "token",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "completed",
+                        "expired",
+                        "rejected"
+                      ]
+                    },
+                    "purpose": {
+                      "type": "string",
+                      "enum": [
+                        "coins",
+                        "server_renewal"
+                      ]
+                    },
+                    "serverId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "rewardCoins": {
+                      "type": "integer"
+                    },
+                    "renewalExtensionHours": {
+                      "type": "integer"
+                    },
+                    "expiresAt": {
+                      "type": "string"
+                    },
+                    "completedAt": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "purpose",
+                    "serverId",
+                    "rewardCoins",
+                    "renewalExtensionHours",
+                    "expiresAt",
+                    "completedAt"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/ads/lootlabs/callback": {
+      "get": {
+        "summary": "Server-verified LootLabs completion callback / postback (GET)",
+        "tags": [
+          "Ads"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "required": false,
+            "name": "token",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "required": false,
+            "name": "unique_id",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "required": false,
+            "name": "subid",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "required": false,
+            "name": "click_id",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "required": false,
+            "name": "secret",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "required": false,
+            "name": "sig",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "html"
+              ]
+            },
+            "required": false,
+            "name": "format",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    }
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      },
+      "post": {
+        "summary": "Server-verified LootLabs completion callback / postback (POST)",
+        "tags": [
+          "Ads"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "required": false,
+            "name": "token",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "required": false,
+            "name": "unique_id",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "required": false,
+            "name": "subid",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "required": false,
+            "name": "click_id",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "required": false,
+            "name": "secret",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 256
+            },
+            "required": false,
+            "name": "sig",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "html"
+              ]
+            },
+            "required": false,
+            "name": "format",
+            "in": "query"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "unique_id": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "subid": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "click_id": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "secret": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "sig": {
+                    "type": "string",
+                    "maxLength": 256
+                  }
+                },
+                "additionalProperties": {}
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "unique_id": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "subid": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "click_id": {
+                    "type": "string",
+                    "maxLength": 128
+                  },
+                  "secret": {
+                    "type": "string",
+                    "maxLength": 512
+                  },
+                  "sig": {
+                    "type": "string",
+                    "maxLength": 256
+                  }
+                },
+                "additionalProperties": {}
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful operation",

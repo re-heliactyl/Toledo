@@ -95,6 +95,7 @@ model User {
   serverRenewals  ServerRenewal[]
   discountRedemptions DiscountRedemption[]
   adventOpenings  AdventCalendarOpening[]
+  lootlabsSessions LootLabsSession[]
 }
 
 model AntiVpnAllowlist {
@@ -656,4 +657,31 @@ model AdventCalendarOpening {
 
   @@unique([userId, year, day])
   @@index([year, day])
+}
+
+// ──────────────────────────────────────────────
+// Monetization (LootLabs Sessions)
+// ──────────────────────────────────────────────
+
+model LootLabsSession {
+  id                    String    @id @default(cuid())
+  token                 String    @unique
+  userId                String
+  purpose               String    // coins, server_renewal
+  serverId              String?
+  rewardCoins           Int       @default(0)
+  renewalExtensionHours Int       @default(0)
+  status                String    @default("pending") // pending, completed, expired, rejected
+  ipHash                String?
+  userAgentHash         String?
+  lootlabsLinkUrl       String?
+  expiresAt             DateTime
+  completedAt           DateTime?
+  createdAt             DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status, createdAt])
+  @@index([userId, completedAt])
+  @@index([expiresAt])
 }

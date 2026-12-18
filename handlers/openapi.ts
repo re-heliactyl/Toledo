@@ -327,6 +327,14 @@
    { method: 'get', path: '/api/afk/config', tag: 'AFK', summary: 'Get AFK coin reward configuration', security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/afk/app', tag: 'AFK', summary: 'App AFK eligibility and connection details. Eligible clients open the /ws/app/afk WebSocket (session cookie auth, Upgraded Pack or God Pack) and send {"type":"ping"} every heartbeatIntervalSeconds', security: 'sessionAuth' },
 
+   // --- Ads, Anti-AdBlock & LootLabs ---
+   { method: 'get', path: '/api/ads/config', tag: 'Ads', summary: 'Get public Adsterra, Anti-AdBlock, and LootLabs configuration along with dynamic user ad-free status', successSchema: schemas.adsConfigResponse },
+   { method: 'get', path: '/api/ads/lootlabs/status', tag: 'Ads', summary: 'Get authenticated user LootLabs quota, cooldown, and reward configuration', security: 'sessionAuth', successSchema: schemas.lootlabsStatusResponse },
+   { method: 'post', path: '/api/ads/lootlabs/start', tag: 'Ads', summary: 'Create a tracked LootLabs session and generate a monetized task link', body: schemas.lootlabsStart, bodyRequired: true, security: 'sessionAuth', successSchema: schemas.lootlabsStartResponse },
+   { method: 'get', path: '/api/ads/lootlabs/session/{token}', tag: 'Ads', summary: 'Check completion status of a LootLabs session owned by the current user', params: schemas.lootlabsTokenParam, security: 'sessionAuth', successSchema: schemas.lootlabsSessionStatusResponse },
+   { method: 'get', path: '/api/ads/lootlabs/callback', tag: 'Ads', summary: 'Server-verified LootLabs completion callback / postback (GET)', query: schemas.lootlabsCallbackQuery },
+   { method: 'post', path: '/api/ads/lootlabs/callback', tag: 'Ads', summary: 'Server-verified LootLabs completion callback / postback (POST)', query: schemas.lootlabsCallbackQuery, body: schemas.lootlabsCallbackBody, bodyContentType: ['application/json', 'application/x-www-form-urlencoded'], bodyRequired: false },
+
    // --- Admin Updater ---
    { method: 'get', path: '/api/admin/updater/config', tag: 'Admin Updater', summary: 'Get updater configuration (webhook secret masked)', security: 'sessionAuth' },
    { method: 'post', path: '/api/admin/updater/config', tag: 'Admin Updater', summary: 'Update updater configuration', body: schemas.updaterConfig, security: 'sessionAuth' },
