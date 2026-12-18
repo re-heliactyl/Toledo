@@ -113,6 +113,30 @@ function parseSafeHttpUrl(rawUrl: string): URL | null {
   }
 }
 
+function isAllowedLootLabsTaskUrl(rawUrl: string, adsConfig: AdsConfig): boolean {
+  const parsed = parseSafeHttpUrl(rawUrl);
+  if (!parsed || parsed.protocol !== "https:") return false;
+
+  const hostname = parsed.hostname.toLowerCase();
+  const allowedHosts = new Set(["loot-link.com", "www.loot-link.com", "lootlabs.gg"]);
+  for (const configuredUrl of [
+    adsConfig.lootlabs.apiBaseUrl,
+    adsConfig.lootlabs.redirectLinkUrl,
+  ]) {
+    if (!configuredUrl) continue;
+    try {
+      const configured = new URL(configuredUrl);
+      if (configured.protocol === "https:") {
+        allowedHosts.add(configured.hostname.toLowerCase());
+      }
+    } catch {
+      // Invalid optional configuration is ignored; the final URL must still match.
+    }
+  }
+
+  return allowedHosts.has(hostname) || hostname.endsWith(".lootlabs.gg");
+}
+
 function appendTrackingParams(rawUrl: string, token: string): string {
   const parsed = parseSafeHttpUrl(rawUrl);
   if (!parsed) {
@@ -563,7 +587,7 @@ export async function load(
             theme: adsConfig.lootlabs.theme,
             redirectLinkUrl: adsConfig.lootlabs.redirectLinkUrl,
           });
-          if (!parseSafeHttpUrl(monetizedUrl)) {
+          if (!isAllowedLootLabsTaskUrl(monetizedUrl, adsConfig)) {
             throw new Error("LootLabs generator returned an unsafe URL");
           }
         } catch (apiError: unknown) {

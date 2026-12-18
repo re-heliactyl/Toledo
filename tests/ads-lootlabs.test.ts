@@ -706,7 +706,7 @@ async function testLootLabsFlow(): Promise<void> {
   const secrets = { apiToken: "ll_api_test_token", postbackSecret: "super_secret_postback_key_123" };
   let restartedServerId: string | null = null;
   let ownershipAccepted = true;
-  let unsafeNextGeneration = false;
+  let generatedUrlOverride: string | null = null;
   let panelDomain = "https://panel.example.test";
 
   await db.user.createMany({
@@ -734,7 +734,7 @@ async function testLootLabsFlow(): Promise<void> {
     getSecrets: () => secrets,
     getPanelDomain: () => panelDomain,
     generateMonetizedUrl: async ({ token }) => {
-      if (unsafeNextGeneration) return "javascript:alert(1)";
+      if (generatedUrlOverride) return generatedUrlOverride;
       return `https://loot-link.com/s?mock=1&subid=${token}`;
     },
     checkServerOwnership: async (_db, userId, _skyportId, serverId) =>
@@ -961,20 +961,30 @@ async function testLootLabsFlow(): Promise<void> {
     cfg.lootlabs.callbackBaseUrl = configuredCallbackBase;
     panelDomain = "https://panel.example.test";
 
-    // Custom generators cannot return an executable or otherwise unsafe URL.
+    // Custom generators cannot return an executable, arbitrary-host, or otherwise unsafe URL.
     const savedCooldown = cfg.lootlabs.cooldownMinutes;
     const savedDailyLimit = cfg.lootlabs.dailyLimit;
+    const savedRedirectLink = cfg.lootlabs.redirectLinkUrl;
     cfg.lootlabs.cooldownMinutes = 0;
     cfg.lootlabs.dailyLimit = 100;
-    unsafeNextGeneration = true;
-    const unsafeStart = await fetch(`${base}/api/ads/lootlabs/start`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-test-user": "u1" },
-      body: JSON.stringify({ purpose: "coins" }),
-    });
+    const startWithGeneratedUrl = async (url: string) => {
+      generatedUrlOverride = url;
+      return fetch(`${base}/api/ads/lootlabs/start`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-test-user": "u1" },
+        body: JSON.stringify({ purpose: "coins" }),
+      });
+    };
+    const unsafeStart = await startWithGeneratedUrl("javascript:alert(1)");
     assert.equal(unsafeStart.status, 502);
     assert.equal((await unsafeStart.text()).includes("javascript:"), false);
-    unsafeNextGeneration = false;
+    const unsafeHostStart = await startWithGeneratedUrl("https://attacker.example/task");
+    assert.equal(unsafeHostStart.status, 502);
+    cfg.lootlabs.redirectLinkUrl = "https://redirect.example.test/task";
+    const customHostStart = await startWithGeneratedUrl("https://redirect.example.test/task");
+    assert.equal(customHostStart.status, 200);
+    generatedUrlOverride = null;
+    cfg.lootlabs.redirectLinkUrl = savedRedirectLink;
     cfg.lootlabs.cooldownMinutes = savedCooldown;
     cfg.lootlabs.dailyLimit = savedDailyLimit;
   } finally {
