@@ -101,6 +101,7 @@ Monetization is **disabled by default** (`[ads].enabled = false` in `example_con
      ```text
      https://your-domain.tld/api/ads/lootlabs/callback?secret=YOUR_POSTBACK_SECRET&token={UNIQUE_ID}
      ```
+   - The query-secret form is retained for LootLabs compatibility. Toledo redacts sensitive query values from application request logs, but browsers, CDNs, and reverse proxies may still record them. Prefer HMAC or header authentication when supported by your LootLabs configuration, and redact `secret`, `sig`, and session tokens in upstream logs.
    - Set `callback_base_url` (or `[website].domain`), `reward_coins`, `daily_limit`, and `cooldown_minutes` in `[ads.lootlabs]`.
 
 3. **Exemptions (`[ads.exemptions]` in `config.toml`)**:
