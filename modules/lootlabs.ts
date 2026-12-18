@@ -19,7 +19,7 @@ import {
 import cache from "../handlers/cache.ts";
 import { skyport } from "../handlers/skyportRuntime.ts";
 import { isServerSuspended } from "../handlers/suspensions.ts";
-import { findOwnedServer } from "./server/core.ts";
+import { findOwnedServer, invalidateOwnershipCache } from "./server/core.ts";
 
 export const HeliactylModule = {
   name: "LootLabs",
@@ -81,9 +81,9 @@ function getStartOfToday(now = new Date()): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
 
-function sha256Hex(value: string | null | undefined): string | null {
-  if (!value || !value.trim()) return null;
-  return crypto.createHash("sha256").update(value.trim()).digest("hex");
+function hmacSha256Hex(value: string | null | undefined, secret: string): string | null {
+  if (!value || !value.trim() || !secret) return null;
+  return crypto.createHmac("sha256", secret).update(value.trim()).digest("hex");
 }
 
 function constantTimeEquals(a: string, b: string): boolean {
@@ -205,6 +205,8 @@ async function defaultCheckServerOwnership(
   // A local renewal row is not proof of current ownership after a server
   // transfer. Require live Skyport verification for every renewal.
   if (!skyportId) return null;
+  // Renewal authorization must not rely on a stale ownership cache entry.
+  await invalidateOwnershipCache(skyportId);
   const owned = await findOwnedServer({ id: skyportId }, serverId);
   return owned?.attributes?.identifier ? String(owned.attributes.identifier) : null;
 }
@@ -522,8 +524,9 @@ export async function load(
           purpose === "server_renewal" ? adsConfig.lootlabs.renewalExtensionHours : 0;
 
         const clientIp = getClientIp(req as unknown as ClientIpRequest);
-        const ipHash = sha256Hex(clientIp);
-        const userAgentHash = sha256Hex(req.get("user-agent"));
+        // HMAC avoids storing a trivially reversible unsalted hash of a client IP.
+        const ipHash = hmacSha256Hex(clientIp, secrets.postbackSecret);
+        const userAgentHash = hmacSha256Hex(req.get("user-agent"), secrets.postbackSecret);
 
         // Destination URL contains only the public session token (no secret or HMAC),
         // so bypassing the locker cannot forge server-to-server postback verification.
@@ -673,15 +676,45 @@ export async function load(
       const now = new Date();
       res.setHeader("Cache-Control", "no-store");
 
-      // Resolve the user before starting the transaction so the per-user write
-      // lock is the first operation in the transaction. This serializes quota
-      // checks for concurrent callbacks without dialect-specific SQL.
+      // Fetch the session state before starting the transaction. The external
+      // Skyport ownership check must not run while holding the per-user write lock.
       const sessionHint = await db.lootLabsSession.findUnique({
         where: { token },
-        select: { userId: true },
+        include: {
+          user: {
+            select: { id: true, isBanned: true, skyportId: true },
+          },
+        },
       });
       if (!sessionHint) {
         return res.status(404).json({ error: "LootLabs session not found" });
+      }
+
+      let verifiedRenewalServerId: string | null = null;
+      let renewalOwnershipError: "invalid" | "unavailable" | null = null;
+      if (
+        sessionHint.purpose === "server_renewal" &&
+        sessionHint.serverId &&
+        sessionHint.status === "pending" &&
+        sessionHint.expiresAt > now &&
+        sessionHint.user &&
+        !sessionHint.user.isBanned
+      ) {
+        try {
+          const ownedServerId = await checkServerOwnership(
+            db,
+            sessionHint.userId,
+            sessionHint.user.skyportId,
+            sessionHint.serverId,
+          );
+          if (ownedServerId === sessionHint.serverId) {
+            verifiedRenewalServerId = ownedServerId;
+          } else {
+            renewalOwnershipError = "invalid";
+          }
+        } catch {
+          renewalOwnershipError = "unavailable";
+        }
       }
 
       type CallbackOutcome =
@@ -767,18 +800,15 @@ export async function load(
         }
 
         if (existing.purpose === "server_renewal" && existing.serverId) {
-          let ownedServerId: string | null;
-          try {
-            ownedServerId = await checkServerOwnership(
-              db,
-              existing.userId,
-              existing.user.skyportId,
-              existing.serverId,
-            );
-          } catch {
+          if (renewalOwnershipError === "unavailable") {
             return { kind: "ownership_unavailable" };
           }
-          if (ownedServerId !== existing.serverId) {
+          if (
+            renewalOwnershipError === "invalid" ||
+            verifiedRenewalServerId !== existing.serverId ||
+            sessionHint.serverId !== existing.serverId ||
+            sessionHint.user?.skyportId !== existing.user.skyportId
+          ) {
             return { kind: "ownership_invalid" };
           }
         }

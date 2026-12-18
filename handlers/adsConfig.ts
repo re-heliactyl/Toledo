@@ -239,24 +239,17 @@ function parseStringArray(value: unknown, fallback: readonly string[]): string[]
 }
 
 /**
- * Only allows http(s) or protocol-relative external ad script URLs.
- * Rejects javascript:, data:, or malformed strings.
+ * Only allows HTTPS external ad script URLs (protocol-relative URLs are
+ * normalized to HTTPS). Rejects credentials, javascript:, data:, HTTP, or malformed strings.
  */
 export function sanitizeScriptUrl(raw: unknown): string {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  if (trimmed.startsWith("//")) {
-    try {
-      const parsed = new URL(`https:${trimmed}`);
-      return parsed.protocol === "https:" ? trimmed : "";
-    } catch {
-      return "";
-    }
-  }
+  const candidate = trimmed.startsWith("//") ? `https:${trimmed}` : trimmed;
   try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
       return parsed.toString();
     }
     return "";

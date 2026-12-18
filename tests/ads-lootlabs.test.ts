@@ -4,7 +4,7 @@ import express from "express";
 import expressWs from "express-ws";
 import WebSocket from "ws";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
-import { getAdsConfig, toPublicAdsConfig } from "../handlers/adsConfig.ts";
+import { getAdsConfig, sanitizeScriptUrl, toPublicAdsConfig } from "../handlers/adsConfig.ts";
 import { getUserAdStatus, resolveUserAdStatus, type AdsExemptionDb } from "../handlers/adsExemption.ts";
 import * as adsModule from "../modules/ads.ts";
 import * as lootlabsModule from "../modules/lootlabs.ts";
@@ -570,6 +570,12 @@ async function testAdsConfigDefaults(): Promise<void> {
   });
   assert.equal(withIntrusive.adsterra.slots.afk_banner.enabled, false);
   assert.equal(withIntrusive.adsterra.slots.afk_banner.scriptUrl, "");
+  assert.equal(sanitizeScriptUrl("http://ads.example.test/ad.js"), "");
+  assert.equal(sanitizeScriptUrl("https://user:pass@ads.example.test/ad.js"), "");
+  assert.equal(
+    sanitizeScriptUrl("//ads.example.test/ad.js"),
+    "https://ads.example.test/ad.js",
+  );
 
   const incompleteSlot = getAdsConfig({
     ads: {
