@@ -300,13 +300,21 @@ function parseSlotConfig(key: AdSlotKey, rawSlot: unknown): AdSlotConfig {
   const mobileWidth = parseClampedInt(slot.mobile_width, defaults.mobileWidth, 0, 2000);
   const mobileHeight = parseClampedInt(slot.mobile_height, defaults.mobileHeight, 0, 2000);
   const defaultMinHeight = type === "banner" && height > 0 ? height : defaults.minHeightPx;
+  const scriptUrl = sanitizeScriptUrl(slot.script_url);
+  const containerId = sanitizeIdentifier(slot.container_id);
+  const atOptionsKey = sanitizeIdentifier(slot.at_options_key);
+  const hasRequiredCredentials =
+    type === "banner" ? Boolean(atOptionsKey) : Boolean(scriptUrl && containerId);
 
   return {
-    enabled: isAllowedType && parseConfigBoolean(slot.enabled, defaults.enabled),
+    enabled:
+      isAllowedType &&
+      hasRequiredCredentials &&
+      parseConfigBoolean(slot.enabled, defaults.enabled),
     type,
-    scriptUrl: sanitizeScriptUrl(slot.script_url),
-    containerId: sanitizeIdentifier(slot.container_id),
-    atOptionsKey: sanitizeIdentifier(slot.at_options_key),
+    scriptUrl,
+    containerId,
+    atOptionsKey,
     width,
     height,
     mobileWidth,
@@ -422,7 +430,9 @@ export function toPublicAdsConfig(
   const suppressAds = !adsConfig.enabled || adStatus.adFree || dntActive;
   const adsterraEnabled = !suppressAds && adsConfig.adsterra.enabled;
   const lootlabsSecrets = getLootLabsSecrets();
-  const lootlabsConfigured = options.lootlabsConfigured ?? Boolean(lootlabsSecrets.apiToken);
+  const lootlabsConfigured =
+    options.lootlabsConfigured ??
+    Boolean(lootlabsSecrets.apiToken && lootlabsSecrets.postbackSecret);
 
   const publicSlots = {} as Record<AdSlotKey, PublicAdSlotConfig>;
   for (const key of AD_SLOT_KEYS) {
@@ -445,7 +455,7 @@ export function toPublicAdsConfig(
       enabled: !suppressAds && adsConfig.antiAdblock.enabled,
       pauseAfkEarning: !suppressAds && adsConfig.antiAdblock.pauseAfkEarning,
       blockLootlabsIfAdblock: !suppressAds && adsConfig.antiAdblock.blockLootlabsIfAdblock,
-      showUpgradeCta: adsConfig.antiAdblock.showUpgradeCta,
+      showUpgradeCta: !suppressAds && adsConfig.antiAdblock.showUpgradeCta,
       checkIntervalMs: adsConfig.antiAdblock.checkIntervalMs,
     },
     adsterra: {

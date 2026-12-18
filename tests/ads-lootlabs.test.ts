@@ -571,6 +571,24 @@ async function testAdsConfigDefaults(): Promise<void> {
   assert.equal(withIntrusive.adsterra.slots.afk_banner.enabled, false);
   assert.equal(withIntrusive.adsterra.slots.afk_banner.scriptUrl, "");
 
+  const incompleteSlot = getAdsConfig({
+    ads: {
+      enabled: true,
+      adsterra: {
+        enabled: true,
+        slots: {
+          afk_native: {
+            enabled: true,
+            type: "native",
+            script_url: "https://ads.example.test/native.js",
+            container_id: "",
+          },
+        },
+      },
+    },
+  });
+  assert.equal(incompleteSlot.adsterra.slots.afk_native.enabled, false);
+
   const enabledCfg = buildEnabledAdsConfig();
   const publicAdFree = toPublicAdsConfig(
     enabledCfg,
@@ -583,6 +601,7 @@ async function testAdsConfigDefaults(): Promise<void> {
   assert.equal(publicAdFree.adsterra.slots.afk_banner.enabled, false);
   assert.equal(publicAdFree.adsterra.slots.afk_banner.scriptUrl, "");
   assert.equal(publicAdFree.antiAdblock.enabled, false);
+  assert.equal(publicAdFree.antiAdblock.showUpgradeCta, false);
 
   const publicDnt = toPublicAdsConfig(
     enabledCfg,
@@ -592,6 +611,7 @@ async function testAdsConfigDefaults(): Promise<void> {
   assert.equal(publicDnt.dntActive, true);
   assert.equal(publicDnt.adsterra.enabled, false);
   assert.equal(publicDnt.antiAdblock.enabled, false);
+  assert.equal(publicDnt.antiAdblock.showUpgradeCta, false);
 }
 
 async function testAdsExemptions(): Promise<void> {
@@ -679,6 +699,9 @@ async function testLootLabsFlow(): Promise<void> {
   const cfg = buildEnabledAdsConfig();
   const secrets = { apiToken: "ll_api_test_token", postbackSecret: "super_secret_postback_key_123" };
   let restartedServerId: string | null = null;
+  let ownershipAccepted = true;
+  let unsafeNextGeneration = false;
+  let panelDomain = "https://panel.example.test";
 
   await db.user.createMany({
     data: [
@@ -703,10 +726,15 @@ async function testLootLabsFlow(): Promise<void> {
   await lootlabsModule.load(app, prismaDb, {
     getAdsConfig: () => cfg,
     getSecrets: () => secrets,
-    getPanelDomain: () => "https://panel.example.test",
-    generateMonetizedUrl: async ({ token }) => `https://loot-link.com/s?mock=1&subid=${token}`,
+    getPanelDomain: () => panelDomain,
+    generateMonetizedUrl: async ({ token }) => {
+      if (unsafeNextGeneration) return "javascript:alert(1)";
+      return `https://loot-link.com/s?mock=1&subid=${token}`;
+    },
     checkServerOwnership: async (_db, userId, _skyportId, serverId) =>
-      userId === "u1" && serverId === "a1b2c3d4" ? "a1b2c3d4" : null,
+      ownershipAccepted && userId === "u1" && serverId === "a1b2c3d4"
+        ? "a1b2c3d4"
+        : null,
     restartServerIfStopped: async (_db, serverId) => {
       restartedServerId = serverId;
     },
@@ -725,6 +753,18 @@ async function testLootLabsFlow(): Promise<void> {
     const cfgText = await cfgRes.text();
     assert.equal(cfgText.includes(secrets.apiToken), false);
     assert.equal(cfgText.includes(secrets.postbackSecret), false);
+
+    const statusRes = await fetch(`${base}/api/ads/lootlabs/status`, {
+      headers: { "x-test-user": "u1" },
+    });
+    assert.equal(statusRes.status, 200);
+    const configuredPostbackSecret = secrets.postbackSecret;
+    secrets.postbackSecret = "";
+    const incompleteStatusRes = await fetch(`${base}/api/ads/lootlabs/status`, {
+      headers: { "x-test-user": "u1" },
+    });
+    assert.equal(((await incompleteStatusRes.json()) as { enabled: boolean }).enabled, false);
+    secrets.postbackSecret = configuredPostbackSecret;
 
     // 2. Banned user rejected
     const banStart = await fetch(`${base}/api/ads/lootlabs/start`, {
@@ -746,6 +786,17 @@ async function testLootLabsFlow(): Promise<void> {
     const token = new URL(startBody.url).searchParams.get("subid");
     assert.ok(token);
 
+    // Additional pending links must not bypass callback-side quota checks.
+    const secondStartRes = await fetch(`${base}/api/ads/lootlabs/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-test-user": "u1" },
+      body: JSON.stringify({ purpose: "coins" }),
+    });
+    assert.equal(secondStartRes.status, 200);
+    const secondStartBody = (await secondStartRes.json()) as { url: string };
+    const secondToken = new URL(secondStartBody.url).searchParams.get("subid");
+    assert.ok(secondToken);
+
     // 4. Direct callback without valid secret is rejected (anti-bypass)
     const directVisit = await fetch(`${base}/api/ads/lootlabs/callback?token=${token}`, {
       redirect: "manual",
@@ -764,6 +815,50 @@ async function testLootLabsFlow(): Promise<void> {
     assert.equal(u1After?.coins, 60);
     const txCount = await db.transaction.count({ where: { userId: "u1", type: "lootlabs_reward" } });
     assert.equal(txCount, 1);
+
+    // A pending link cannot bypass the cooldown or daily cap at completion.
+    const secondCallback = await fetch(
+      `${base}/api/ads/lootlabs/callback?token=${secondToken}&secret=${secrets.postbackSecret}&format=json`,
+    );
+    assert.equal(secondCallback.status, 429);
+    assert.equal(((await secondCallback.json()) as { code?: string }).code, "COOLDOWN_ACTIVE");
+    assert.equal(
+      (await db.lootLabsSession.findUnique({ where: { token: secondToken } }))?.status,
+      "rejected",
+    );
+
+    const overLimitToken = "e".repeat(64);
+    await db.lootLabsSession.create({
+      data: {
+        token: overLimitToken,
+        userId: "u1",
+        purpose: "coins",
+        serverId: null,
+        rewardCoins: 50,
+        renewalExtensionHours: 0,
+        status: "pending",
+        ipHash: null,
+        userAgentHash: null,
+        expiresAt: new Date(Date.now() + HOUR_MS),
+      },
+    });
+
+    const configuredCooldown = cfg.lootlabs.cooldownMinutes;
+    const configuredDailyLimit = cfg.lootlabs.dailyLimit;
+    cfg.lootlabs.cooldownMinutes = 0;
+    cfg.lootlabs.dailyLimit = 1;
+    const overLimitCallback = await fetch(
+      `${base}/api/ads/lootlabs/callback?token=${overLimitToken}&secret=${secrets.postbackSecret}&format=json`,
+    );
+    assert.equal(overLimitCallback.status, 429);
+    assert.equal(((await overLimitCallback.json()) as { code?: string }).code, "DAILY_LIMIT_REACHED");
+    cfg.lootlabs.cooldownMinutes = configuredCooldown;
+    cfg.lootlabs.dailyLimit = configuredDailyLimit;
+    assert.equal((await db.user.findUnique({ where: { id: "u1" } }))?.coins, 60);
+    assert.equal(
+      await db.transaction.count({ where: { userId: "u1", type: "lootlabs_reward" } }),
+      1,
+    );
 
     // 6. Cooldown enforces wait
     const cooldownStart = await fetch(`${base}/api/ads/lootlabs/start`, {
@@ -797,6 +892,17 @@ async function testLootLabsFlow(): Promise<void> {
     assert.ok(renewToken);
 
     const sig = lootlabsModule.computeLootLabsHmac(renewToken, secrets.postbackSecret);
+    ownershipAccepted = false;
+    const rejectedRenewCb = await fetch(`${base}/api/ads/lootlabs/callback`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: renewToken, sig }),
+    });
+    assert.equal(rejectedRenewCb.status, 403);
+    assert.equal(((await rejectedRenewCb.json()) as { code?: string }).code, "SERVER_OWNERSHIP_INVALID");
+    assert.equal(restartedServerId, null);
+    ownershipAccepted = true;
+
     const renewCb = await fetch(`${base}/api/ads/lootlabs/callback`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -808,6 +914,63 @@ async function testLootLabsFlow(): Promise<void> {
     assert.equal(updatedRenewal.isActive, true);
     assert.ok(updatedRenewal.expiresAt.getTime() >= initialExpiry.getTime() + 23 * HOUR_MS);
     assert.equal(restartedServerId, "a1b2c3d4");
+
+    // Invalid renewal data is rejected without being marked completed.
+    const invalidToken = "f".repeat(64);
+    await db.lootLabsSession.create({
+      data: {
+        token: invalidToken,
+        userId: "u1",
+        purpose: "server_renewal",
+        serverId: null,
+        rewardCoins: 0,
+        renewalExtensionHours: 24,
+        status: "pending",
+        ipHash: null,
+        userAgentHash: null,
+        expiresAt: new Date(Date.now() + HOUR_MS),
+      },
+    });
+    const invalidRenewCb = await fetch(
+      `${base}/api/ads/lootlabs/callback?token=${invalidToken}&secret=${secrets.postbackSecret}&format=json`,
+    );
+    assert.equal(invalidRenewCb.status, 403);
+    const invalidSession = await db.lootLabsSession.findUnique({ where: { token: invalidToken } });
+    assert.equal(invalidSession?.status, "rejected");
+
+    // A missing configured base URL must never fall back to the Host header.
+    const configuredCallbackBase = cfg.lootlabs.callbackBaseUrl;
+    cfg.lootlabs.callbackBaseUrl = "";
+    panelDomain = "";
+    const noBaseStart = await fetch(`${base}/api/ads/lootlabs/start`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-test-user": "u1",
+        host: "attacker.example",
+      },
+      body: JSON.stringify({ purpose: "coins" }),
+    });
+    assert.equal(noBaseStart.status, 503);
+    cfg.lootlabs.callbackBaseUrl = configuredCallbackBase;
+    panelDomain = "https://panel.example.test";
+
+    // Custom generators cannot return an executable or otherwise unsafe URL.
+    const savedCooldown = cfg.lootlabs.cooldownMinutes;
+    const savedDailyLimit = cfg.lootlabs.dailyLimit;
+    cfg.lootlabs.cooldownMinutes = 0;
+    cfg.lootlabs.dailyLimit = 100;
+    unsafeNextGeneration = true;
+    const unsafeStart = await fetch(`${base}/api/ads/lootlabs/start`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-test-user": "u1" },
+      body: JSON.stringify({ purpose: "coins" }),
+    });
+    assert.equal(unsafeStart.status, 502);
+    assert.equal((await unsafeStart.text()).includes("javascript:"), false);
+    unsafeNextGeneration = false;
+    cfg.lootlabs.cooldownMinutes = savedCooldown;
+    cfg.lootlabs.dailyLimit = savedDailyLimit;
   } finally {
     server.close();
   }
@@ -859,6 +1022,7 @@ async function testAfkAntiAdblock(): Promise<void> {
     app as unknown as {
       afkManager: {
         sessions: Map<string, { ws: WebSocket; adBlockPaused: boolean }>;
+        timeouts: Map<string, ReturnType<typeof setTimeout>>;
         processReward: (userId: string, ws: WebSocket) => Promise<void>;
         cleanup: (userId: string) => void;
       };
@@ -889,6 +1053,7 @@ async function testAfkAntiAdblock(): Promise<void> {
     await wait(50);
     assert.equal((await db.user.findUnique({ where: { id: "free_afk" } }))?.coins, 0);
     assert.ok(freeConn.messages.some((m) => m.type === "afk_paused"));
+    assert.equal(manager.timeouts.has("free_afk"), false);
 
     // 2. Free user reporting adBlockDetected: true remains paused
     freeConn.ws.send(JSON.stringify({ type: "ad_status", adBlockDetected: true }));
@@ -899,6 +1064,7 @@ async function testAfkAntiAdblock(): Promise<void> {
     // 3. Free user disabling AdBlock resumes and earns coins
     freeConn.ws.send(JSON.stringify({ type: "ad_status", adBlockDetected: false }));
     await wait(50);
+    assert.equal(manager.timeouts.has("free_afk"), true);
     assert.ok(freeConn.messages.some((m) => m.type === "afk_resumed"));
     await manager.processReward("free_afk", freeSession.ws);
     assert.equal((await db.user.findUnique({ where: { id: "free_afk" } }))?.coins, 1);
@@ -911,6 +1077,26 @@ async function testAfkAntiAdblock(): Promise<void> {
     await manager.processReward("god_afk", godSession.ws);
     assert.ok(((await db.user.findUnique({ where: { id: "god_afk" } }))?.coins ?? 0) >= 1);
     assert.equal(godConn.messages.some((m) => m.type === "afk_paused"), false);
+
+    // Losing an exemption after connection must activate anti-adblock checks.
+    const godPacks = await db.userPack.findMany({
+      where: {
+        userId: "god_afk",
+        type: { in: ["god_pack"] },
+        status: "active",
+        expiresAt: { gt: new Date() },
+      },
+    });
+    assert.equal(godPacks.length, 1);
+    godPacks[0].expiresAt = new Date(Date.now() - 1000);
+    const coinsBeforeExpiration = (await db.user.findUnique({ where: { id: "god_afk" } }))?.coins;
+    await manager.processReward("god_afk", godSession.ws);
+    assert.equal(
+      (await db.user.findUnique({ where: { id: "god_afk" } }))?.coins,
+      coinsBeforeExpiration,
+    );
+    await wait(50);
+    assert.ok(godConn.messages.some((m) => m.type === "afk_paused"));
   } finally {
     for (const uid of [...manager.sessions.keys()]) manager.cleanup(uid);
     server.close();

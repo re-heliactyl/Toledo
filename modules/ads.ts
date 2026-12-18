@@ -12,9 +12,9 @@ export const HeliactylModule = {
   target_platform: "11.0.0",
   description: "Public monetization configuration and user ad-free exemption resolver",
   author: {
-    name: "pan_dev",
+    name: "Pandev22",
     email: "matheus@overnode.fr",
-    url: "https://github.com/re-heliactyl",
+    url: "https://github.com/pandev22",
   },
   dependencies: [],
   permissions: [],

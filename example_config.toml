@@ -296,7 +296,7 @@ timezone = "Europe/Paris" # IANA timezone deciding when a new box unlocks (local
 [ads]
 enabled = false # Disabled by default until ad units and LootLabs tokens are configured
 respect_dnt = false
-label_text = "Sponsored" # Shown above ad slots (e.g. "Sponsored" / "Sponsorisé")
+label_text = "Sponsored" # Shown above ad slots (for example, "Sponsored")
 
   [ads.exemptions]
   # Users matching any condition below see zero ads and bypass Anti-AdBlock completely.

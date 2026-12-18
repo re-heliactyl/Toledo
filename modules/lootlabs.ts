@@ -28,9 +28,9 @@ export const HeliactylModule = {
   target_platform: "11.0.0",
   description: "Server-verified LootLabs reward links for coins and server renewal extensions",
   author: {
-    name: "pan_dev",
+    name: "Pandev22",
     email: "matheus@overnode.fr",
-    url: "https://github.com/re-heliactyl",
+    url: "https://github.com/pandev22",
   },
   dependencies: [],
   permissions: [],
@@ -76,9 +76,9 @@ export interface LootLabsModuleDeps {
   restartServerIfStopped?: (db: PrismaClient, serverId: string) => Promise<void>;
 }
 
-function getStartOfToday(): Date {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+function getStartOfToday(now = new Date()): Date {
+  // Use a single UTC boundary across all application instances.
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
 
 function sha256Hex(value: string | null | undefined): string | null {
@@ -97,8 +97,27 @@ export function computeLootLabsHmac(token: string, secret: string): string {
   return crypto.createHmac("sha256", secret).update(token).digest("hex");
 }
 
+function parseSafeHttpUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      (parsed.protocol !== "https:" && parsed.protocol !== "http:") ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 function appendTrackingParams(rawUrl: string, token: string): string {
-  const parsed = new URL(rawUrl);
+  const parsed = parseSafeHttpUrl(rawUrl);
+  if (!parsed) {
+    throw new Error("LootLabs returned an unsafe task URL");
+  }
   parsed.searchParams.set("unique_id", token);
   parsed.searchParams.set("subid", token);
   parsed.searchParams.set("click_id", token);
@@ -129,11 +148,18 @@ export async function defaultGenerateMonetizedUrl(
     );
 
     const encrypted = response.data?.encrypted_data || response.data?.data;
-    if (response.data?.type === "error" || !encrypted) {
+    if (
+      response.data?.type === "error" ||
+      typeof encrypted !== "string" ||
+      !encrypted
+    ) {
       throw new Error(response.data?.message || "LootLabs url_encryptor returned an error");
     }
 
-    const redirectUrl = new URL(input.redirectLinkUrl);
+    const redirectUrl = parseSafeHttpUrl(input.redirectLinkUrl);
+    if (!redirectUrl) {
+      throw new Error("Invalid LootLabs redirect URL");
+    }
     redirectUrl.searchParams.set("data", encrypted);
     redirectUrl.searchParams.set("unique_id", input.token);
     redirectUrl.searchParams.set("subid", input.token);
@@ -159,7 +185,11 @@ export async function defaultGenerateMonetizedUrl(
   );
 
   const lootUrl = response.data?.loot_url || response.data?.url;
-  if (response.data?.type === "error" || !lootUrl) {
+  if (
+    response.data?.type === "error" ||
+    typeof lootUrl !== "string" ||
+    !lootUrl
+  ) {
     throw new Error(response.data?.message || "LootLabs content_locker returned an error");
   }
 
@@ -167,31 +197,16 @@ export async function defaultGenerateMonetizedUrl(
 }
 
 async function defaultCheckServerOwnership(
-  db: PrismaClient,
-  userId: string,
+  _db: PrismaClient,
+  _userId: string,
   skyportId: number | null,
   serverId: string,
 ): Promise<string | null> {
-  if (skyportId) {
-    const owned = await findOwnedServer({ id: skyportId }, serverId).catch(() => null);
-    if (owned?.attributes?.identifier) {
-      return String(owned.attributes.identifier);
-    }
-  }
-
-  const numericId = /^\d+$/.test(serverId) ? Number.parseInt(serverId, 10) : null;
-  const renewalRow = await db.serverRenewal.findFirst({
-    where: {
-      userId,
-      OR: [
-        { serverId },
-        ...(numericId !== null ? [{ panelId: numericId }] : []),
-      ],
-    },
-    select: { serverId: true },
-  });
-
-  return renewalRow?.serverId ?? null;
+  // A local renewal row is not proof of current ownership after a server
+  // transfer. Require live Skyport verification for every renewal.
+  if (!skyportId) return null;
+  const owned = await findOwnedServer({ id: skyportId }, serverId);
+  return owned?.attributes?.identifier ? String(owned.attributes.identifier) : null;
 }
 
 async function defaultRestartServerIfStopped(
@@ -208,16 +223,16 @@ async function defaultRestartServerIfStopped(
   }
 }
 
-function getBaseRedirectDomain(adsConfig: AdsConfig, req: Request, fallbackDomain: string): string {
-  if (adsConfig.lootlabs.callbackBaseUrl) {
-    return adsConfig.lootlabs.callbackBaseUrl.replace(/\/+$/, "");
-  }
-  if (fallbackDomain) {
-    return fallbackDomain.replace(/\/+$/, "");
-  }
-  const proto = req.protocol || "https";
-  const host = req.get("host") || "";
-  return host ? `${proto}://${host}` : "";
+function getBaseRedirectDomain(adsConfig: AdsConfig, fallbackDomain: string): string {
+  const configuredBase = adsConfig.lootlabs.callbackBaseUrl || fallbackDomain;
+  if (!configuredBase) return "";
+
+  const parsed = parseSafeHttpUrl(configuredBase);
+  if (!parsed) return "";
+
+  // Callback bases are origin/path only. Never derive them from the Host header,
+  // and discard query/fragment components that could produce an unsafe redirect.
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
 }
 
 function extractCallbackParams(req: Request): {
@@ -315,28 +330,30 @@ export async function load(
   const checkServerOwnership = deps.checkServerOwnership ?? defaultCheckServerOwnership;
   const restartServerIfStopped = deps.restartServerIfStopped ?? defaultRestartServerIfStopped;
 
-  async function computeUserQuota(userId: string, adsConfig: AdsConfig) {
-    const now = new Date();
-    const todayStart = getStartOfToday();
+  async function computeUserQuota(
+    userId: string,
+    adsConfig: AdsConfig,
+    dbClient: Pick<PrismaClient, "lootLabsSession"> = db,
+    now = new Date(),
+  ) {
+    const todayStart = getStartOfToday(now);
 
-    const [completedToday, lastCompleted] = await Promise.all([
-      db.lootLabsSession.count({
-        where: {
-          userId,
-          status: "completed",
-          completedAt: { gte: todayStart },
-        },
-      }),
-      db.lootLabsSession.findFirst({
-        where: {
-          userId,
-          status: "completed",
-          completedAt: { not: null },
-        },
-        orderBy: { completedAt: "desc" },
-        select: { completedAt: true },
-      }),
-    ]);
+    const completedToday = await dbClient.lootLabsSession.count({
+      where: {
+        userId,
+        status: "completed",
+        completedAt: { gte: todayStart },
+      },
+    });
+    const lastCompleted = await dbClient.lootLabsSession.findFirst({
+      where: {
+        userId,
+        status: "completed",
+        completedAt: { not: null },
+      },
+      orderBy: { completedAt: "desc" },
+      select: { completedAt: true },
+    });
 
     const dailyLimit = adsConfig.lootlabs.dailyLimit;
     const remainingToday = Math.max(0, dailyLimit - completedToday);
@@ -380,7 +397,9 @@ export async function load(
         const adsConfig = resolveAdsConfig();
         const secrets = resolveSecrets();
         const enabled =
-          adsConfig.enabled && adsConfig.lootlabs.enabled && Boolean(secrets.apiToken);
+          adsConfig.enabled &&
+          adsConfig.lootlabs.enabled &&
+          Boolean(secrets.apiToken && secrets.postbackSecret);
 
         const quota = await computeUserQuota(userId, adsConfig);
 
@@ -412,7 +431,7 @@ export async function load(
   app.post(
     "/api/ads/lootlabs/start",
     lootlabsStartRateLimit,
-    validate(schemas.lootlabsStart),
+    validate(schemas.lootlabsStart, "body"),
     async (req: Request, res: Response) => {
       const authReq = req as unknown as AuthzRequest;
       const sessionUser = authz.getSessionUser(authReq);
@@ -448,7 +467,7 @@ export async function load(
           return res.status(403).json({ error: "Banned accounts cannot claim rewards" });
         }
 
-        const baseUrl = getBaseRedirectDomain(adsConfig, req, resolvePanelDomain());
+        const baseUrl = getBaseRedirectDomain(adsConfig, resolvePanelDomain());
         if (!baseUrl) {
           return res.status(503).json({ error: "Callback base URL is not configured" });
         }
@@ -541,6 +560,9 @@ export async function load(
             theme: adsConfig.lootlabs.theme,
             redirectLinkUrl: adsConfig.lootlabs.redirectLinkUrl,
           });
+          if (!parseSafeHttpUrl(monetizedUrl)) {
+            throw new Error("LootLabs generator returned an unsafe URL");
+          }
         } catch (apiError: unknown) {
           await db.lootLabsSession
             .update({
@@ -649,6 +671,19 @@ export async function load(
       }
 
       const now = new Date();
+      res.setHeader("Cache-Control", "no-store");
+
+      // Resolve the user before starting the transaction so the per-user write
+      // lock is the first operation in the transaction. This serializes quota
+      // checks for concurrent callbacks without dialect-specific SQL.
+      const sessionHint = await db.lootLabsSession.findUnique({
+        where: { token },
+        select: { userId: true },
+      });
+      if (!sessionHint) {
+        return res.status(404).json({ error: "LootLabs session not found" });
+      }
+
       type CallbackOutcome =
         | { kind: "not_found" }
         | {
@@ -660,6 +695,14 @@ export async function load(
           }
         | { kind: "expired" }
         | { kind: "rejected"; reason: string }
+        | { kind: "ownership_unavailable" }
+        | { kind: "ownership_invalid" }
+        | { kind: "daily_limit"; dailyLimit: number; remainingToday: number }
+        | {
+            kind: "cooldown";
+            cooldownRemainingSeconds: number;
+            nextAvailableAt: string | null;
+          }
         | {
             kind: "completed";
             userId: string;
@@ -671,11 +714,18 @@ export async function load(
           };
 
       const outcome: CallbackOutcome = await db.$transaction(async (tx) => {
+        // A no-op increment acquires the user row write lock on both supported
+        // databases. It does not change the balance; it only orders quota checks.
+        await tx.user.update({
+          where: { id: sessionHint.userId },
+          data: { coins: { increment: 0 } },
+        });
+
         const existing = await tx.lootLabsSession.findUnique({
           where: { token },
           include: {
             user: {
-              select: { id: true, isBanned: true },
+              select: { id: true, isBanned: true, skyportId: true },
             },
           },
         });
@@ -716,6 +766,56 @@ export async function load(
           return { kind: "rejected", reason: "User is banned" };
         }
 
+        if (existing.purpose === "server_renewal" && existing.serverId) {
+          let ownedServerId: string | null;
+          try {
+            ownedServerId = await checkServerOwnership(
+              db,
+              existing.userId,
+              existing.user.skyportId,
+              existing.serverId,
+            );
+          } catch {
+            return { kind: "ownership_unavailable" };
+          }
+          if (ownedServerId !== existing.serverId) {
+            return { kind: "ownership_invalid" };
+          }
+        }
+
+        if (
+          existing.purpose === "server_renewal" &&
+          (!existing.serverId || existing.renewalExtensionHours <= 0)
+        ) {
+          await tx.lootLabsSession.updateMany({
+            where: { id: existing.id, status: "pending" },
+            data: { status: "rejected" },
+          });
+          return { kind: "rejected", reason: "Invalid renewal target" };
+        }
+
+        const quota = await computeUserQuota(existing.userId, adsConfig, tx, now);
+        if (quota.remainingToday <= 0 || quota.cooldownRemainingSeconds > 0) {
+          // A denied postback is terminal; do not leave an unpaid session pending
+          // until its expiry and then report a different status to the user.
+          await tx.lootLabsSession.updateMany({
+            where: { id: existing.id, status: "pending" },
+            data: { status: "rejected" },
+          });
+          if (quota.remainingToday <= 0) {
+            return {
+              kind: "daily_limit",
+              dailyLimit: quota.dailyLimit,
+              remainingToday: quota.remainingToday,
+            };
+          }
+          return {
+            kind: "cooldown",
+            cooldownRemainingSeconds: quota.cooldownRemainingSeconds,
+            nextAvailableAt: quota.nextAvailableAt,
+          };
+        }
+
         // Atomic status transition prevents race conditions and double-crediting.
         const claimed = await tx.lootLabsSession.updateMany({
           where: {
@@ -749,12 +849,14 @@ export async function load(
         let shouldRestartServer = false;
 
         if (existing.purpose === "server_renewal") {
-          if (!existing.serverId || existing.renewalExtensionHours <= 0) {
-            return { kind: "rejected", reason: "Invalid renewal target" };
+          const renewalServerId = existing.serverId;
+          if (!renewalServerId) {
+            // The pre-claim validation makes this unreachable; throwing keeps the
+            // transaction atomic if the persisted record is ever changed.
+            throw new Error("Invalid renewal target");
           }
-
           const currentRenewal = await tx.serverRenewal.findUnique({
-            where: { serverId: existing.serverId },
+            where: { serverId: renewalServerId },
           });
 
           const extensionMs = existing.renewalExtensionHours * HOUR_MS;
@@ -763,7 +865,7 @@ export async function load(
             const nextExpiry = new Date(baseMs + extensionMs);
             shouldRestartServer = currentRenewal.isActive === false;
             await tx.serverRenewal.update({
-              where: { serverId: existing.serverId },
+              where: { serverId: renewalServerId },
               data: {
                 expiresAt: nextExpiry,
                 lastRenewedAt: now,
@@ -775,7 +877,7 @@ export async function load(
           } else {
             await tx.serverRenewal.create({
               data: {
-                serverId: existing.serverId,
+                serverId: renewalServerId,
                 userId: existing.userId,
                 expiresAt: new Date(now.getTime() + extensionMs),
                 lastRenewedAt: now,
@@ -796,7 +898,7 @@ export async function load(
                 description: `LootLabs server renewal (+${existing.renewalExtensionHours}h)`,
                 source: "lootlabs",
                 sessionId: existing.id,
-                serverId: existing.serverId,
+                serverId: renewalServerId,
                 extensionHours: existing.renewalExtensionHours,
               }),
             },
@@ -840,6 +942,31 @@ export async function load(
         };
       });
 
+      if (outcome.kind === "ownership_unavailable") {
+        return res.status(503).json({ error: "Could not verify server ownership" });
+      }
+      if (outcome.kind === "ownership_invalid") {
+        return res.status(403).json({
+          error: "You do not own this server",
+          code: "SERVER_OWNERSHIP_INVALID",
+        });
+      }
+      if (outcome.kind === "daily_limit") {
+        return res.status(429).json({
+          error: `Daily limit of ${outcome.dailyLimit} LootLabs rewards reached`,
+          code: "DAILY_LIMIT_REACHED",
+          dailyLimit: outcome.dailyLimit,
+          remainingToday: outcome.remainingToday,
+        });
+      }
+      if (outcome.kind === "cooldown") {
+        return res.status(429).json({
+          error: `Please wait ${outcome.cooldownRemainingSeconds} seconds before completing another task`,
+          code: "COOLDOWN_ACTIVE",
+          cooldownRemainingSeconds: outcome.cooldownRemainingSeconds,
+          nextAvailableAt: outcome.nextAvailableAt,
+        });
+      }
       if (outcome.kind === "not_found") {
         return res.status(404).json({ error: "LootLabs session not found" });
       }
@@ -858,7 +985,10 @@ export async function load(
       }
 
       if (!wantsJson) {
-        const baseUrl = getBaseRedirectDomain(adsConfig, req, resolvePanelDomain());
+        const baseUrl = getBaseRedirectDomain(adsConfig, resolvePanelDomain());
+        if (!baseUrl) {
+          return res.status(503).json({ error: "Callback base URL is not configured" });
+        }
         const redirectTarget =
           outcome.purpose === "server_renewal" && outcome.serverId
             ? `${baseUrl}/server/${encodeURIComponent(outcome.serverId)}/overview?lootlabs=success&hours=${outcome.renewalExtensionHours}`

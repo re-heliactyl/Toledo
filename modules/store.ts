@@ -22,7 +22,7 @@ const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Store",
-  version: "1.3.0",
+  version: "1.4.0",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Core module",
@@ -36,6 +36,11 @@ export const HeliactylModule = {
       name: "aachul123",
       email: "ludo@overnode.fr",
       url: "https://achul123.pages.dev/",
+    },
+    {
+      name: "Pandev22",
+      email: "matheus@overnode.fr",
+      url: "https://github.com/pandev22",
     },
   ],
   dependencies: [],
@@ -76,6 +81,7 @@ interface AfkSession {
   requiresPack: boolean;
   requiresAdVerification: boolean;
   isRootAdmin: boolean;
+  getIsRootAdmin?: () => Promise<boolean>;
   adBlockPaused: boolean;
   hasReportedAdStatus: boolean;
   lastAdClearAt: number;
@@ -94,6 +100,7 @@ interface CreateSessionOptions {
   requiresPack?: boolean;
   requiresAdVerification?: boolean;
   isRootAdmin?: boolean;
+  getIsRootAdmin?: () => Promise<boolean>;
 }
 
 type ResourceType = "ram" | "disk" | "cpu" | "servers";
@@ -264,6 +271,7 @@ class AFKRewardsManager {
       requiresPack = false,
       requiresAdVerification = false,
       isRootAdmin = false,
+      getIsRootAdmin,
     }: CreateSessionOptions = {},
   ): void {
     this.sessions.set(userId, {
@@ -273,6 +281,7 @@ class AFKRewardsManager {
       requiresPack,
       requiresAdVerification,
       isRootAdmin,
+      getIsRootAdmin,
       adBlockPaused: false,
       hasReportedAdStatus: false,
       lastAdClearAt: 0,
@@ -314,11 +323,7 @@ class AFKRewardsManager {
     if (adBlockDetected) {
       const wasPaused = session.adBlockPaused;
       session.adBlockPaused = true;
-      const pendingTimeout = this.timeouts.get(userId);
-      if (pendingTimeout) {
-        clearTimeout(pendingTimeout);
-        this.timeouts.delete(userId);
-      }
+      this.clearRewardTimer(userId);
       if (!wasPaused) {
         try {
           ws.send(JSON.stringify({ type: "afk_paused", reason: "adblock" }));
@@ -438,15 +443,34 @@ class AFKRewardsManager {
         return;
       }
 
-      if (activeSession?.requiresAdVerification) {
+      if (activeSession?.source === "web") {
+        const currentIsRootAdmin = activeSession.getIsRootAdmin
+          ? await activeSession.getIsRootAdmin().catch(() => false)
+          : activeSession.isRootAdmin;
+        activeSession.isRootAdmin = currentIsRootAdmin;
+
+        const wasRequired = activeSession.requiresAdVerification;
         const stillRequired = await this.isAdVerificationRequired(
           userId,
-          activeSession.isRootAdmin,
+          currentIsRootAdmin,
         );
+
         if (!stillRequired) {
           activeSession.requiresAdVerification = false;
           activeSession.adBlockPaused = false;
+          activeSession.hasReportedAdStatus = false;
+          activeSession.lastAdClearAt = 0;
         } else {
+          if (!wasRequired) {
+            // A newly lost exemption must provide a fresh ad status before
+            // earning again; never reuse a previous ad-free session's state.
+            activeSession.hasReportedAdStatus = false;
+            activeSession.lastAdClearAt = 0;
+            activeSession.adBlockPaused = true;
+            this.clearRewardTimer(userId);
+          }
+
+          activeSession.requiresAdVerification = true;
           const adsConfig = this.resolveAdsConfig();
           const maxStaleMs = Math.max(90_000, adsConfig.antiAdblock.checkIntervalMs * 4);
           const isStale =
@@ -454,6 +478,7 @@ class AFKRewardsManager {
             !activeSession.lastAdClearAt ||
             Date.now() - activeSession.lastAdClearAt > maxStaleMs;
           if (activeSession.adBlockPaused || isStale) {
+            this.clearRewardTimer(userId);
             activeSession.adBlockPaused = true;
             try {
               ws.send(
@@ -546,6 +571,14 @@ class AFKRewardsManager {
     this.timeouts.set(userId, timeout);
   }
 
+  private clearRewardTimer(userId: string): void {
+    const timeout = this.timeouts.get(userId);
+    if (timeout) {
+      clearTimeout(timeout);
+      this.timeouts.delete(userId);
+    }
+  }
+
   getLastReward(userId: string): number {
     return this.sessions.get(userId)?.lastReward || Date.now();
   }
@@ -581,11 +614,7 @@ class AFKRewardsManager {
   }
 
   cleanup(userId: string): void {
-    const timeout = this.timeouts.get(userId);
-    if (timeout) {
-      clearTimeout(timeout);
-      this.timeouts.delete(userId);
-    }
+    this.clearRewardTimer(userId);
 
     const stateTimeout = this.stateTimeouts.get(userId);
     if (stateTimeout) {
@@ -859,6 +888,7 @@ export function load(
         requiresPack: isApp,
         requiresAdVerification,
         isRootAdmin,
+        getIsRootAdmin: () => authz.getAdminStatus(authReq).catch(() => false),
       });
 
       ws.on("close", () => {
