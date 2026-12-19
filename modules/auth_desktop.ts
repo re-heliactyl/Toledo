@@ -5,13 +5,21 @@ import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import loadConfig from "../handlers/config.ts";
 import { validate, schemas } from "../handlers/validate.ts";
 import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
-import { getClientIp } from "../handlers/antiVpnAllowlist.ts";
 import { loginRateLimit } from "../handlers/rateLimit.ts";
 import {
-  skyport,
-  adaptUser,
-  adaptApplicationServer,
-} from "../handlers/skyportRuntime.ts";
+  escapeHtml,
+  isSameOriginConsentRequest,
+  renderAuthHandoffPage,
+  renderConsentHandoffBody,
+  renderTwoFactorHandoffContent,
+  sha256Base64Url,
+  sha256Hex,
+  verifyConsentNonce,
+} from "../handlers/authHandoff.ts";
+import {
+  consumeOneTimeAuthToken,
+  loadExchangeUserAndEstablishSession,
+} from "../handlers/authExchange.ts";
 
 const settings = loadConfig("./config.toml");
 
@@ -20,7 +28,7 @@ const DESKTOP_CODE_TTL_MS = 2 * 60 * 1000;
 
 export const HeliactylModule = {
   name: "Desktop Authentication",
-  version: "1.0.1",
+  version: "1.0.2",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Browser-mediated PKCE authentication handoff for native desktop clients",
@@ -29,6 +37,13 @@ export const HeliactylModule = {
     email: "ludo@overnode.fr",
     url: "https://achul123.pages.dev/",
   },
+  contributors: [
+    {
+      name: "Pandev22",
+      email: "matheus@overnode.fr",
+      url: "https://github.com/Pandev22",
+    },
+  ],
   dependencies: [],
   permissions: [],
   routes: [
@@ -98,23 +113,6 @@ interface DesktopExchangeBody {
   codeVerifier: string;
 }
 
-function escapeHtml(value: unknown): string {
-  return String(value || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-function sha256Hex(value: string): string {
-  return crypto.createHash("sha256").update(value).digest("hex");
-}
-
-function sha256Base64Url(value: string): string {
-  return crypto.createHash("sha256").update(value).digest("base64url");
-}
-
 function isFreshDesktopAuth(
   desktopAuth: DesktopAuthState | undefined,
 ): desktopAuth is DesktopAuthState {
@@ -142,102 +140,25 @@ function buildDesktopCallbackUrl(
 
 function renderPasskeyPromptPage(siteName?: string, siteLogo?: string): string {
   const safeName = escapeHtml(siteName || "Heliactyl");
-  const safeLogo = escapeHtml(siteLogo || "");
 
-  return `<!DOCTYPE html>
-<html lang="en" class="dark">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Passkey Sign-In - ${safeName}</title>
-  <style>
-    :root {
-      color-scheme: dark;
-      --bg: #090a0e;
-      --card: #11131a;
-      --border: #242936;
-      --text: #f5f7fa;
-      --muted: #8e98a8;
-      --accent: #6366f1;
-      --danger: #ef4444;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-      padding: 24px;
-    }
-    .card {
-      width: 100%;
-      max-width: 420px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 28px;
-      text-align: center;
-    }
-    .logo {
-      height: 36px;
-      width: auto;
-      margin-bottom: 18px;
-      border-radius: 6px;
-    }
-    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
-    p { margin: 0 0 22px; font-size: 14px; line-height: 1.5; color: var(--muted); }
-    .actions { display: flex; flex-direction: column; gap: 10px; }
-    button {
-      width: 100%;
-      height: 42px;
-      border-radius: 8px;
-      font-size: 14px;
-      font-weight: 500;
-      cursor: pointer;
-      border: 1px solid transparent;
-      transition: opacity 0.15s ease;
-    }
-    button:disabled { opacity: 0.6; cursor: not-allowed; }
-    .btn-primary { background: #ffffff; color: #090a0e; }
-    .btn-secondary { background: transparent; color: var(--muted); border-color: var(--border); }
-    .status {
-      margin-top: 16px;
-      padding: 10px 12px;
-      border-radius: 8px;
-      font-size: 13px;
-      display: none;
-      text-align: left;
-    }
-    .status.error {
-      display: block;
-      background: rgba(239, 68, 68, 0.12);
-      border: 1px solid rgba(239, 68, 68, 0.25);
-      color: #fca5a5;
-    }
-    .status.info {
-      display: block;
-      background: rgba(99, 102, 241, 0.12);
-      border: 1px solid rgba(99, 102, 241, 0.25);
-      color: #c7d2fe;
-    }
-  </style>
-</head>
-<body>
-  <div class="card">
-    ${safeLogo ? `<img class="logo" src="${safeLogo}" alt="${safeName}" />` : ""}
-    <h1>Sign in with Passkey</h1>
+  return renderAuthHandoffPage({
+    siteName,
+    siteLogo,
+    title: "Passkey Sign-In",
+    centered: true,
+    includeActions: true,
+    includeSecondaryButton: true,
+    includeStatus: true,
+    includeStatusInfo: true,
+    buttonTransition: true,
+    bodyHtml: `<h1>Sign in with Passkey</h1>
     <p>Verify your passkey to continue signing in to the ${safeName} desktop application.</p>
     <div class="actions">
       <button id="auth-btn" class="btn-primary" type="button">Authenticate with Passkey</button>
       <button id="cancel-btn" class="btn-secondary" type="button">Cancel</button>
     </div>
-    <div id="status" class="status"></div>
-  </div>
-  <script>
+    <div id="status" class="status"></div>`,
+    scriptHtml: `<script>
     const authBtn = document.getElementById('auth-btn');
     const cancelBtn = document.getElementById('cancel-btn');
     const statusEl = document.getElementById('status');
@@ -358,152 +279,32 @@ function renderPasskeyPromptPage(siteName?: string, siteLogo?: string): string {
         authenticate();
       }, 150);
     });
-  </script>
-</body>
-</html>`;
+  </script>`,
+  });
 }
 
 function renderTwoFactorPromptPage(siteName?: string, siteLogo?: string): string {
   const safeName = escapeHtml(siteName || "Heliactyl");
-  const safeLogo = escapeHtml(siteLogo || "");
+  const { bodyHtml, scriptHtml } = renderTwoFactorHandoffContent({
+    heading: "Two-Factor Authentication",
+    description: `Enter your 6-digit authenticator code or backup code to finish signing in to ${safeName} Desktop.`,
+    verifyButtonLabel: "Verify Code",
+    completeUrl: "/auth/desktop/complete",
+    cancelUrl: "/auth/desktop/error?error=cancelled",
+    bannedRedirectUrl: "/auth/desktop/error?error=user_banned",
+  });
 
-  return `<!DOCTYPE html>
-<html lang="en" class="dark">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Two-Factor Authentication - ${safeName}</title>
-  <style>
-    :root {
-      color-scheme: dark;
-      --bg: #090a0e;
-      --card: #11131a;
-      --border: #242936;
-      --text: #f5f7fa;
-      --muted: #8e98a8;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-      padding: 24px;
-    }
-    .card {
-      width: 100%;
-      max-width: 420px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 28px;
-    }
-    .logo { height: 34px; width: auto; margin-bottom: 16px; border-radius: 6px; }
-    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
-    p { margin: 0 0 20px; font-size: 14px; line-height: 1.5; color: var(--muted); }
-    input {
-      width: 100%;
-      height: 44px;
-      padding: 0 14px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: #0b0d13;
-      color: var(--text);
-      font-size: 16px;
-      letter-spacing: 0.2em;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      margin-bottom: 14px;
-    }
-    .actions { display: flex; flex-direction: column; gap: 10px; }
-    button {
-      width: 100%;
-      height: 42px;
-      border-radius: 8px;
-      font-size: 14px;
-      font-weight: 500;
-      cursor: pointer;
-      border: 1px solid transparent;
-    }
-    button:disabled { opacity: 0.6; cursor: not-allowed; }
-    .btn-primary { background: #ffffff; color: #090a0e; }
-    .btn-secondary { background: transparent; color: var(--muted); border-color: var(--border); }
-    .status {
-      margin-top: 14px;
-      padding: 10px 12px;
-      border-radius: 8px;
-      font-size: 13px;
-      display: none;
-    }
-    .status.error {
-      display: block;
-      background: rgba(239, 68, 68, 0.12);
-      border: 1px solid rgba(239, 68, 68, 0.25);
-      color: #fca5a5;
-    }
-  </style>
-</head>
-<body>
-  <div class="card">
-    ${safeLogo ? `<img class="logo" src="${safeLogo}" alt="${safeName}" />` : ""}
-    <h1>Two-Factor Authentication</h1>
-    <p>Enter your 6-digit authenticator code or backup code to finish signing in to ${safeName} Desktop.</p>
-    <form id="twofa-form">
-      <input id="code-input" type="text" placeholder="000000" autocomplete="one-time-code" autofocus required />
-      <div class="actions">
-        <button id="verify-btn" class="btn-primary" type="submit">Verify Code</button>
-        <button id="cancel-btn" class="btn-secondary" type="button">Cancel</button>
-      </div>
-    </form>
-    <div id="status" class="status"></div>
-  </div>
-  <script>
-    const form = document.getElementById('twofa-form');
-    const codeInput = document.getElementById('code-input');
-    const verifyBtn = document.getElementById('verify-btn');
-    const cancelBtn = document.getElementById('cancel-btn');
-    const statusEl = document.getElementById('status');
-
-    form.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const code = codeInput.value.trim();
-      if (!code) return;
-      verifyBtn.disabled = true;
-      statusEl.className = 'status';
-      statusEl.textContent = '';
-
-      try {
-        const res = await fetch('/auth/2fa/verify', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          if (data.code === 'USER_BANNED') {
-            window.location.href = '/auth/desktop/error?error=user_banned';
-            return;
-          }
-          throw new Error(data.error || 'Invalid verification code.');
-        }
-        window.location.href = '/auth/desktop/complete';
-      } catch (err) {
-        statusEl.className = 'status error';
-        statusEl.textContent = (err && err.message) || 'Verification failed.';
-        verifyBtn.disabled = false;
-      }
-    });
-
-    cancelBtn.addEventListener('click', () => {
-      window.location.href = '/auth/desktop/error?error=cancelled';
-    });
-  </script>
-</body>
-</html>`;
+  return renderAuthHandoffPage({
+    siteName,
+    siteLogo,
+    title: "Two-Factor Authentication",
+    bodyHtml,
+    scriptHtml,
+    includeInput: true,
+    includeActions: true,
+    includeSecondaryButton: true,
+    includeStatus: true,
+  });
 }
 
 function renderDesktopConsentPage(
@@ -514,94 +315,33 @@ function renderDesktopConsentPage(
   consentNonce: string,
 ): string {
   const safeName = escapeHtml(siteName || "Heliactyl");
-  const safeLogo = escapeHtml(siteLogo || "");
-  const safeUsername = escapeHtml(sessionUser?.username || sessionUser?.email || "User");
-  const safeEmail = escapeHtml(sessionUser?.email || "");
-  const safePort = escapeHtml(desktopAuth?.port);
-  const safeProvider = escapeHtml(desktopAuth?.provider || "passkey");
-  const safeNonce = escapeHtml(consentNonce);
+  const accountDisplay = sessionUser?.email
+    ? `${sessionUser.username || sessionUser.email} (${sessionUser.email})`
+    : sessionUser?.username || "User";
+  const bodyHtml = renderConsentHandoffBody({
+    heading: `Authorize ${safeName} Desktop`,
+    description: "Confirm that you want to sign in to the local desktop application with your account.",
+    details: [
+      { label: "Account", value: accountDisplay },
+      { label: "Callback", value: `http://127.0.0.1:${desktopAuth?.port}/callback` },
+      { label: "Method", value: desktopAuth?.provider || "passkey" },
+    ],
+    action: "/auth/desktop/complete",
+    nonce: consentNonce,
+    approveLabel: "Authorize Desktop App",
+    cancelUrl: "/auth/desktop/error?error=cancelled",
+  });
 
-  return `<!DOCTYPE html>
-<html lang="en" class="dark">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Authorize Desktop App - ${safeName}</title>
-  <style>
-    :root {
-      color-scheme: dark;
-      --bg: #090a0e;
-      --card: #11131a;
-      --border: #242936;
-      --text: #f5f7fa;
-      --muted: #8e98a8;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-      padding: 24px;
-    }
-    .card {
-      width: 100%;
-      max-width: 440px;
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 28px;
-    }
-    .logo { height: 34px; width: auto; margin-bottom: 16px; border-radius: 6px; }
-    h1 { margin: 0 0 8px; font-size: 20px; font-weight: 600; }
-    p { margin: 0 0 18px; font-size: 14px; line-height: 1.5; color: var(--muted); }
-    .details {
-      background: #0b0d13;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 12px 14px;
-      font-size: 13px;
-      margin-bottom: 18px;
-      line-height: 1.6;
-    }
-    .actions { display: flex; flex-direction: column; gap: 10px; }
-    button {
-      width: 100%;
-      height: 42px;
-      border-radius: 8px;
-      font-size: 14px;
-      font-weight: 500;
-      cursor: pointer;
-      border: 1px solid transparent;
-    }
-    .btn-primary { background: #ffffff; color: #090a0e; }
-    .btn-secondary { background: transparent; color: var(--muted); border-color: var(--border); }
-  </style>
-</head>
-<body>
-  <div class="card">
-    ${safeLogo ? `<img class="logo" src="${safeLogo}" alt="${safeName}" />` : ""}
-    <h1>Authorize ${safeName} Desktop</h1>
-    <p>Confirm that you want to sign in to the local desktop application with your account.</p>
-    <div class="details">
-      <div><strong>Account:</strong> ${safeUsername}${safeEmail ? ` (${safeEmail})` : ""}</div>
-      <div><strong>Callback:</strong> http://127.0.0.1:${safePort}/callback</div>
-      <div><strong>Method:</strong> ${safeProvider}</div>
-    </div>
-    <form method="POST" action="/auth/desktop/complete">
-      <input type="hidden" name="nonce" value="${safeNonce}" />
-      <div class="actions">
-        <button class="btn-primary" type="submit">Authorize Desktop App</button>
-        <button class="btn-secondary" type="button" onclick="window.location.href='/auth/desktop/error?error=cancelled'">Cancel</button>
-      </div>
-    </form>
-  </div>
-</body>
-</html>`;
+  return renderAuthHandoffPage({
+    siteName,
+    siteLogo,
+    title: "Authorize Desktop App",
+    maxWidth: 440,
+    bodyHtml,
+    includeDetails: true,
+    includeActions: true,
+    includeSecondaryButton: true,
+  });
 }
 
 export async function load(app: Application, db: PrismaClient): Promise<void> {
@@ -803,22 +543,13 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         return res.redirect(callbackUrl || "/auth");
       }
 
-      const secFetchSite = req.headers?.["sec-fetch-site"];
-      if (secFetchSite && secFetchSite !== "same-origin" && secFetchSite !== "none") {
+      if (!isSameOriginConsentRequest(req)) {
         delete typedReq.session.desktopAuth;
         return res.status(403).send("Cross-site desktop handoff rejected.");
       }
 
       const body = req.body as DesktopConsentBody | undefined;
-      const submittedNonce = String(body?.nonce || "");
-      const expectedNonce = String(desktopAuth.consentNonce || "");
-      const nonceBufA = Buffer.from(submittedNonce, "utf8");
-      const nonceBufB = Buffer.from(expectedNonce, "utf8");
-      if (
-        !expectedNonce ||
-        nonceBufA.length !== nonceBufB.length ||
-        !crypto.timingSafeEqual(nonceBufA, nonceBufB)
-      ) {
+      if (!verifyConsentNonce(desktopAuth.consentNonce, body?.nonce)) {
         delete typedReq.session.desktopAuth;
         return res.status(403).send("Invalid or expired desktop consent confirmation.");
       }
@@ -873,125 +604,34 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
     validate(schemas.desktopAuthExchange),
     async (req: Request, res: Response) => {
       try {
-        const typedReq = req as DesktopRequest;
         const { code, codeVerifier } = req.body as DesktopExchangeBody;
         const tokenHash = sha256Hex(code);
         const expectedType = `desktop:${sha256Base64Url(codeVerifier)}`;
-        const now = new Date();
 
-        const authToken = await db.authToken.findUnique({
-          where: { token: tokenHash },
-        });
-
-        if (
-          !authToken ||
-          authToken.type !== expectedType ||
-          authToken.usedAt ||
-          authToken.expiresAt <= now
-        ) {
+        const result = await consumeOneTimeAuthToken(db, tokenHash, expectedType);
+        if (result.status !== "consumed") {
           return res.status(401).json({ error: "Invalid or expired desktop authentication code" });
         }
 
-        const consumeTime = new Date();
-        const consumed = await db.authToken.updateMany({
-          where: {
-            id: authToken.id,
-            usedAt: null,
-            type: expectedType,
-            expiresAt: { gt: consumeTime },
-          },
-          data: { usedAt: consumeTime },
-        });
-
-        if (consumed.count !== 1) {
-          return res.status(401).json({ error: "Invalid or expired desktop authentication code" });
-        }
-
-        const user = await db.user.findUnique({
-          where: { id: authToken.userId },
-          select: {
-            id: true,
-            username: true,
-            email: true,
-            skyportId: true,
-            isBanned: true,
-            banReason: true,
-            bannedAt: true,
-            bannedByUserId: true,
-            bannedByUsername: true,
-          },
-        });
-
-        if (!user) {
-          return res.status(404).json({ error: "User not found" });
-        }
-
-        if (authz.isUserBanned(user as unknown as Parameters<typeof authz.isUserBanned>[0])) {
-          return authz.denyBannedRequest(
-            req,
-            res,
-            user as unknown as Parameters<typeof authz.denyBannedRequest>[2],
-            { forceJson: true },
-          );
-        }
-
-        await new Promise<void>((resolve, reject) => {
-          if (typeof typedReq.session.regenerate === "function") {
-            typedReq.session.regenerate((err?: unknown) => (err ? reject(err) : resolve()));
-          } else {
-            delete typedReq.session.adminStatusCache;
-            delete typedReq.session.skyport;
-            delete typedReq.session.pterodactyl;
-            delete typedReq.session.twoFactorPending;
-            delete typedReq.session.twoFactorUserId;
-            resolve();
-          }
-        });
-
-        const clientIp = getClientIp(req);
-        typedReq.session.userinfo = {
-          id: user.id,
-          username: user.username,
-          email: user.email,
-          global_name: user.username,
-        };
-        typedReq.session.sessionIp = clientIp;
         const fallbackApp = (settings.website?.name || "Toledo").replace(/[^a-zA-Z0-9]/g, "") || "Toledo";
-        typedReq.session.userAgent = req.headers["user-agent"] || `${fallbackApp}Desktop/1.0`;
-        typedReq.session.createdAt = Date.now();
-
-        if (user.skyportId) {
-          try {
-            const [skyportUser, rawServers] = await Promise.all([
-              skyport.application.users.get(user.skyportId),
-              skyport.application.servers.listByUser(user.skyportId, "node,cargo,allocation"),
-            ]);
-            const adaptedServers = rawServers.map((s) => adaptApplicationServer(s));
-            const panelUser = adaptUser(skyportUser, adaptedServers);
-            typedReq.session.skyport = panelUser.attributes;
-            typedReq.session.pterodactyl = panelUser.attributes;
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            console.error("[DesktopAuth] Error fetching Skyport panel data:", message);
-          }
+        const sessionUser = await loadExchangeUserAndEstablishSession(
+          req,
+          res,
+          db,
+          authz,
+          result.record.userId,
+          {
+            logPrefix: "DesktopAuth",
+            fallbackUserAgent: `${fallbackApp}Desktop/1.0`,
+          },
+        );
+        if (!sessionUser) {
+          return;
         }
-
-        await new Promise<void>((resolve, reject) => {
-          if (typeof typedReq.session.save === "function") {
-            typedReq.session.save((err?: unknown) => (err ? reject(err) : resolve()));
-          } else {
-            resolve();
-          }
-        });
 
         return res.json({
           success: true,
-          user: {
-            id: user.id,
-            username: user.username,
-            email: user.email,
-            global_name: user.username,
-          },
+          user: sessionUser,
         });
       } catch (error) {
         console.error("[DesktopAuth] Token exchange failed:", error);

@@ -482,7 +482,7 @@ export function createAuthz(db: AuthzDb) {
 
   function regenerateSession(
     req: Request,
-    preserveKeys: string[] = [],
+    preserveKeys: readonly string[] = [],
   ): Promise<void> {
     requestAuthzCache.delete(req);
     const session = getAuthzSession(req);

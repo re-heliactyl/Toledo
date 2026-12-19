@@ -20,8 +20,22 @@ import {
 } from "./adventCalendar.ts";
 import { AD_FREE_REASONS, AD_SLOT_KEYS, type AdSlotKey } from "./adsConfig.ts";
 import { LOOTLABS_PURPOSES, LOOTLABS_SESSION_STATUSES } from "./lootlabsClient.ts";
+import { PAIRING_CODE_PATTERN, PKCE_BASE64URL_PATTERN } from "./authHandoff.ts";
 
 extendZodWithOpenApi(z);
+
+const consentNonceBody = z.object({
+  nonce: z
+    .string({ error: "Consent nonce is required" })
+    .min(1, "Consent nonce is required"),
+});
+
+const pwaAuthExchangeUserSchema = z.object({
+  id: z.string(),
+  username: z.string(),
+  email: z.string(),
+  global_name: z.string(),
+});
 
 export type ValidationTarget = "body" | "query" | "params";
 
@@ -871,11 +885,9 @@ export const schemas = {
       .optional(),
   }),
 
-  desktopAuthConsent: z.object({
-    nonce: z
-      .string({ error: "Consent nonce is required" })
-      .min(1, "Consent nonce is required"),
-  }),
+  desktopAuthConsent: consentNonceBody,
+
+  pwaAuthConsent: consentNonceBody,
 
   // Password change (with current password) — satisfies Skyport Password::default()
   passwordChange: z.object({
@@ -1874,6 +1886,23 @@ export const schemas = {
     })
     .passthrough(),
 
+  // Discord OAuth2 login query (supports optional PKCE handoff for standalone PWAs)
+  discordLoginQuery: z
+    .object({
+      pwa_challenge: z
+        .string()
+        .min(43)
+        .max(128)
+        .regex(PKCE_BASE64URL_PATTERN)
+        .optional(),
+      pwa_code: z
+        .string()
+        .regex(PAIRING_CODE_PATTERN)
+        .optional(),
+      pwa_handoff: z.enum(["0", "1"]).optional(),
+    })
+    .passthrough(),
+
   // Discord callback query
   discordCallbackQuery: z
     .object({
@@ -1911,8 +1940,8 @@ export const schemas = {
   desktopAuthStartQuery: z.object({
     provider: z.enum(["discord", "passkey"]),
     port: z.coerce.number().int().min(1024).max(65535),
-    state: z.string().min(16).max(128).regex(/^[A-Za-z0-9_-]+$/),
-    code_challenge: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/),
+    state: z.string().min(16).max(128).regex(PKCE_BASE64URL_PATTERN),
+    code_challenge: z.string().min(32).max(128).regex(PKCE_BASE64URL_PATTERN),
   }),
 
   desktopAuthErrorQuery: z.object({
@@ -1920,8 +1949,26 @@ export const schemas = {
   }),
 
   desktopAuthExchange: z.object({
-    code: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/),
-    codeVerifier: z.string().min(32).max(128).regex(/^[A-Za-z0-9_-]+$/),
+    code: z.string().min(32).max(128).regex(PKCE_BASE64URL_PATTERN),
+    codeVerifier: z.string().min(32).max(128).regex(PKCE_BASE64URL_PATTERN),
+  }),
+
+  pwaAuthExchange: z.object({
+    codeVerifier: z.string().min(43).max(128).regex(PKCE_BASE64URL_PATTERN),
+  }),
+
+  pwaAuthExchangeResponse: z.object({
+    status: z.literal("authenticated"),
+    user: pwaAuthExchangeUserSchema,
+  }),
+
+  pwaAuthExchangePendingResponse: z.object({
+    status: z.literal("pending"),
+  }),
+
+  pwaAuthExchangeExpiredResponse: z.object({
+    status: z.literal("expired"),
+    error: z.string(),
   }),
 
   // --- Monetization: Ads & LootLabs ---

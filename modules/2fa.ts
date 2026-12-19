@@ -8,13 +8,14 @@ import { getClientIp } from "../handlers/antiVpnAllowlist.ts";
 import { validate, schemas } from "../handlers/validate.ts";
 import { loginRateLimit } from "../handlers/rateLimit.ts";
 import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
+import { PRESERVED_AUTH_FLOW_SESSION_KEYS } from "../handlers/authHandoff.ts";
 import { revokeUserSessions, type SessionPrismaLike } from "../handlers/sessionStore.ts";
 import { verifyStepUp, type StepUpDb } from "../handlers/stepUp.ts";
 import { skyport, adaptUser, adaptApplicationServer } from "../handlers/skyportRuntime.ts";
 
 export const HeliactylModule = {
   name: "Two-factor authentication",
-  version: "1.2.0",
+  version: "1.2.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Two-factor authentication module for Heliactyl Next",
@@ -28,6 +29,11 @@ export const HeliactylModule = {
       name: "aachul123",
       email: "ludo@overnode.fr",
       url: "https://achul123.pages.dev/",
+    },
+    {
+      name: "Pandev22",
+      email: "matheus@overnode.fr",
+      url: "https://github.com/Pandev22",
     },
   ],
   dependencies: [],
@@ -453,7 +459,10 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
             },
           });
 
-          await authz.regenerateSession(req as unknown as AuthzRequest, ["desktopAuth"]);
+          await authz.regenerateSession(
+            req as unknown as AuthzRequest,
+            PRESERVED_AUTH_FLOW_SESSION_KEYS,
+          );
 
           typedReq.session.userinfo = {
             id: user.id,
@@ -492,7 +501,10 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           return res.status(400).json({ error: "Invalid verification code" });
         }
 
-        await authz.regenerateSession(req as unknown as AuthzRequest, ["desktopAuth"]);
+        await authz.regenerateSession(
+          req as unknown as AuthzRequest,
+          PRESERVED_AUTH_FLOW_SESSION_KEYS,
+        );
 
         typedReq.session.userinfo = {
           id: user.id,

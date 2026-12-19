@@ -12,15 +12,26 @@ import createAuthz, {
   type AuthzDb,
   type AuthzRequest,
   type AuthzSession,
-  type PanelUserInfo,
 } from "../handlers/authz.ts";
 import createIpCheck from "../handlers/ipCheck.ts";
 import { getClientIp, isUserAllowlisted } from "../handlers/antiVpnAllowlist.ts";
 import { canBypassVpn } from "../handlers/packPerks.ts";
 import {
+  PAIRING_CODE_PATTERN,
+  PRESERVED_AUTH_FLOW_SESSION_KEYS,
+  saveSession,
+} from "../handlers/authHandoff.ts";
+import { fetchSkyportPanelAttributes } from "../handlers/authExchange.ts";
+import {
+  PWA_STATE_PREFIX,
+  generatePairingCode,
+  sendPwaErrorPage,
+  signPwaOAuthState,
+  verifyPwaOAuthState,
+  type PwaAuthState,
+} from "../handlers/pwaAuth.ts";
+import {
   skyport,
-  adaptUser,
-  adaptApplicationServer,
   generateStrongPassword,
   extractSkyportError,
 } from "../handlers/skyportRuntime.ts";
@@ -41,7 +52,7 @@ const settings = loadConfig("./config.toml") as ToledoSettings & {
 
 export const HeliactylModule = {
   name: "Discord OAuth2",
-  version: "1.3.0",
+  version: "1.4.0",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Discord OAuth2 authentication integrated with Skyport Panel v1",
@@ -56,10 +67,19 @@ export const HeliactylModule = {
       email: "ludo@overnode.fr",
       url: "https://achul123.pages.dev/",
     },
+    {
+      name: "Pandev22",
+      email: "matheus@overnode.fr",
+      url: "https://github.com/Pandev22",
+    },
   ],
   dependencies: [],
   permissions: [],
-  routes: [],
+  routes: [
+    { path: "/auth/discord/login", method: "GET" },
+    { path: "/auth/discord/callback", method: "GET" },
+    { path: "/auth/discord/refresh", method: "POST" },
+  ],
   config: {},
   hooks: [],
   tags: ["core"],
@@ -104,6 +124,8 @@ interface DiscordUserResponse {
 
 interface DiscordSession extends AuthzSession {
   oauthState?: string;
+  pwaAuth?: PwaAuthState;
+  desktopAuth?: unknown;
   sessionIp?: string | null;
   userAgent?: string;
   createdAt?: number;
@@ -185,15 +207,6 @@ async function verifySkyportAccount(skyportId: number): Promise<boolean> {
     }
     throw err;
   }
-}
-
-async function fetchSkyportPanelData(skyportId: number) {
-  const [skyportUser, rawServers] = await Promise.all([
-    skyport.application.users.get(skyportId),
-    skyport.application.servers.listByUser(skyportId, "node,cargo,allocation"),
-  ]);
-  const adaptedServers = rawServers.map((s) => adaptApplicationServer(s));
-  return adaptUser(skyportUser, adaptedServers);
 }
 
 async function addDiscordServerMember(
@@ -336,10 +349,54 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
   const authz = createAuthz(db as unknown as AuthzDb);
   const ipCheck = createIpCheck(db);
 
-  app.get("/auth/discord/login", validate(schemas.emptyPayload, "query"), (req: Request, res: Response) => {
-    const state = crypto.randomUUID();
+  app.get("/auth/discord/login", validate(schemas.discordLoginQuery, "query"), async (req: Request, res: Response) => {
+    const query = req.query as {
+      pwa_challenge?: string;
+      pwa_code?: string;
+      pwa_handoff?: "0" | "1";
+    };
+    const nonce = crypto.randomUUID();
     const session = req.session as unknown as DiscordSession;
-    session.oauthState = state;
+    session.oauthState = nonce;
+
+    let state: string = nonce;
+    if (query.pwa_challenge && !session.desktopAuth) {
+      const pairingCode =
+        query.pwa_code && PAIRING_CODE_PATTERN.test(query.pwa_code)
+          ? query.pwa_code
+          : generatePairingCode();
+      const handoff = query.pwa_handoff === "1";
+
+      session.pwaAuth = {
+        codeChallenge: query.pwa_challenge,
+        pairingCode,
+        handoff,
+        createdAt: Date.now(),
+      };
+
+      const signedState = signPwaOAuthState({
+        nonce,
+        codeChallenge: query.pwa_challenge,
+        pairingCode,
+        handoff,
+        issuedAt: Date.now(),
+      });
+      if (signedState) {
+        state = signedState;
+      }
+    } else if (session.pwaAuth) {
+      delete session.pwaAuth;
+    }
+
+    try {
+      await saveSession(req);
+    } catch (error) {
+      console.error("Failed to persist Discord OAuth state:", error);
+      if (query.pwa_challenge && query.pwa_handoff === "1") {
+        return sendPwaErrorPage(res, "discord_auth_failed", 500);
+      }
+      return res.redirect("/auth?error=discord_auth_failed");
+    }
 
     const params = new URLSearchParams({
       client_id: DISCORD_CLIENT_ID,
@@ -356,24 +413,80 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     "/auth/discord/callback",
     validate(schemas.discordCallbackQuery, "query"),
     async (req: Request, res: Response) => {
-      const { code, state } = req.query as { code?: string; state?: string };
+      const { code, state, error: oauthError } = req.query as {
+        code?: string;
+        state?: string;
+        error?: string;
+      };
       const authReq = req as unknown as AuthzRequest;
       const session = req.session as unknown as DiscordSession;
 
+      const verifiedPwaState = verifyPwaOAuthState(state);
+      const isPwaStatePrefix = typeof state === "string" && state.startsWith(PWA_STATE_PREFIX);
+      const sessionMatchesSignedState = Boolean(
+        verifiedPwaState && session.oauthState && session.oauthState === verifiedPwaState.nonce
+      );
+      const sessionMatchesPlainState = Boolean(
+        state && !isPwaStatePrefix && session.oauthState && state === session.oauthState
+      );
+      const sessionStateMatches = sessionMatchesSignedState || sessionMatchesPlainState;
+      const hasCookieLessPwaState = !sessionStateMatches && verifiedPwaState !== null;
+
+      // Isolated mobile PWA sheets (e.g. iOS SFSafariViewController) do not share cookies with the installed app.
+      // When the callback runs in a separate cookie jar or explicit handoff mode, finalize via PKCE + consent.
+      const usePwaHandoff = Boolean(
+        !session.desktopAuth &&
+          (hasCookieLessPwaState ||
+            (sessionMatchesSignedState &&
+              (session.pwaAuth?.handoff === true || verifiedPwaState?.handoff === true)))
+      );
+
       const redirectAuthError = (reason = "discord_auth_failed") => {
+        if (usePwaHandoff || (isPwaStatePrefix && !session.desktopAuth && session.pwaAuth?.handoff)) {
+          return sendPwaErrorPage(res, reason);
+        }
         const params = new URLSearchParams({ error: reason });
         return res.redirect(`/auth?${params.toString()}`);
       };
 
+      if (oauthError) {
+        delete session.oauthState;
+        delete session.pwaAuth;
+        await saveSession(req).catch(() => undefined);
+        return redirectAuthError("discord_oauth_error");
+      }
+
       if (!code) {
+        delete session.oauthState;
+        delete session.pwaAuth;
+        await saveSession(req).catch(() => undefined);
         return redirectAuthError("discord_missing_code");
       }
 
-      if (!state || !session.oauthState || state !== session.oauthState) {
+      if (!sessionStateMatches && !hasCookieLessPwaState) {
+        if (isPwaStatePrefix) {
+          return sendPwaErrorPage(res, "discord_session_expired");
+        }
         return redirectAuthError("discord_session_expired");
       }
 
+      let activePwaAuth: PwaAuthState | undefined;
+      if (usePwaHandoff && verifiedPwaState) {
+        activePwaAuth = {
+          codeChallenge: verifiedPwaState.codeChallenge,
+          pairingCode: verifiedPwaState.pairingCode,
+          handoff: true,
+          consentNonce: crypto.randomBytes(24).toString("hex"),
+          createdAt: Date.now(),
+        };
+      }
+
       delete session.oauthState;
+      if (activePwaAuth) {
+        session.pwaAuth = activePwaAuth;
+      } else if (session.pwaAuth) {
+        delete session.pwaAuth;
+      }
 
       const clientIp = getClientIp(req);
 
@@ -439,7 +552,9 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
               if (vpnResult.blocked) {
                 // New accounts can never hold a pack, so sign-ups through a VPN stay blocked.
                 if (isNewUser || !user || !(await canBypassVpn(db, user.id))) {
-                  return res.redirect("/auth?error=vpn");
+                  return activePwaAuth
+                    ? sendPwaErrorPage(res, "vpn", 403)
+                    : res.redirect("/auth?error=vpn");
                 }
                 vpnAllowedByPack = true;
                 log(
@@ -519,6 +634,9 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
           if (!isBypassed) {
             const ipCheckResult = await ipCheck.checkAndRecordIp(clientIp, userData.id, user.id);
             if (!ipCheckResult.allowed) {
+              if (activePwaAuth) {
+                return sendPwaErrorPage(res, "user_banned", 403);
+              }
               const bannedUser = await db.user.findUnique({
                 where: { id: user.id },
                 select: {
@@ -540,7 +658,10 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
           }
         }
 
-        await authz.regenerateSession(authReq, ["desktopAuth"]);
+        await authz.regenerateSession(
+          authReq,
+          activePwaAuth ? PRESERVED_AUTH_FLOW_SESSION_KEYS : ["desktopAuth"]
+        );
 
         const currentSession = req.session as unknown as DiscordSession;
         if (user.twoFactorEnabled) {
@@ -551,7 +672,8 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
             username: user.username,
             email: user.email,
           };
-          return res.redirect("/auth/2fa");
+          await saveSession(req);
+          return res.redirect(activePwaAuth ? "/auth/pwa/2fa" : "/auth/2fa");
         }
 
         currentSession.userinfo = {
@@ -566,6 +688,9 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
 
         const banRecord = await authz.getFreshSessionUserRecord(authReq);
         if (authz.isUserBanned(banRecord)) {
+          if (activePwaAuth) {
+            return sendPwaErrorPage(res, "user_banned", 403);
+          }
           return authz.denyBannedRequest(req, res, banRecord);
         }
 
@@ -573,9 +698,9 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
           throw new Error("Skyport account not provisioned");
         }
 
-        const panelData = await fetchSkyportPanelData(skyportId);
-        currentSession.skyport = panelData.attributes as unknown as PanelUserInfo;
-        currentSession.pterodactyl = panelData.attributes as unknown as PanelUserInfo;
+        const panelAttributes = await fetchSkyportPanelAttributes(skyportId);
+        currentSession.skyport = panelAttributes;
+        currentSession.pterodactyl = panelAttributes;
 
         await addDiscordServerMember(userData.id, tokenData.access_token, userData.username);
 
@@ -588,7 +713,8 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
           `**${user.username}** (${user.email}) logged in with Discord${isNewUser ? " (new account)" : ""}\nDiscord: \`${userData.username}\` (\`${userData.id}\`)\nIP: \`${clientIp || "unknown"}\``
         );
 
-        return res.redirect("/dashboard");
+        await saveSession(req);
+        return res.redirect(activePwaAuth ? "/auth/pwa/complete" : "/dashboard");
       } catch (error: unknown) {
         console.error("Discord authentication failed:", error);
 

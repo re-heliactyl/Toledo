@@ -24,6 +24,7 @@ export const resetRequestRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1
 export const resetConsumeRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 10 });
 export const magicLinkRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 5 });
 export const magicLoginRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 10 });
+export const pwaAuthExchangeRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 120 });
 export const adminWriteRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 30 });
 export const financialRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 20 });
 export const preferenceWriteRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 30 });
@@ -38,6 +39,7 @@ export default {
   resetConsumeRateLimit,
   magicLinkRateLimit,
   magicLoginRateLimit,
+  pwaAuthExchangeRateLimit,
   adminWriteRateLimit,
   financialRateLimit,
   preferenceWriteRateLimit,

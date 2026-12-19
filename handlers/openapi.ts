@@ -43,6 +43,12 @@
  export type RouteQuery = NonNullable<RouteConfig['request']>['query'];
  export type RequestContentType = 'application/json' | 'application/x-www-form-urlencoded' | 'multipart/form-data' | 'text/plain';
  
+ export interface AdditionalResponseDefinition {
+   description: string;
+   schema?: z.ZodType;
+   contentType?: 'application/json' | 'text/plain' | 'text/html' | 'application/octet-stream' | 'text/event-stream';
+ }
+
  export interface EndpointDefinition {
    method: HttpMethod;
    path: string;
@@ -56,6 +62,7 @@
    successStatus?: 200 | 201 | 204 | 302;
    successSchema?: z.ZodType;
    successContentType?: 'application/json' | 'text/plain' | 'text/html' | 'application/octet-stream' | 'text/event-stream';
+   additionalResponses?: Record<number, AdditionalResponseDefinition>;
    security?: SecuritySchemeType;
  }
 
@@ -349,8 +356,30 @@
    { method: 'get', path: '/api/v5/app/latest', tag: 'API v5', summary: 'Get latest desktop app release info' },
 
    // --- Auth (Discord, Passkeys, Password) ---
-   { method: 'get', path: '/auth/discord/login', tag: 'Auth', summary: 'Initiate Discord OAuth2 login redirect', successStatus: 302 },
-   { method: 'get', path: '/auth/discord/callback', tag: 'Auth', summary: 'Handle Discord OAuth2 callback and establish session', query: schemas.discordCallbackQuery, successStatus: 302 },
+  { method: 'get', path: '/auth/discord/login', tag: 'Auth', summary: 'Initiate Discord OAuth2 login redirect (with optional standalone PWA PKCE handoff)', query: schemas.discordLoginQuery, successStatus: 302 },
+  { method: 'get', path: '/auth/discord/callback', tag: 'Auth', summary: 'Handle Discord OAuth2 callback and establish session', query: schemas.discordCallbackQuery, successStatus: 302 },
+  { method: 'get', path: '/auth/pwa/2fa', tag: 'Auth', summary: 'Render 2FA prompt for standalone PWA Discord handoff', successContentType: 'text/html' },
+  { method: 'get', path: '/auth/pwa/complete', tag: 'Auth', summary: 'Render explicit standalone PWA Discord sign-in consent page', successContentType: 'text/html' },
+  { method: 'post', path: '/auth/pwa/complete', tag: 'Auth', summary: 'Confirm standalone PWA Discord sign-in and authorize PKCE exchange', body: schemas.pwaAuthConsent, bodyContentType: ['application/json', 'application/x-www-form-urlencoded'], successContentType: 'text/html' },
+  {
+    method: 'post',
+    path: '/api/v5/auth/pwa/exchange',
+    tag: 'Auth',
+    summary: 'Poll and exchange a standalone PWA PKCE verifier for an authenticated session',
+    body: schemas.pwaAuthExchange,
+    bodyRequired: true,
+    successSchema: schemas.pwaAuthExchangeResponse,
+    additionalResponses: {
+      202: {
+        description: 'Authorization pending user approval in browser',
+        schema: schemas.pwaAuthExchangePendingResponse,
+      },
+      410: {
+        description: 'Authorization session expired or already consumed',
+        schema: schemas.pwaAuthExchangeExpiredResponse,
+      },
+    },
+  },
    { method: 'post', path: '/auth/discord/refresh', tag: 'Auth', summary: 'Refresh Discord OAuth2 tokens and guild roles', security: 'sessionAuth' },
    { method: 'post', path: '/api/passkey/registration-options', tag: 'Passkeys', summary: 'Generate WebAuthn passkey registration options', body: schemas.passkeyRegistration, security: 'sessionAuth' },
    { method: 'get', path: '/api/password', tag: 'Auth', summary: 'Get current SFTP/panel password status', security: 'sessionAuth' },
@@ -556,6 +585,21 @@
          [mediaType]: { schema }
        }
      };
+   }
+
+   if (ep.additionalResponses) {
+     for (const [code, def] of Object.entries(ep.additionalResponses)) {
+       const statusCode = Number(code);
+       const mediaType = def.contentType || 'application/json';
+       responses[statusCode] = def.schema
+         ? {
+             description: def.description,
+             content: {
+               [mediaType]: { schema: def.schema },
+             },
+           }
+         : { description: def.description };
+     }
    }
  
    registry.registerPath({
