@@ -163,6 +163,31 @@ export function getIpv6Subnet64(ip: string): Ipv6Subnet64 | null {
 }
 
 /**
+ * Derive a privacy-preserving, dual-stack canonical match key for an IP address:
+ * - IPv4 addresses keep their normalized /32 string.
+ * - Special IPv6 addresses (loopback, unspecified, link-local) keep their full expanded form.
+ * - Standard IPv6 addresses collapse to their /64 subnet prefix (RFC 4941 / SLAAC).
+ * - Invalid or empty values return null.
+ */
+export function getIpMatchKey(ipAddress: string | string[] | null | undefined): string | null {
+  const normalized = normalizeIp(ipAddress);
+  if (!normalized) return null;
+
+  const version = net.isIP(normalized);
+  if (version === 4) {
+    return normalized;
+  }
+  if (version === 6) {
+    if (isSpecialIpv6(normalized)) {
+      return expandIpv6(normalized);
+    }
+    const subnet = getIpv6Subnet64(normalized);
+    return subnet ? `${subnet.expandedPrefix}:/64` : expandIpv6(normalized);
+  }
+  return null;
+}
+
+/**
  * Check if two IP addresses are equivalent:
  * - Equal IPv4 addresses
  * - Equal IPv6 addresses
@@ -172,26 +197,9 @@ export function areIpsEquivalent(
   ip1: string | string[] | null | undefined,
   ip2: string | string[] | null | undefined,
 ): boolean {
-  const n1 = normalizeIp(ip1);
-  const n2 = normalizeIp(ip2);
-  if (!n1 || !n2) return false;
-  if (n1 === n2) return true;
-
-  const v1 = net.isIP(n1);
-  const v2 = net.isIP(n2);
-  if (v1 === 6 && v2 === 6) {
-    // Special addresses (loopback, link-local) must never be grouped by /64
-    if (isSpecialIpv6(n1) || isSpecialIpv6(n2)) {
-      return expandIpv6(n1) === expandIpv6(n2);
-    }
-    const s1 = getIpv6Subnet64(n1);
-    const s2 = getIpv6Subnet64(n2);
-    if (s1 && s2 && s1.expandedPrefix === s2.expandedPrefix) {
-      return true;
-    }
-  }
-
-  return false;
+  const k1 = getIpMatchKey(ip1);
+  const k2 = getIpMatchKey(ip2);
+  return Boolean(k1 && k2 && k1 === k2);
 }
 
 /**
