@@ -727,6 +727,8 @@ async function testAdsExemptions(): Promise<void> {
       { id: "auto_u", email: "auto@t.dev", username: "auto_u", password: "x" },
       { id: "exp_u", email: "exp@t.dev", username: "exp_u", password: "x" },
       { id: "staff_u", email: "staff@t.dev", username: "staff_u", password: "x" },
+      { id: "rbac_admin_u", email: "rbac@t.dev", username: "rbac_admin_u", password: "x" },
+      { id: "member_u", email: "member@t.dev", username: "member_u", password: "x" },
       { id: "manual_vip", email: "vip@t.dev", username: "manual_vip", password: "x" },
     ],
   });
@@ -747,6 +749,14 @@ async function testAdsExemptions(): Promise<void> {
     data: { name: "Staff", permissions: JSON.stringify(["admin.tickets.view"]) },
   });
   await db.userRole.create({ data: { userId: "staff_u", roleId: staffRole.id } });
+  const modRole = await db.role.create({
+    data: { name: "Moderator", permissions: JSON.stringify(["admin.servers.view"]) },
+  });
+  await db.userRole.create({ data: { userId: "rbac_admin_u", roleId: modRole.id } });
+  const memberRole = await db.role.create({
+    data: { name: "Member", permissions: JSON.stringify(["tickets.create"]) },
+  });
+  await db.userRole.create({ data: { userId: "member_u", roleId: memberRole.id } });
 
   const exDb = db as unknown as AdsExemptionDb;
   assert.deepEqual(await resolveUserAdStatus(exDb, "free_u", { config: cfg }), {
@@ -777,9 +787,63 @@ async function testAdsExemptions(): Promise<void> {
     adFree: true,
     adFreeReason: "role",
   });
+  assert.deepEqual(await resolveUserAdStatus(exDb, "rbac_admin_u", { config: cfg }), {
+    adFree: true,
+    adFreeReason: "role",
+  });
+  assert.deepEqual(await resolveUserAdStatus(exDb, "member_u", { config: cfg }), {
+    adFree: false,
+    adFreeReason: null,
+  });
   assert.deepEqual(await resolveUserAdStatus(exDb, "manual_vip", { config: cfg }), {
     adFree: true,
     adFreeReason: "manual",
+  });
+
+  // RBAC admin.* permissions match when only "admin" is listed (mirrors authz.requireAdmin).
+  const adminOnlyCfg = {
+    ...cfg,
+    exemptions: { ...cfg.exemptions, exemptRoles: ["admin"] },
+  };
+  assert.deepEqual(await resolveUserAdStatus(exDb, "rbac_admin_u", { config: adminOnlyCfg }), {
+    adFree: true,
+    adFreeReason: "role",
+  });
+
+  // Root admin aliases ("Super Admin", "administrator") are recognized.
+  const superAdminCfg = {
+    ...cfg,
+    exemptions: { ...cfg.exemptions, exemptRoles: ["Super Admin"] },
+  };
+  assert.deepEqual(
+    await resolveUserAdStatus(exDb, "free_u", { config: superAdminCfg, isRootAdmin: true }),
+    { adFree: true, adFreeReason: "role" },
+  );
+  const administratorCfg = {
+    ...cfg,
+    exemptions: { ...cfg.exemptions, exemptRoles: ["administrator"] },
+  };
+  assert.deepEqual(
+    await resolveUserAdStatus(exDb, "free_u", { config: administratorCfg, isRootAdmin: true }),
+    { adFree: true, adFreeReason: "role" },
+  );
+
+  // Explicit empty exempt_roles disables role-based exemption while keeping pack exemptions.
+  const noRoleExemptCfg = {
+    ...cfg,
+    exemptions: { ...cfg.exemptions, exemptRoles: [] },
+  };
+  assert.deepEqual(
+    await resolveUserAdStatus(exDb, "free_u", { config: noRoleExemptCfg, isRootAdmin: true }),
+    { adFree: false, adFreeReason: null },
+  );
+  assert.deepEqual(await resolveUserAdStatus(exDb, "up_u", { config: noRoleExemptCfg }), {
+    adFree: true,
+    adFreeReason: "upgraded_pack",
+  });
+  assert.deepEqual(await resolveUserAdStatus(exDb, "god_u", { config: noRoleExemptCfg }), {
+    adFree: true,
+    adFreeReason: "god_pack",
   });
 }
 
@@ -853,6 +917,48 @@ async function testLootLabsFlow(): Promise<void> {
     const cfgText = await cfgRes.text();
     assert.equal(cfgText.includes(secrets.apiToken), false);
     assert.equal(cfgText.includes(secrets.postbackSecret), false);
+
+    // 1b. Authenticated /api/ads/config resolves adFree for RBAC admin, God Pack, and Upgraded Pack
+    await db.user.createMany({
+      data: [
+        { id: "cfg_admin", email: "ca@t.dev", username: "cfg_admin", password: "x" },
+        { id: "cfg_god", email: "cg@t.dev", username: "cfg_god", password: "x" },
+        { id: "cfg_up", email: "cu@t.dev", username: "cfg_up", password: "x" },
+      ],
+    });
+    const cfgAdminRole = await db.role.create({
+      data: { name: "Staff", permissions: JSON.stringify(["admin.servers.view"]) },
+    });
+    await db.userRole.create({ data: { userId: "cfg_admin", roleId: cfgAdminRole.id } });
+    await db.userPack.createMany({
+      data: [
+        { userId: "cfg_god", type: "god_pack", status: "active", expiresAt: new Date(Date.now() + DAY_MS) },
+        { userId: "cfg_up", type: "upgraded_pack", status: "active", expiresAt: new Date(Date.now() + DAY_MS) },
+      ],
+    });
+    for (const [uid, expectedReason] of [
+      ["cfg_admin", "role"],
+      ["cfg_god", "god_pack"],
+      ["cfg_up", "upgraded_pack"],
+      ["u1", null],
+    ] as const) {
+      const res = await fetch(`${base}/api/ads/config`, {
+        headers: { "x-test-user": uid },
+      });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        adFree: boolean;
+        adFreeReason: string | null;
+        antiAdblock: { enabled: boolean; blockServersIfAdblock: boolean; pauseAfkEarning: boolean };
+      };
+      assert.equal(body.adFree, expectedReason !== null);
+      assert.equal(body.adFreeReason, expectedReason);
+      if (expectedReason !== null) {
+        assert.equal(body.antiAdblock.enabled, false);
+        assert.equal(body.antiAdblock.blockServersIfAdblock, false);
+        assert.equal(body.antiAdblock.pauseAfkEarning, false);
+      }
+    }
 
     const statusRes = await fetch(`${base}/api/ads/lootlabs/status`, {
       headers: { "x-test-user": "u1" },
@@ -1358,16 +1464,30 @@ async function testAfkAntiAdblock(): Promise<void> {
     data: [
       { id: "free_afk", email: "fa@t.dev", username: "free_afk", password: "x", coins: 0 },
       { id: "god_afk", email: "ga@t.dev", username: "god_afk", password: "x", coins: 0 },
+      { id: "up_afk", email: "ua@t.dev", username: "up_afk", password: "x", coins: 0 },
+      { id: "rbac_afk", email: "ra@t.dev", username: "rbac_afk", password: "x", coins: 0 },
     ],
   });
-  await db.userPack.create({
-    data: {
-      userId: "god_afk",
-      type: "god_pack",
-      status: "active",
-      expiresAt: new Date(Date.now() + DAY_MS),
-    },
+  await db.userPack.createMany({
+    data: [
+      {
+        userId: "god_afk",
+        type: "god_pack",
+        status: "active",
+        expiresAt: new Date(Date.now() + DAY_MS),
+      },
+      {
+        userId: "up_afk",
+        type: "upgraded_pack",
+        status: "active",
+        expiresAt: new Date(Date.now() + DAY_MS),
+      },
+    ],
   });
+  const afkAdminRole = await db.role.create({
+    data: { name: "Admin", permissions: JSON.stringify(["admin.overview.view"]) },
+  });
+  await db.userRole.create({ data: { userId: "rbac_afk", roleId: afkAdminRole.id } });
 
   storeModule.load(
     app as unknown as Parameters<typeof storeModule.load>[0],
@@ -1433,14 +1553,19 @@ async function testAfkAntiAdblock(): Promise<void> {
     await manager.processReward("free_afk", freeSession.ws);
     assert.equal((await db.user.findUnique({ where: { id: "free_afk" } }))?.coins, 1);
 
-    // 4. God Pack user bypasses ad verification completely
-    const godConn = await connectWs("god_afk");
-    await wait(80);
+    // 4. God Pack, Upgraded Pack & RBAC admin users bypass ad verification completely
+    for (const exemptUserId of ["god_afk", "up_afk", "rbac_afk"]) {
+      const conn = await connectWs(exemptUserId);
+      await wait(80);
+      const session = manager.sessions.get(exemptUserId);
+      assert.ok(session);
+      await manager.processReward(exemptUserId, session.ws);
+      assert.ok(((await db.user.findUnique({ where: { id: exemptUserId } }))?.coins ?? 0) >= 1);
+      assert.equal(conn.messages.some((m) => m.type === "afk_paused"), false);
+    }
+
     const godSession = manager.sessions.get("god_afk");
     assert.ok(godSession);
-    await manager.processReward("god_afk", godSession.ws);
-    assert.ok(((await db.user.findUnique({ where: { id: "god_afk" } }))?.coins ?? 0) >= 1);
-    assert.equal(godConn.messages.some((m) => m.type === "afk_paused"), false);
 
     // Losing an exemption after connection must activate anti-adblock checks.
     const godPacks = await db.userPack.findMany({
@@ -1460,7 +1585,10 @@ async function testAfkAntiAdblock(): Promise<void> {
       coinsBeforeExpiration,
     );
     await wait(50);
-    assert.ok(godConn.messages.some((m) => m.type === "afk_paused"));
+    assert.ok(
+      ((await db.user.findUnique({ where: { id: "god_afk" } }))?.coins ?? 0) === coinsBeforeExpiration,
+    );
+    assert.equal(godSession.adBlockPaused, true);
   } finally {
     for (const uid of [...manager.sessions.keys()]) manager.cleanup(uid);
     server.close();

@@ -97,6 +97,23 @@ function parseRolePermissions(raw: string | string[] | null | undefined): string
   }
 }
 
+const ADMIN_ROLE_ALIASES = new Set([
+  "admin",
+  "staff",
+  "super admin",
+  "superadmin",
+  "administrator",
+]);
+
+function hasAdminRoleExemption(normalizedRoles: ReadonlySet<string>): boolean {
+  for (const alias of ADMIN_ROLE_ALIASES) {
+    if (normalizedRoles.has(alias)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function matchesExemptRole(
   user: AdsExemptionUserRecord | null,
   exemptRoles: readonly string[],
@@ -104,8 +121,9 @@ function matchesExemptRole(
 ): boolean {
   if (exemptRoles.length === 0) return false;
   const normalizedRoles = new Set(exemptRoles.map((r) => r.trim().toLowerCase()).filter(Boolean));
+  const adminRoleExempt = hasAdminRoleExemption(normalizedRoles);
 
-  if (isRootAdmin && (normalizedRoles.has("admin") || normalizedRoles.has("staff"))) {
+  if (isRootAdmin && adminRoleExempt) {
     return true;
   }
 
@@ -116,18 +134,11 @@ function matchesExemptRole(
       return true;
     }
 
-    const perms = parseRolePermissions(entry.role?.permissions);
-    if (
-      normalizedRoles.has("admin") &&
-      perms.some((p) => p === "*" || p === "admin.access")
-    ) {
-      return true;
-    }
-    if (
-      normalizedRoles.has("staff") &&
-      perms.some((p) => p === "*" || p === "admin.access" || p.startsWith("admin."))
-    ) {
-      return true;
+    if (adminRoleExempt) {
+      const perms = parseRolePermissions(entry.role?.permissions);
+      if (perms.some((p) => p === "*" || p === "admin.access" || p.startsWith("admin."))) {
+        return true;
+      }
     }
   }
 

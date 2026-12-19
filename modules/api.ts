@@ -14,7 +14,8 @@ import cache from "../handlers/cache.ts";
 import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
 import { getErrorMessage } from "../handlers/errors.ts";
 import { getPerkFlags } from "../handlers/packPerks.ts";
-import { getAdsConfig } from "../handlers/adsConfig.ts";
+import { getAdsConfig, type UserAdStatus } from "../handlers/adsConfig.ts";
+import { resolveUserAdStatus, type AdsExemptionDb } from "../handlers/adsExemption.ts";
 import { getPromoBannersConfig, getReferralConfig } from "../handlers/promoConfig.ts";
 import { isStakingEnabled } from "../handlers/stakingConfig.ts";
 import { isTicketsEnabled } from "../handlers/ticketsConfig.ts";
@@ -417,6 +418,18 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
       const twoFactorEnabled = user?.twoFactorEnabled || false;
       const banned = user?.isBanned === true;
       const userPerms = await authz.getUserPermissions(authReq);
+      const adsConfig = getAdsConfig();
+      let adStatus: UserAdStatus = { adFree: false, adFreeReason: null };
+      if (!twoFactorPending && adsConfig.enabled) {
+        adStatus = await resolveUserAdStatus(
+          db as unknown as AdsExemptionDb,
+          userId,
+          {
+            config: adsConfig,
+            isRootAdmin: userPerms.isRootAdmin,
+          },
+        ).catch(() => ({ adFree: false, adFreeReason: null }));
+      }
 
       // Return authentication state
       return res.json({
@@ -425,9 +438,11 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         twoFactorEnabled,
         banned,
         ban: banned ? authz.buildBanPayload(user as unknown as Parameters<typeof authz.buildBanPayload>[0]) : null,
-        admin: await authz.getAdminStatus(authReq),
+        admin: userPerms.isRootAdmin,
         permissions: userPerms.permissions,
         roles: userPerms.roles,
+        adFree: adStatus.adFree,
+        adFreeReason: adStatus.adFreeReason,
         site_name: settings.website?.name || "Heliactyl",
         user: {
           id: userData.id,

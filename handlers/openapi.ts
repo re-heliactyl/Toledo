@@ -329,7 +329,7 @@
    { method: 'post', path: '/api/v5/server/control', tag: 'API v5', summary: 'Send power command to server', body: schemas.apiV5ServerControl, security: 'apiKeyAuth' },
    { method: 'post', path: '/api/v5/server/allocation/add', tag: 'API v5', summary: 'Allocate additional IP/port to server', body: schemas.apiV5ServerInfo, security: 'apiKeyAuth' },
    { method: 'post', path: '/api/v5/server/delete', tag: 'API v5', summary: 'Delete server through API', body: schemas.apiV5ServerInfo, security: 'apiKeyAuth' },
-   { method: 'get', path: '/api/v5/state', tag: 'API v5', summary: 'Get Toledo platform state and health' },
+   { method: 'get', path: '/api/v5/state', tag: 'API v5', summary: 'Get Toledo platform state and health', successSchema: schemas.apiV5StateResponse },
    { method: 'get', path: '/api/v5/init', tag: 'API v5', summary: 'Get initial dashboard bootstrap payload for authenticated user', security: 'sessionAuth' },
 
    // --- AFK for client apps ---

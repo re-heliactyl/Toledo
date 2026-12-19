@@ -2020,6 +2020,27 @@ export const schemas = {
 
   adsSlotConfigResponse: adsSlotConfigSchema,
 
+  apiV5StateResponse: z
+    .object({
+      authenticated: z.boolean(),
+      twoFactorPending: z.boolean(),
+      twoFactorEnabled: z.boolean(),
+      banned: z.boolean(),
+      ban: z.unknown().nullable(),
+      admin: z.boolean(),
+      permissions: z.array(z.string()),
+      roles: z.array(z.unknown()),
+      adFree: z.boolean(),
+      adFreeReason: z.enum(AD_FREE_REASONS).nullable(),
+      site_name: z.string(),
+      user: z.object({
+        id: z.string(),
+        username: z.string(),
+        email: z.string(),
+      }),
+    })
+    .catchall(z.unknown()),
+
   adsConfigResponse: z.object({
     enabled: z.boolean(),
     enabledOnPwa: z.boolean(),

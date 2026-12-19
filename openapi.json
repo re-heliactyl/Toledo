@@ -4097,6 +4097,90 @@
           "desktopOnly"
         ]
       },
+      "apiV5StateResponse": {
+        "type": "object",
+        "properties": {
+          "authenticated": {
+            "type": "boolean"
+          },
+          "twoFactorPending": {
+            "type": "boolean"
+          },
+          "twoFactorEnabled": {
+            "type": "boolean"
+          },
+          "banned": {
+            "type": "boolean"
+          },
+          "ban": {},
+          "admin": {
+            "type": "boolean"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "roles": {
+            "type": "array",
+            "items": {}
+          },
+          "adFree": {
+            "type": "boolean"
+          },
+          "adFreeReason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "god_pack",
+              "upgraded_pack",
+              "auto_renew",
+              "role",
+              "manual",
+              null
+            ]
+          },
+          "site_name": {
+            "type": "string"
+          },
+          "user": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "username": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "username",
+              "email"
+            ]
+          }
+        },
+        "required": [
+          "authenticated",
+          "twoFactorPending",
+          "twoFactorEnabled",
+          "banned",
+          "admin",
+          "permissions",
+          "roles",
+          "adFree",
+          "adFreeReason",
+          "site_name",
+          "user"
+        ],
+        "additionalProperties": {}
+      },
       "adsConfigResponse": {
         "type": "object",
         "properties": {
@@ -17957,10 +18041,85 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "success": {
+                    "authenticated": {
                       "type": "boolean"
+                    },
+                    "twoFactorPending": {
+                      "type": "boolean"
+                    },
+                    "twoFactorEnabled": {
+                      "type": "boolean"
+                    },
+                    "banned": {
+                      "type": "boolean"
+                    },
+                    "ban": {},
+                    "admin": {
+                      "type": "boolean"
+                    },
+                    "permissions": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "roles": {
+                      "type": "array",
+                      "items": {}
+                    },
+                    "adFree": {
+                      "type": "boolean"
+                    },
+                    "adFreeReason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "enum": [
+                        "god_pack",
+                        "upgraded_pack",
+                        "auto_renew",
+                        "role",
+                        "manual",
+                        null
+                      ]
+                    },
+                    "site_name": {
+                      "type": "string"
+                    },
+                    "user": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "username": {
+                          "type": "string"
+                        },
+                        "email": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "username",
+                        "email"
+                      ]
                     }
                   },
+                  "required": [
+                    "authenticated",
+                    "twoFactorPending",
+                    "twoFactorEnabled",
+                    "banned",
+                    "admin",
+                    "permissions",
+                    "roles",
+                    "adFree",
+                    "adFreeReason",
+                    "site_name",
+                    "user"
+                  ],
                   "additionalProperties": {}
                 }
               }
