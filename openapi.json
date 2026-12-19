@@ -43,6 +43,9 @@
           "staking": {
             "type": "boolean"
           },
+          "tickets": {
+            "type": "boolean"
+          },
           "desktopApp": {
             "type": "boolean"
           },
@@ -66,6 +69,7 @@
           "coinTransfer",
           "boosts",
           "staking",
+          "tickets",
           "desktopApp",
           "christmasEffects",
           "adventCalendar",
@@ -111,6 +115,9 @@
               "staking": {
                 "type": "boolean"
               },
+              "tickets": {
+                "type": "boolean"
+              },
               "desktopApp": {
                 "type": "boolean"
               },
@@ -134,6 +141,7 @@
               "coinTransfer",
               "boosts",
               "staking",
+              "tickets",
               "desktopApp",
               "christmasEffects",
               "adventCalendar",
@@ -2039,6 +2047,70 @@
         },
         "required": [
           "enabled"
+        ]
+      },
+      "ticketsConfigUpdate": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ]
+      },
+      "ticketsConfigResponse": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "openTicketsCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "closedTicketsCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "totalTicketsCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "enabled",
+          "openTicketsCount",
+          "closedTicketsCount",
+          "totalTicketsCount"
+        ]
+      },
+      "ticketsConfigUpdateResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "config": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "enabled"
+            ]
+          }
+        },
+        "required": [
+          "success",
+          "enabled",
+          "config"
         ]
       },
       "passkeyRegistration": {
@@ -16485,6 +16557,149 @@
         }
       }
     },
+    "/api/admin/tickets/config": {
+      "get": {
+        "summary": "Get support tickets enabled status and ticket counts",
+        "tags": [
+          "Support"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "openTicketsCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "closedTicketsCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "totalTicketsCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "openTicketsCount",
+                    "closedTicketsCount",
+                    "totalTicketsCount"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      },
+      "patch": {
+        "summary": "Enable or disable the support tickets system",
+        "tags": [
+          "Support"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "enabled"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "config": {
+                      "type": "object",
+                      "properties": {
+                        "enabled": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "enabled"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "enabled",
+                    "config"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
     "/api/tickets": {
       "get": {
         "summary": "List tickets for current user",
@@ -19478,6 +19693,9 @@
                         "staking": {
                           "type": "boolean"
                         },
+                        "tickets": {
+                          "type": "boolean"
+                        },
                         "desktopApp": {
                           "type": "boolean"
                         },
@@ -19501,6 +19719,7 @@
                         "coinTransfer",
                         "boosts",
                         "staking",
+                        "tickets",
                         "desktopApp",
                         "christmasEffects",
                         "adventCalendar",

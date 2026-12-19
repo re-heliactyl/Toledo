@@ -309,6 +309,8 @@
    { method: 'post', path: '/api/user/sessions/revoke-others', tag: 'Sessions', summary: 'Disconnect all other sessions', security: 'sessionAuth' },
  
    // --- Support Tickets ---
+   { method: 'get', path: '/api/admin/tickets/config', tag: 'Support', summary: 'Get support tickets enabled status and ticket counts', security: 'sessionAuth', successSchema: schemas.ticketsConfigResponse },
+   { method: 'patch', path: '/api/admin/tickets/config', tag: 'Support', summary: 'Enable or disable the support tickets system', body: schemas.ticketsConfigUpdate, bodyRequired: true, security: 'sessionAuth', successSchema: schemas.ticketsConfigUpdateResponse },
    { method: 'get', path: '/api/tickets', tag: 'Support', summary: 'List tickets for current user', query: schemas.ticketListQuery, security: 'sessionAuth' },
    { method: 'post', path: '/api/tickets', tag: 'Support', summary: 'Create new support ticket', body: schemas.ticketCreate, security: 'sessionAuth' },
    { method: 'get', path: '/api/tickets/{id}', tag: 'Support', summary: 'Get ticket thread and messages', params: schemas.stringIdParam, security: 'sessionAuth' },

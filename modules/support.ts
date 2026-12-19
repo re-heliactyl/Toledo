@@ -8,6 +8,8 @@ import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.
 import log from "../handlers/log.ts";
 import { skyport } from "../handlers/skyportRuntime.ts";
 import { getSuspendedServerIdSet, type SuspensionDb } from "../handlers/suspensions.ts";
+import { adminWriteRateLimit } from "../handlers/rateLimit.ts";
+import { getTicketsConfig, setTicketsConfig, isTicketsEnabled } from "../handlers/ticketsConfig.ts";
 import { sendTicketReplyDM } from "./auth_discord.ts";
 
 const settings = loadConfig("./config.toml");
@@ -116,6 +118,10 @@ interface PackagesConfig {
   list?: Record<string, PackageResources>;
 }
 
+interface SupportAppLocals {
+  invalidatePublicSettingsCache?: () => void;
+}
+
 /**
  * Send a ticket notification to the dedicated ticket webhook if configured,
  * otherwise fall back to the main logging webhook.
@@ -195,6 +201,87 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
     return authz.getAdminStatus(req as unknown as AuthzRequest);
   }
 
+  function sendTicketsDisabled(res: Response): Response {
+    return res.status(403).json({
+      error: "Support tickets are currently disabled by the administrator",
+      code: "TICKETS_DISABLED",
+    });
+  }
+
+  // Get tickets config and counts (admin only)
+  app.get(
+    "/api/admin/tickets/config",
+    validate(schemas.emptyPayload, "query"),
+    async (req: Request, res: Response) => {
+      try {
+        const authReq = req as unknown as AuthzRequest;
+        if (!(await authz.hasPermission(authReq, "admin.settings.manage"))) {
+          return res.status(403).json({ error: "Forbidden" });
+        }
+
+        const [config, tickets] = await Promise.all([
+          getTicketsConfig(db),
+          db.ticket.findMany({ select: { status: true } }),
+        ]);
+
+        const openTicketsCount = tickets.filter((t) => t.status === "open").length;
+        const closedTicketsCount = tickets.filter((t) => t.status === "closed").length;
+
+        return res.json({
+          enabled: config.enabled,
+          openTicketsCount,
+          closedTicketsCount,
+          totalTicketsCount: tickets.length,
+        });
+      } catch (error: unknown) {
+        console.error("Error fetching tickets config:", error);
+        return res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
+
+  // Enable/disable support tickets (admin only)
+  app.patch(
+    "/api/admin/tickets/config",
+    adminWriteRateLimit,
+    validate(schemas.ticketsConfigUpdate),
+    async (req: Request, res: Response) => {
+      try {
+        const authReq = req as unknown as AuthzRequest;
+        if (!(await authz.hasPermission(authReq, "admin.settings.manage"))) {
+          return res.status(403).json({ error: "Forbidden" });
+        }
+
+        const { enabled } = req.body as { enabled: boolean };
+        const previous = await getTicketsConfig(db);
+        const updatedConfig = await setTicketsConfig(db, { enabled });
+
+        const locals = app.locals as SupportAppLocals | undefined;
+        if (typeof locals?.invalidatePublicSettingsCache === "function") {
+          locals.invalidatePublicSettingsCache();
+        }
+
+        if (previous.enabled !== updatedConfig.enabled) {
+          const actor = authz.getSessionUser(authReq)?.username || "Admin";
+          if (updatedConfig.enabled) {
+            log("tickets enabled", `${actor} enabled the support ticket system.`);
+          } else {
+            log("tickets disabled", `${actor} disabled the support ticket system.`);
+          }
+        }
+
+        return res.json({
+          success: true,
+          enabled: updatedConfig.enabled,
+          config: updatedConfig,
+        });
+      } catch (error: unknown) {
+        console.error("Error updating tickets config:", error);
+        return res.status(500).json({ error: "Internal server error" });
+      }
+    },
+  );
+
   // Get ticket statistics (admin only)
   app.get(
     "/api/tickets/stats",
@@ -246,6 +333,10 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       if (!authz.hasUserSession(authReq)) return res.status(401).json({ error: "Unauthorized" });
       const sessionUser = authz.getSessionUser(authReq);
       if (!sessionUser) return res.status(401).json({ error: "Unauthorized" });
+
+      if (!(await isTicketsEnabled(db)) && !(await checkAdmin(req, res, settings, db))) {
+        return sendTicketsDisabled(res);
+      }
 
       try {
         const userTickets = await db.ticket.findMany({
@@ -402,6 +493,10 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
     if (!sessionUser) return res.status(401).json({ error: "Unauthorized" });
     const userId = String(sessionUser.id);
 
+    if (!(await isTicketsEnabled(db))) {
+      return sendTicketsDisabled(res);
+    }
+
     try {
       const { subject, description, priority, category } = req.body as {
         subject: string;
@@ -525,6 +620,10 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       const sessionUser = authz.getSessionUser(authReq);
       if (!sessionUser) return res.status(401).json({ error: "Unauthorized" });
 
+      if (!(await isTicketsEnabled(db)) && !(await checkAdmin(req, res, settings, db))) {
+        return sendTicketsDisabled(res);
+      }
+
       try {
         const { page, perPage } = getPaginationParams(req.query as Record<string, unknown>);
         const userTickets = await db.ticket.findMany({
@@ -558,6 +657,11 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       if (!sessionUser) return res.status(401).json({ error: "Unauthorized" });
 
       try {
+        const isAdmin = await checkAdmin(req, res, settings, db);
+        if (!(await isTicketsEnabled(db)) && !isAdmin) {
+          return sendTicketsDisabled(res);
+        }
+
         const ticket = await db.ticket.findUnique({
           where: { id: String(req.params.id) },
           include: { messages: { orderBy: { createdAt: "asc" } } },
@@ -568,7 +672,6 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         }
 
         // Check if user owns ticket or is admin
-        const isAdmin = await checkAdmin(req, res, settings, db);
         if (ticket.userId !== String(sessionUser.id) && !isAdmin) {
           return res.status(403).json({ error: "Unauthorized" });
         }
@@ -602,6 +705,11 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       const sessionUserId = String(sessionUser.id);
 
       try {
+        const isAdmin = await checkAdmin(req, res, settings, db);
+        if (!(await isTicketsEnabled(db)) && !isAdmin) {
+          return sendTicketsDisabled(res);
+        }
+
         const { content } = req.body as { content: string };
 
         const ticket = await db.ticket.findUnique({
@@ -611,8 +719,6 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         if (!ticket) {
           return res.status(404).json({ error: "Ticket not found" });
         }
-
-        const isAdmin = await checkAdmin(req, res, settings, db);
 
         // Check if user owns ticket or is admin
         if (ticket.userId !== sessionUserId && !isAdmin) {
@@ -715,6 +821,11 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       const sessionUserId = String(sessionUser.id);
 
       try {
+        const isAdmin = await checkAdmin(req, res, settings, db);
+        if (!(await isTicketsEnabled(db)) && !isAdmin) {
+          return sendTicketsDisabled(res);
+        }
+
         const { status } = req.body as { status: string };
 
         const ticket = await db.ticket.findUnique({
@@ -724,8 +835,6 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         if (!ticket) {
           return res.status(404).json({ error: "Ticket not found" });
         }
-
-        const isAdmin = await checkAdmin(req, res, settings, db);
 
         // Check if user owns ticket or is admin
         if (ticket.userId !== sessionUserId && !isAdmin) {

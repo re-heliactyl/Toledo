@@ -309,6 +309,7 @@ const publicSettingsFeatures = z.object({
   coinTransfer: z.boolean(),
   boosts: z.boolean(),
   staking: z.boolean(),
+  tickets: z.boolean(),
   desktopApp: z.boolean(),
   christmasEffects: z.boolean(),
   adventCalendar: z.boolean(),
@@ -1213,6 +1214,25 @@ export const schemas = {
 
   stakingConfigUpdate: z.object({
     enabled: z.boolean({ error: "Enabled flag is required" }),
+  }),
+
+  ticketsConfigUpdate: z.object({
+    enabled: z.boolean({ error: "Enabled flag is required" }),
+  }),
+
+  ticketsConfigResponse: z.object({
+    enabled: z.boolean(),
+    openTicketsCount: z.number().int().min(0),
+    closedTicketsCount: z.number().int().min(0),
+    totalTicketsCount: z.number().int().min(0),
+  }),
+
+  ticketsConfigUpdateResponse: z.object({
+    success: z.boolean(),
+    enabled: z.boolean(),
+    config: z.object({
+      enabled: z.boolean(),
+    }),
   }),
 
   // Passkey registration

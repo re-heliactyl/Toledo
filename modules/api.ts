@@ -1,6 +1,7 @@
 import type { Express, NextFunction, Request, Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import axios from "axios";
+import type { output } from "zod";
 import { LRUCache } from "lru-cache";
 import { validate, schemas } from "../handlers/validate.ts";
 import { removeServerSubdomains } from "./server/subdomains.ts";
@@ -16,6 +17,7 @@ import { getPerkFlags } from "../handlers/packPerks.ts";
 import { getAdsConfig } from "../handlers/adsConfig.ts";
 import { getPromoBannersConfig, getReferralConfig } from "../handlers/promoConfig.ts";
 import { isStakingEnabled } from "../handlers/stakingConfig.ts";
+import { isTicketsEnabled } from "../handlers/ticketsConfig.ts";
 import log from "../handlers/log.ts";
 import { suspend as suspendIfNeeded, type AdminSettings } from "./admin.ts";
 import {
@@ -84,53 +86,7 @@ interface DesktopReleasePayload {
   };
 }
 
-interface PublicSettingsPayload {
-  name: string;
-  logo: string;
-  domain: string | undefined;
-  skyport: string;
-  panelUrl: string;
-  pterodactyl: string;
-  features: {
-    coinTransfer: boolean;
-    boosts: boolean;
-    staking: boolean;
-    desktopApp: boolean;
-    christmasEffects: boolean;
-    adventCalendar: boolean;
-    godPackVpnAccess: boolean;
-    promoBanners: boolean;
-    referrals: boolean;
-    referralGodPackReward: boolean;
-    adsEnabled: boolean;
-    adsOnPwa: boolean;
-  };
-  desktopApp: {
-    enabled: boolean;
-    updaterUrl: string;
-  };
-  promotions: {
-    banners: {
-      enabled: boolean;
-      ramWarningEnabled: boolean;
-      ramThresholdPercent: number;
-      renewalPromptEnabled: boolean;
-      veteranAccountDays: number;
-    };
-  };
-  referrals: {
-    enabled: boolean;
-    referrerCoins: number;
-    claimerCoins: number;
-    godPackReward: {
-      enabled: boolean;
-      requiredReferrals: number;
-      trialDays: number;
-      discountPercent: number;
-      promoCodeValidDays: number;
-    };
-  };
-}
+type PublicSettingsPayload = output<typeof schemas.publicSettingsResponse>;
 
 interface ExpressWithAfk extends Express {
   afkManager?: {
@@ -275,14 +231,17 @@ async function getPublicSettings(db: PrismaClient): Promise<PublicSettingsPayloa
   if (cached) return cached;
 
   const isDesktopAppEnabled = settings.desktop_app?.enabled !== false;
-  const stakingEnabled = await isStakingEnabled(db);
+  const [stakingEnabled, ticketsEnabled] = await Promise.all([
+    isStakingEnabled(db),
+    isTicketsEnabled(db),
+  ]);
 
   const panelDomain = skyport.getConfig().domain;
   const bannerConfig = getPromoBannersConfig(settings);
   const referralConfig = getReferralConfig(settings);
   const adsConfig = getAdsConfig(settings);
 
-  const payload: PublicSettingsPayload = {
+  const payload = schemas.publicSettingsResponse.parse({
     name: settings.website?.name || "Heliactyl",
     logo: settings.website?.logo || "https://i.imgur.com/gUUze6A.png",
     domain: settings.website?.domain,
@@ -293,6 +252,7 @@ async function getPublicSettings(db: PrismaClient): Promise<PublicSettingsPayloa
       coinTransfer: settings.api?.client?.coins?.transfer?.enabled ?? true,
       boosts: settings.api?.client?.coins?.boosts?.enabled ?? true,
       staking: stakingEnabled,
+      tickets: ticketsEnabled,
       desktopApp: isDesktopAppEnabled,
       christmasEffects: settings.seasonal?.christmas_effects === true,
       adventCalendar: settings.advent_calendar?.enabled === true,
@@ -328,14 +288,14 @@ async function getPublicSettings(db: PrismaClient): Promise<PublicSettingsPayloa
         promoCodeValidDays: referralConfig.godPackReward.promoCodeValidDays,
       },
     },
-  };
+  } satisfies PublicSettingsPayload);
   settingsCache.set("public", payload);
   return payload;
 }
 
 export const HeliactylModule = {
   name: "API v5",
-  version: "1.6.0",
+  version: "1.6.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Core API v5 module integrated with Skyport Panel v1",
@@ -345,6 +305,7 @@ export const HeliactylModule = {
     url: "https://ether.pizza",
   },
   contributors: [
+    { name: "achul123", email: "achul123@users.noreply.github.com", url: "https://github.com/achul123" },
     {
       name: "aachul123",
       email: "ludo@overnode.fr",
