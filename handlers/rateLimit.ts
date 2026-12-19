@@ -27,6 +27,8 @@ export const magicLoginRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 100
 export const adminWriteRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 30 });
 export const financialRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 20 });
 export const preferenceWriteRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 30 });
+export const lootlabsStartRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 20 });
+export const lootlabsCallbackRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit: 60 });
 
 export default {
   createAuthRateLimit,
@@ -39,4 +41,6 @@ export default {
   adminWriteRateLimit,
   financialRateLimit,
   preferenceWriteRateLimit,
+  lootlabsStartRateLimit,
+  lootlabsCallbackRateLimit,
 };

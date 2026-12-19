@@ -173,11 +173,11 @@ function getBundleProducts(): Record<BundleType, BundleProductInfo> {
     auto_renew: { name: "Auto Renew", description: "Automatic server renewal for 30 days" },
     upgraded_pack: {
       name: "Upgraded Pack",
-      description: `1.5x AFK coins and resource limits${upgradedExtras} for 30 days`,
+      description: `1.5x AFK coins and resource limits + ad-free experience${upgradedExtras} for 30 days`,
     },
     god_pack: {
       name: "God Pack",
-      description: `Everything in Auto Renew + Upgraded Pack + exclusive custom games (FiveM, PocketMine-MP, GMod, etc.) + dedicated high-performance nodes & network + Discord role + priority support + Desktop App customization + ${godExtras}`,
+      description: `Everything in Auto Renew + Upgraded Pack + ad-free experience + exclusive custom games (FiveM, PocketMine-MP, GMod, etc.) + dedicated high-performance nodes & network + Discord role + priority support + Desktop App customization + ${godExtras}`,
     },
   };
 }

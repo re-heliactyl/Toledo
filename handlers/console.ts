@@ -44,6 +44,16 @@ const ERROR_FILTERS = {
   },
 };
 
+// Request loggers must not persist credentials or session identifiers from URLs.
+// This keeps the existing LootLabs query-secret compatibility without writing the
+// secret to application logs; upstream proxies may still need TLS/log hygiene.
+export function sanitizeRequestUrlForLog(rawUrl: string): string {
+  return rawUrl.replace(
+    /([?&](?:secret|sig|token|puid|unique_id|subid|click_id|ip|lootlabs_session)=)[^&]*/gi,
+    "$1[REDACTED]",
+  );
+}
+
 let consoleIntercepted = false;
 let processHandlersInstalled = false;
 
@@ -192,7 +202,7 @@ export class RustStyleLogger {
         const httpMethod = chalk.hex(color)(req.method);
         this.log(
           "INF",
-          `${httpMethod} ${req.originalUrl} ${chalk.gray("(" + res.statusCode + ", " + duration + "ms)")}`,
+          `${httpMethod} ${sanitizeRequestUrlForLog(req.originalUrl)} ${chalk.gray("(" + res.statusCode + ", " + duration + "ms)")}`,
         );
       });
 
@@ -204,7 +214,7 @@ export class RustStyleLogger {
    * Track requests with websocket
    */
   wsRequestLogger(_ws: unknown, req?: { originalUrl?: string; url?: string }): void {
-    const requestUrl = req?.originalUrl || req?.url || "unknown";
+    const requestUrl = sanitizeRequestUrlForLog(req?.originalUrl || req?.url || "unknown");
     this.log("INF", `WS ${requestUrl}`, {}, "#00b0ff");
   }
 

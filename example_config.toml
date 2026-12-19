@@ -8,7 +8,7 @@
 # Heliactyl Release Information
 # ---------------------------------
 platform_codename = "Toledo"
-platform_level = 458 # channel: stable - 13-12-2026 (Toledo)
+platform_level = 459 # channel: stable - 19-12-2026 (Toledo)
 version = "11.1.1"
 
 # ---------------------------------
@@ -171,6 +171,7 @@ ticket_webhook = "" # Optional: separate webhook for ticket notifications. Leave
 "vpn_bypass" = true
 "ticket_created" = true
 "ticket_reply" = true
+"lootlabs_reward" = true
 
 [logging.actions.admin]
 "config updated" = true
@@ -289,3 +290,93 @@ christmas_effects = false # Set to true to show light snowfall and festive decor
 [advent_calendar]
 enabled = false # Set to true to show the advent calendar page (one box per day, Dec 1-24). Rewards, odds and the Discord webhook are edited in Admin -> Advent Calendar
 timezone = "Europe/Paris" # IANA timezone deciding when a new box unlocks (local midnight)
+
+# ---------------------------------
+# Monetization & Ads (Adsterra, LootLabs, Anti-AdBlock)
+# ---------------------------------
+[ads]
+enabled = false # Disabled by default until ad units and LootLabs tokens are configured
+enabled_on_pwa = false # Opt-in: set to true to display non-intrusive ads and LootLabs in the installable PWA
+respect_dnt = false
+label_text = "Sponsored" # Shown above ad slots (for example, "Sponsored")
+
+  [ads.exemptions]
+  # Users matching any condition below see zero ads and bypass Anti-AdBlock completely.
+  # Pack identifiers correspond to UserPack.type values in Prisma ("god_pack", "upgraded_pack", "auto_renew").
+  exempt_packs = ["god_pack", "upgraded_pack"]
+  exempt_auto_renew = true
+  exempt_roles = ["admin", "staff"]
+  exempt_user_ids = []
+
+  [ads.anti_adblock]
+  enabled = true
+  pause_afk_earning = true          # Pauses AFK coin earning when AdBlock is detected
+  block_servers_if_adblock = true   # Blocks /servers management page when AdBlock is detected (set false to disable)
+  block_lootlabs_if_adblock = false # Leave false unless explicitly required
+  show_upgrade_cta = true           # Displays a subtle link to Store (God Pack / Upgraded Pack / Auto Renew)
+  check_interval_ms = 15000
+
+  [ads.adsterra]
+  enabled = true
+  # Only clean banner and native placements: Popunder, Social Bar, and Push are strictly forbidden
+  pause_when_tab_hidden = true
+  frame_url = "" # Optional: dedicated cookie-free HTTPS origin serving an isolated ad frame (e.g. "https://ads.your-domain.tld")
+
+    [ads.adsterra.slots.vitrine_footer]
+    enabled = true
+    type = "native" # "banner" | "native"
+    script_url = ""
+    container_id = ""
+    min_height_px = 120
+
+    [ads.adsterra.slots.afk_banner]
+    enabled = true
+    type = "banner"
+    script_url = ""
+    at_options_key = ""
+    width = 728
+    height = 90
+    mobile_width = 320
+    mobile_height = 50
+
+    [ads.adsterra.slots.afk_native]
+    enabled = true
+    type = "native"
+    script_url = ""
+    container_id = ""
+    min_height_px = 220
+
+    [ads.adsterra.slots.dashboard_store_bottom]
+    enabled = true
+    type = "native"
+    script_url = ""
+    container_id = ""
+    min_height_px = 180
+
+    [ads.adsterra.slots.sidebar_desktop]
+    enabled = true
+    type = "native"
+    script_url = ""
+    container_id = ""
+    min_height_px = 200
+    desktop_only = true
+
+  [ads.lootlabs]
+  enabled = true
+  api_base_url = "https://creators.lootlabs.gg/api/public"
+  # Set LOOTLABS_API_TOKEN and LOOTLABS_POSTBACK_SECRET in .env
+  callback_base_url = "" # e.g. "https://your-domain.tld" (falls back to [website].domain when empty)
+  reward_coins = 50
+  daily_limit = 3
+  cooldown_minutes = 60
+  token_ttl_minutes = 30
+  min_completion_seconds = 20 # Reject LootLabs postbacks completing faster than this (anti-bypass; 0 disables)
+  require_postback_ip = true # Require &ip={IP} in LootLabs postback and match session IP (IPv6 /64 aware)
+  require_return_ip_match = true # Require returning browser IP to match the session creator IP (IPv6 /64 aware)
+  require_return_ua_match = false # Optional: match User-Agent on return (keep false if iOS PWA opens links in Safari)
+  allow_server_renewal_reward = true
+  renewal_extension_hours = 24
+  tier_id = 1 # 1: Trending & Recommended, 2: Gaming, 3: Profit Maximization, 4: Max Profit
+  number_of_tasks = 2 # 1-5 tasks per LootLabs link
+  theme = 3 # 1: Classic, 2: Sims, 3: Minecraft, 4: GTA, 5: Space
+  redirect_link_url = "" # Optional: LootLabs Redirect API link URL if using url_encryptor instead of content_locker

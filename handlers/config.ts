@@ -59,6 +59,16 @@ export interface ToledoSettings {
     };
     [key: string]: unknown;
   };
+  ads?: {
+    enabled?: unknown;
+    respect_dnt?: unknown;
+    label_text?: unknown;
+    exemptions?: Record<string, unknown>;
+    anti_adblock?: Record<string, unknown>;
+    adsterra?: Record<string, unknown>;
+    lootlabs?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
   [key: string]: unknown;
 }
 

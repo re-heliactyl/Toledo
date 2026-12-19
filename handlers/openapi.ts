@@ -486,7 +486,15 @@
    { method: 'patch', path: '/api/admin/roles/{id}', tag: 'Admin', summary: 'Update an RBAC role', params: schemas.idParam, body: schemas.roleUpdate, security: 'sessionAuth' },
    { method: 'delete', path: '/api/admin/roles/{id}', tag: 'Admin', summary: 'Delete an RBAC role', params: schemas.idParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/admin/users/{id}/roles', tag: 'Admin', summary: 'Get roles assigned to a user', params: schemas.idParam, security: 'sessionAuth' },
-   { method: 'post', path: '/api/admin/users/{id}/roles', tag: 'Admin', summary: 'Update roles assigned to a user', params: schemas.idParam, body: schemas.userRolesUpdate, security: 'sessionAuth' }
+   { method: 'post', path: '/api/admin/users/{id}/roles', tag: 'Admin', summary: 'Update roles assigned to a user', params: schemas.idParam, body: schemas.userRolesUpdate, security: 'sessionAuth' },
+
+   // --- Ads, Anti-AdBlock & LootLabs ---
+   { method: 'get', path: '/api/ads/config', tag: 'Ads', summary: 'Get public Adsterra, Anti-AdBlock, and LootLabs configuration along with dynamic user ad-free status', successSchema: schemas.adsConfigResponse },
+   { method: 'get', path: '/api/ads/lootlabs/status', tag: 'Ads', summary: 'Get authenticated user LootLabs quota, cooldown, and reward configuration', security: 'sessionAuth', successSchema: schemas.lootlabsStatusResponse },
+   { method: 'post', path: '/api/ads/lootlabs/start', tag: 'Ads', summary: 'Create a tracked LootLabs session and generate a monetized task link', body: schemas.lootlabsStart, bodyRequired: true, security: 'sessionAuth', successSchema: schemas.lootlabsStartResponse },
+   { method: 'get', path: '/api/ads/lootlabs/session/{token}', tag: 'Ads', summary: 'Check completion status of a LootLabs session owned by the current user', params: schemas.lootlabsTokenParam, security: 'sessionAuth', successSchema: schemas.lootlabsSessionStatusResponse },
+   { method: 'get', path: '/api/ads/lootlabs/callback', tag: 'Ads', summary: 'Server-verified LootLabs completion callback / postback (GET)', query: schemas.lootlabsCallbackQuery, successSchema: schemas.lootlabsCallbackResponse },
+   { method: 'post', path: '/api/ads/lootlabs/callback', tag: 'Ads', summary: 'Server-verified LootLabs completion callback / postback (POST)', query: schemas.lootlabsCallbackQuery, body: schemas.lootlabsCallbackBody, bodyContentType: ['application/json', 'application/x-www-form-urlencoded'], bodyRequired: false, successSchema: schemas.lootlabsCallbackResponse }
  ];
  
  // Register each endpoint with OpenAPI 3.1

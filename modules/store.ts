@@ -12,12 +12,17 @@ import {
   PACKS_WITH_APP_AFK,
   type PerkFlags,
 } from "../handlers/packPerks.ts";
+import { getAdsConfig, type AdsConfig, type UserAdStatus } from "../handlers/adsConfig.ts";
+import {
+  resolveUserAdStatus as resolveUserAdStatusHelper,
+  type AdsExemptionDb,
+} from "../handlers/adsExemption.ts";
 
 const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Store",
-  version: "1.3.0",
+  version: "1.4.0",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Core module",
@@ -31,6 +36,11 @@ export const HeliactylModule = {
       name: "aachul123",
       email: "ludo@overnode.fr",
       url: "https://achul123.pages.dev/",
+    },
+    {
+      name: "Pandev22",
+      email: "matheus@overnode.fr",
+      url: "https://github.com/pandev22",
     },
   ],
   dependencies: [],
@@ -69,6 +79,12 @@ interface AfkSession {
   ws: WebSocket;
   source: AfkSource;
   requiresPack: boolean;
+  requiresAdVerification: boolean;
+  isRootAdmin: boolean;
+  getIsRootAdmin?: () => Promise<boolean>;
+  adBlockPaused: boolean;
+  hasReportedAdStatus: boolean;
+  lastAdClearAt: number;
   lastReward: number;
   lastUpdate: number;
   lastClientPing: number;
@@ -82,6 +98,9 @@ interface AfkSession {
 interface CreateSessionOptions {
   source?: AfkSource;
   requiresPack?: boolean;
+  requiresAdVerification?: boolean;
+  isRootAdmin?: boolean;
+  getIsRootAdmin?: () => Promise<boolean>;
 }
 
 type ResourceType = "ram" | "disk" | "cpu" | "servers";
@@ -140,6 +159,11 @@ const AFK_CLOSE_CODES = Object.freeze({
 class AFKRewardsManager {
   private readonly db: PrismaClient;
   private readonly resolvePerkFlags: () => PerkFlags;
+  private readonly resolveAdsConfig: () => AdsConfig;
+  private readonly resolveUserAdStatus: (
+    userId: string,
+    isRootAdmin: boolean,
+  ) => Promise<UserAdStatus>;
   readonly BASE_COINS_PER_MINUTE: number;
   readonly INTERVAL_MS: number;
   private readonly timeouts: Map<string, ReturnType<typeof setTimeout>>;
@@ -150,9 +174,19 @@ class AFKRewardsManager {
   constructor(
     db: PrismaClient,
     resolvePerkFlags: () => PerkFlags = () => getPerkFlags(),
+    resolveAdsConfig: () => AdsConfig = () => getAdsConfig(),
+    resolveUserAdStatus?: (userId: string, isRootAdmin: boolean) => Promise<UserAdStatus>,
   ) {
     this.db = db;
     this.resolvePerkFlags = resolvePerkFlags;
+    this.resolveAdsConfig = resolveAdsConfig;
+    this.resolveUserAdStatus =
+      resolveUserAdStatus ??
+      ((userId: string, isRootAdmin: boolean) =>
+        resolveUserAdStatusHelper(db as unknown as AdsExemptionDb, userId, {
+          config: this.resolveAdsConfig(),
+          isRootAdmin,
+        }));
     this.BASE_COINS_PER_MINUTE = 1;
     this.INTERVAL_MS = 60000;
     this.timeouts = new Map();
@@ -232,13 +266,25 @@ class AFKRewardsManager {
     userId: string,
     clusterId: string,
     ws: WebSocket,
-    { source = "web", requiresPack = false }: CreateSessionOptions = {},
+    {
+      source = "web",
+      requiresPack = false,
+      requiresAdVerification = false,
+      isRootAdmin = false,
+      getIsRootAdmin,
+    }: CreateSessionOptions = {},
   ): void {
     this.sessions.set(userId, {
       clusterId,
       ws,
       source,
       requiresPack,
+      requiresAdVerification,
+      isRootAdmin,
+      getIsRootAdmin,
+      adBlockPaused: false,
+      hasReportedAdStatus: false,
+      lastAdClearAt: 0,
       lastReward: Date.now(),
       lastUpdate: Date.now(),
       lastClientPing: Date.now(),
@@ -246,6 +292,59 @@ class AFKRewardsManager {
       startTime: Date.now(),
       coinsEarned: 0,
     });
+  }
+
+  async isAdVerificationRequired(userId: string, isRootAdmin = false): Promise<boolean> {
+    const adsConfig = this.resolveAdsConfig();
+    if (
+      !adsConfig.enabled ||
+      !adsConfig.antiAdblock.enabled ||
+      !adsConfig.antiAdblock.pauseAfkEarning
+    ) {
+      return false;
+    }
+
+    const adStatus = await this.resolveUserAdStatus(userId, isRootAdmin).catch(() => ({
+      adFree: false,
+      adFreeReason: null,
+    }));
+    return !adStatus.adFree;
+  }
+
+  handleAdStatus(userId: string, ws: WebSocket, adBlockDetected: boolean): void {
+    const session = this.sessions.get(userId);
+    if (!session || session.ws !== ws) return;
+    session.hasReportedAdStatus = true;
+
+    if (!session.requiresAdVerification) {
+      return;
+    }
+
+    if (adBlockDetected) {
+      const wasPaused = session.adBlockPaused;
+      session.adBlockPaused = true;
+      this.clearRewardTimer(userId);
+      if (!wasPaused) {
+        try {
+          ws.send(JSON.stringify({ type: "afk_paused", reason: "adblock" }));
+        } catch {}
+        this.sendState(userId, ws).catch(() => {});
+      }
+      return;
+    }
+
+    session.lastAdClearAt = Date.now();
+    if (session.adBlockPaused) {
+      session.adBlockPaused = false;
+      session.lastReward = Date.now();
+      try {
+        ws.send(JSON.stringify({ type: "afk_resumed" }));
+      } catch {}
+      this.sendState(userId, ws).catch(() => {});
+      if (!this.timeouts.has(userId)) {
+        this.scheduleNextReward(userId, ws);
+      }
+    }
   }
 
   recordClientPing(userId: string, ws: WebSocket): void {
@@ -344,6 +443,57 @@ class AFKRewardsManager {
         return;
       }
 
+      if (activeSession?.source === "web") {
+        const currentIsRootAdmin = activeSession.getIsRootAdmin
+          ? await activeSession.getIsRootAdmin().catch(() => false)
+          : activeSession.isRootAdmin;
+        activeSession.isRootAdmin = currentIsRootAdmin;
+
+        const wasRequired = activeSession.requiresAdVerification;
+        const stillRequired = await this.isAdVerificationRequired(
+          userId,
+          currentIsRootAdmin,
+        );
+
+        if (!stillRequired) {
+          activeSession.requiresAdVerification = false;
+          activeSession.adBlockPaused = false;
+          activeSession.hasReportedAdStatus = false;
+          activeSession.lastAdClearAt = 0;
+        } else {
+          if (!wasRequired) {
+            // A newly lost exemption must provide a fresh ad status before
+            // earning again; never reuse a previous ad-free session's state.
+            activeSession.hasReportedAdStatus = false;
+            activeSession.lastAdClearAt = 0;
+            activeSession.adBlockPaused = true;
+            this.clearRewardTimer(userId);
+          }
+
+          activeSession.requiresAdVerification = true;
+          const adsConfig = this.resolveAdsConfig();
+          const maxStaleMs = Math.max(90_000, adsConfig.antiAdblock.checkIntervalMs * 4);
+          const isStale =
+            !activeSession.hasReportedAdStatus ||
+            !activeSession.lastAdClearAt ||
+            Date.now() - activeSession.lastAdClearAt > maxStaleMs;
+          if (activeSession.adBlockPaused || isStale) {
+            this.clearRewardTimer(userId);
+            activeSession.adBlockPaused = true;
+            try {
+              ws.send(
+                JSON.stringify({
+                  type: "afk_paused",
+                  reason: activeSession.hasReportedAdStatus ? "adblock" : "adblock_unverified",
+                }),
+              );
+            } catch {}
+            await this.sendState(userId, ws);
+            return;
+          }
+        }
+      }
+
       const coinsPerMinute = await this.getCoinsPerMinute(userId);
       let integerReward = Math.floor(coinsPerMinute);
       const frac = coinsPerMinute - integerReward;
@@ -421,13 +571,24 @@ class AFKRewardsManager {
     this.timeouts.set(userId, timeout);
   }
 
+  private clearRewardTimer(userId: string): void {
+    const timeout = this.timeouts.get(userId);
+    if (timeout) {
+      clearTimeout(timeout);
+      this.timeouts.delete(userId);
+    }
+  }
+
   getLastReward(userId: string): number {
     return this.sessions.get(userId)?.lastReward || Date.now();
   }
 
   async sendState(userId: string, ws: WebSocket): Promise<void> {
+    const session = this.sessions.get(userId);
     const lastRewardTime = this.getLastReward(userId);
-    const nextRewardIn = Math.max(0, this.INTERVAL_MS - (Date.now() - lastRewardTime));
+    const nextRewardIn = session?.adBlockPaused
+      ? this.INTERVAL_MS
+      : Math.max(0, this.INTERVAL_MS - (Date.now() - lastRewardTime));
     const coinsPerMinute = await this.getCoinsPerMinute(userId);
 
     ws.send(
@@ -435,7 +596,9 @@ class AFKRewardsManager {
         type: "afk_state",
         coinsPerMinute,
         nextRewardIn,
-        sessionEarned: this.sessions.get(userId)?.coinsEarned ?? 0,
+        sessionEarned: session?.coinsEarned ?? 0,
+        paused: Boolean(session?.adBlockPaused),
+        pauseReason: session?.adBlockPaused ? "adblock" : null,
         timestamp: Date.now(),
       }),
     );
@@ -451,11 +614,7 @@ class AFKRewardsManager {
   }
 
   cleanup(userId: string): void {
-    const timeout = this.timeouts.get(userId);
-    if (timeout) {
-      clearTimeout(timeout);
-      this.timeouts.delete(userId);
-    }
+    this.clearRewardTimer(userId);
 
     const stateTimeout = this.stateTimeouts.get(userId);
     if (stateTimeout) {
@@ -633,6 +792,8 @@ class Store {
 
 export interface StoreLoadOptions {
   getPerkFlags?: () => PerkFlags;
+  getAdsConfig?: () => AdsConfig;
+  resolveUserAdStatus?: (userId: string, isRootAdmin: boolean) => Promise<UserAdStatus>;
 }
 
 export function load(
@@ -641,7 +802,13 @@ export function load(
   options: StoreLoadOptions = {},
 ): void {
   const resolvePerkFlags = options.getPerkFlags ?? (() => getPerkFlags());
-  const afkManager = new AFKRewardsManager(db, resolvePerkFlags);
+  const resolveAdsConfig = options.getAdsConfig ?? (() => getAdsConfig());
+  const afkManager = new AFKRewardsManager(
+    db,
+    resolvePerkFlags,
+    resolveAdsConfig,
+    options.resolveUserAdStatus,
+  );
   const clusterId =
     process.env.CLUSTER_ID || `cluster-${Math.random().toString(36).substring(7)}`;
   const store = new Store(db);
@@ -697,12 +864,32 @@ export function load(
 
       // No await between the check and the registration, so two concurrent
       // connections (e.g. web + app) can never both start a session.
+      let requiresAdVerification = false;
+      let isRootAdmin = false;
+      if (!isApp) {
+        const adsConfig = resolveAdsConfig();
+        if (
+          adsConfig.enabled &&
+          adsConfig.antiAdblock.enabled &&
+          adsConfig.antiAdblock.pauseAfkEarning
+        ) {
+          isRootAdmin = await authz.getAdminStatus(authReq).catch(() => false);
+          requiresAdVerification = await afkManager.isAdVerificationRequired(userId, isRootAdmin);
+        }
+      }
+
       if (afkManager.hasActiveSession(userId)) {
         ws.close(AFK_CLOSE_CODES.alreadyConnected, "Already connected");
         return;
       }
 
-      afkManager.createSession(userId, clusterId, ws, { source, requiresPack: isApp });
+      afkManager.createSession(userId, clusterId, ws, {
+        source,
+        requiresPack: isApp,
+        requiresAdVerification,
+        isRootAdmin,
+        getIsRootAdmin: () => authz.getAdminStatus(authReq).catch(() => false),
+      });
 
       ws.on("close", () => {
         const session = afkManager.sessions.get(userId);
@@ -728,6 +915,8 @@ export function load(
       if (isApp) afkManager.startHeartbeatWatch(userId, ws);
       {
         let lastPingAt = 0;
+        let lastAdMsgAt = 0;
+        let lastAdReported: boolean | null = null;
         ws.on("message", (data: WebSocket.RawData) => {
           const size =
             typeof data === "string"
@@ -747,11 +936,23 @@ export function load(
           } catch {
             return;
           }
-          if (
-            typeof message !== "object" ||
-            message === null ||
-            (message as { type?: unknown }).type !== "ping"
-          ) {
+          if (typeof message !== "object" || message === null) {
+            return;
+          }
+          const msgObj = message as { type?: unknown; adBlockDetected?: unknown };
+
+          if (msgObj.type === "ad_status" && !isApp) {
+            if (typeof msgObj.adBlockDetected !== "boolean") return;
+            const now = Date.now();
+            if (lastAdReported === msgObj.adBlockDetected && now - lastAdMsgAt < 500) return;
+            if (now - lastAdMsgAt < 50) return;
+            lastAdMsgAt = now;
+            lastAdReported = msgObj.adBlockDetected;
+            afkManager.handleAdStatus(userId, ws, msgObj.adBlockDetected);
+            return;
+          }
+
+          if (msgObj.type !== "ping") {
             return;
           }
           // Ignore ping floods: at most one accepted ping per second.
