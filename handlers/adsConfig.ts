@@ -79,6 +79,10 @@ export interface LootLabsConfig {
   dailyLimit: number;
   cooldownMinutes: number;
   tokenTtlMinutes: number;
+  minCompletionSeconds: number;
+  requirePostbackIp: boolean;
+  requireReturnIpMatch: boolean;
+  requireReturnUaMatch: boolean;
   allowServerRenewalReward: boolean;
   renewalExtensionHours: number;
   tierId: number;
@@ -395,6 +399,10 @@ export function getAdsConfig(config?: ToledoSettings | null): AdsConfig {
       dailyLimit: parseClampedInt(lootlabs.daily_limit, 3, 1, 100),
       cooldownMinutes: parseClampedInt(lootlabs.cooldown_minutes, 60, 0, 10080),
       tokenTtlMinutes: parseClampedInt(lootlabs.token_ttl_minutes, 30, 5, 1440),
+      minCompletionSeconds: parseClampedInt(lootlabs.min_completion_seconds, 20, 0, 600),
+      requirePostbackIp: parseConfigBoolean(lootlabs.require_postback_ip, true),
+      requireReturnIpMatch: parseConfigBoolean(lootlabs.require_return_ip_match, true),
+      requireReturnUaMatch: parseConfigBoolean(lootlabs.require_return_ua_match, false),
       allowServerRenewalReward: parseConfigBoolean(lootlabs.allow_server_renewal_reward, true),
       renewalExtensionHours: parseClampedInt(lootlabs.renewal_extension_hours, 24, 1, 720),
       tierId: parseClampedInt(lootlabs.tier_id, 1, 1, 4),

@@ -100,19 +100,16 @@ function extractCallbackParams(req: Request) {
     : "";
 
   // LootLabs populates {CLICK_ID} from the outgoing `&puid=` parameter, while
-  // {UNIQUE_ID} is LootLabs' own numeric event ID. Prefer explicit session
-  // tokens (`token`, `click_id`, `puid`, `subid`) before falling back to `unique_id`.
+  // {UNIQUE_ID} is LootLabs' own distinct event ID and must never act as the session token.
   const token = pickString(
     query.token,
     query.click_id,
     query.puid,
     query.subid,
-    query.unique_id,
     body.token,
     body.click_id,
     body.puid,
     body.subid,
-    body.unique_id,
   );
   const secret = pickString(
     query.secret,
@@ -157,6 +154,7 @@ export async function load(
   const generateMonetizedUrl = deps.generateMonetizedUrl ?? defaultGenerateMonetizedUrl;
   const checkServerOwnership = deps.checkServerOwnership ?? defaultCheckServerOwnership;
   const restartServerIfStopped = deps.restartServerIfStopped ?? defaultRestartServerIfStopped;
+  let warnedMissingPostbackIp = false;
 
   // GET /api/ads/lootlabs/status
   app.get(
@@ -385,6 +383,7 @@ export async function load(
 
       try {
         const adsConfig = resolveAdsConfig();
+        const secrets = resolveSecrets();
         const token = String(req.params.token);
         const session = await db.lootLabsSession.findUnique({
           where: { token },
@@ -396,6 +395,8 @@ export async function load(
             rewardCoins: true,
             renewalExtensionHours: true,
             status: true,
+            ipHash: true,
+            userAgentHash: true,
             expiresAt: true,
             completedAt: true,
           },
@@ -410,6 +411,35 @@ export async function load(
         // Only finalize and credit once BOTH the real LootLabs S2S postback arrived
         // (`status === "verified"`) AND the authenticated owner returned to Toledo.
         if (session.status === "verified") {
+          if (adsConfig.lootlabs.requireReturnIpMatch && session.ipHash) {
+            const clientIp = getClientIp(req as unknown as ClientIpRequest);
+            const expectedIpHash = hashClientIp(clientIp, secrets.postbackSecret);
+            if (!expectedIpHash || !constantTimeEquals(expectedIpHash, session.ipHash)) {
+              await db.lootLabsSession.updateMany({
+                where: { id: session.id, status: "verified" },
+                data: { status: "rejected" },
+              });
+              console.warn(`[LOOTLABS] Rejected session ${session.id} on return: IP mismatch`);
+              return res.json(
+                buildSessionStatusPayload({ ...session, completedAt: null }, "rejected"),
+              );
+            }
+          }
+
+          if (adsConfig.lootlabs.requireReturnUaMatch && session.userAgentHash) {
+            const currentUaHash = hmacSha256Hex(req.get("user-agent"), secrets.postbackSecret);
+            if (!currentUaHash || !constantTimeEquals(currentUaHash, session.userAgentHash)) {
+              await db.lootLabsSession.updateMany({
+                where: { id: session.id, status: "verified" },
+                data: { status: "rejected" },
+              });
+              console.warn(`[LOOTLABS] Rejected session ${session.id} on return: user-agent mismatch`);
+              return res.json(
+                buildSessionStatusPayload({ ...session, completedAt: null }, "rejected"),
+              );
+            }
+          }
+
           const outcome = await finalizeVerifiedSession(
             db,
             token,
@@ -493,19 +523,54 @@ export async function load(
         return res.status(404).json({ error: "LootLabs session not found" });
       }
 
-      // Optional dual-stack subnet match (IPv6 /64 prefix, exact IPv4 /32) when
-      // LootLabs Postback URL includes `&ip={IP}`.
-      if (callbackIp && existing.ipHash) {
-        const expectedHash = hashClientIp(callbackIp, secrets.postbackSecret);
-        if (!expectedHash || !constantTimeEquals(expectedHash, existing.ipHash)) {
-          return res.status(403).json({
-            error: "Postback IP does not match session",
-            code: "IP_MISMATCH",
-          });
+      // Dual-stack IP match (IPv6 /64 prefix, exact IPv4 /32) against the session creator.
+      // When `requirePostbackIp` is enabled (default), LootLabs must include `&ip={IP}`
+      // so bypass servers solving tasks from another IP cannot trigger rewards.
+      if (existing.ipHash) {
+        if (!callbackIp) {
+          if (adsConfig.lootlabs.requirePostbackIp) {
+            if (!warnedMissingPostbackIp) {
+              warnedMissingPostbackIp = true;
+              console.warn(
+                "[LOOTLABS] Postback rejected: missing &ip={IP} parameter. Add &ip={IP} to your LootLabs postback URL.",
+              );
+            }
+            return res.status(403).json({
+              error: "Postback IP parameter is required",
+              code: "IP_REQUIRED",
+            });
+          }
+          if (!warnedMissingPostbackIp) {
+            warnedMissingPostbackIp = true;
+            console.warn(
+              "[LOOTLABS] Postback received without &ip={IP}; add &ip={IP} and enable require_postback_ip for strict anti-bypass protection.",
+            );
+          }
+        } else {
+          const expectedHash = hashClientIp(callbackIp, secrets.postbackSecret);
+          if (!expectedHash || !constantTimeEquals(expectedHash, existing.ipHash)) {
+            if (existing.status === "pending") {
+              await db.lootLabsSession.updateMany({
+                where: { id: existing.id, status: "pending" },
+                data: { status: "rejected" },
+              });
+            }
+            console.warn(`[LOOTLABS] Postback rejected for session ${existing.id}: IP mismatch`);
+            return res.status(403).json({
+              error: "Postback IP does not match session",
+              code: "IP_MISMATCH",
+            });
+          }
         }
       }
 
       if (existing.status === "completed") {
+        if (existing.lootlabsUniqueId && existing.lootlabsUniqueId !== uniqueId) {
+          return res.status(409).json({
+            error: "LootLabs session already completed with a different event",
+            code: "DUPLICATE_UNIQUE_ID",
+          });
+        }
         if (!wantsJson) {
           const baseUrl = getBaseRedirectDomain(adsConfig, resolvePanelDomain());
           if (!baseUrl) {
@@ -522,6 +587,12 @@ export async function load(
       }
 
       if (existing.status === "verified") {
+        if (existing.lootlabsUniqueId && existing.lootlabsUniqueId !== uniqueId) {
+          return res.status(409).json({
+            error: "LootLabs session already verified with a different event",
+            code: "DUPLICATE_UNIQUE_ID",
+          });
+        }
         return res.json(
           buildCallbackSuccessPayload(existing, "verified", {
             alreadyVerified: true,
@@ -550,6 +621,23 @@ export async function load(
           data: { status: "rejected" },
         });
         return res.status(403).json({ error: "User is banned", code: "SESSION_REJECTED" });
+      }
+
+      // Reject impossibly fast completions typical of automated bypass APIs and scripts.
+      const minCompletionMs = adsConfig.lootlabs.minCompletionSeconds * 1000;
+      const elapsedMs = now.getTime() - existing.createdAt.getTime();
+      if (minCompletionMs > 0 && elapsedMs < minCompletionMs) {
+        await db.lootLabsSession.updateMany({
+          where: { id: existing.id, status: "pending" },
+          data: { status: "rejected" },
+        });
+        console.warn(
+          `[LOOTLABS] Postback rejected for session ${existing.id}: completed in ${Math.round(elapsedMs / 1000)}s (min ${adsConfig.lootlabs.minCompletionSeconds}s)`,
+        );
+        return res.status(403).json({
+          error: "LootLabs task completed too quickly",
+          code: "COMPLETED_TOO_FAST",
+        });
       }
 
       // Prevent replaying the same LootLabs unique_id across multiple sessions.

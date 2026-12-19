@@ -100,9 +100,11 @@ Monetization is **disabled by default** (`[ads].enabled = false` in `example_con
    - Set `LOOTLABS_API_TOKEN` and a strong random `LOOTLABS_POSTBACK_SECRET` in `.env` (never commit secrets into `config.toml`).
    - In the LootLabs dashboard (**Advanced → Postback API**), configure the postback URL:
      ```text
-     https://your-domain.tld/api/ads/lootlabs/callback?secret=YOUR_POSTBACK_SECRET&token={UNIQUE_ID}
+     https://your-domain.tld/api/ads/lootlabs/callback?secret=YOUR_POSTBACK_SECRET&click_id={CLICK_ID}&unique_id={UNIQUE_ID}&ip={IP}
      ```
-   - The query-secret form is retained for LootLabs compatibility. Toledo redacts sensitive query values from application request logs, but browsers, CDNs, and reverse proxies may still record them. Prefer HMAC or header authentication when supported by your LootLabs configuration, and redact `secret`, `sig`, and session tokens in upstream logs.
+   - Keeping `&ip={IP}` is required by default (`require_postback_ip = true`) so bypass servers completing tasks from another IP are rejected immediately. Together with `min_completion_seconds` (default `20`), `require_return_ip_match = true`, dual-stack IPv6 `/64` matching, and one-shot `unique_id` checks, sessions bypassed via third-party resolver sites are rejected without crediting coins or server time.
+   - For additional protection against URL decryption/resolving, you can also configure `redirect_link_url` to use LootLabs' AES-256 Redirect API (`url_encryptor`).
+   - The query-secret form is retained for LootLabs compatibility. Toledo redacts sensitive query values (`secret`, `sig`, `token`, `puid`, `unique_id`, `subid`, `click_id`, `ip`, `lootlabs_session`) from application request logs, but browsers, CDNs, and reverse proxies may still record them. Prefer HMAC or header authentication when supported by your LootLabs configuration, and redact sensitive parameters in upstream logs.
    - Set `callback_base_url` (or `[website].domain`), `reward_coins`, `daily_limit`, and `cooldown_minutes` in `[ads.lootlabs]`.
 
 3. **Exemptions (`[ads.exemptions]` in `config.toml`)**:

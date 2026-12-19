@@ -163,14 +163,24 @@ export function buildSessionRedirectUrl(
   return `${baseUrl}/coins/daily?lootlabs_session=${encodedToken}`;
 }
 
-function appendTrackingParams(rawUrl: string, token: string): string {
+function appendTrackingParams(
+  rawUrl: string,
+  token: string,
+  extraParams: Record<string, string> = {},
+): string {
   const parsed = parseSafeHttpUrl(rawUrl);
   if (!parsed) {
     throw new Error("LootLabs returned an unsafe task URL");
   }
   // Preserve valueless LootLabs short-link flags like `?ADKTQPSr`: URLSearchParams
   // re-serializes them as `?ADKTQPSr=`, which makes LootLabs return an empty 200 page.
-  const trackingKeys = new Set(["puid", "unique_id", "subid", "click_id"]);
+  const replacedKeys = new Set([
+    "puid",
+    "unique_id",
+    "subid",
+    "click_id",
+    ...Object.keys(extraParams).map((key) => key.toLowerCase()),
+  ]);
   const existingSegments = parsed.search
     ? parsed.search
         .slice(1)
@@ -180,16 +190,20 @@ function appendTrackingParams(rawUrl: string, token: string): string {
           const eqIdx = segment.indexOf("=");
           const rawKey = eqIdx === -1 ? segment : segment.slice(0, eqIdx);
           try {
-            return !trackingKeys.has(decodeURIComponent(rawKey).toLowerCase());
+            return !replacedKeys.has(decodeURIComponent(rawKey).toLowerCase());
           } catch {
             return true;
           }
         })
     : [];
+  for (const [key, value] of Object.entries(extraParams)) {
+    existingSegments.push(`${encodeURIComponent(key)}=${encodeURIComponent(value)}`);
+  }
   const encodedToken = encodeURIComponent(token);
+  // Per LootLabs docs, outgoing `puid` maps to `{CLICK_ID}` in the S2S postback.
+  // Never echo our session token as `unique_id` (LootLabs generates `{UNIQUE_ID}`).
   existingSegments.push(
     `puid=${encodedToken}`,
-    `unique_id=${encodedToken}`,
     `subid=${encodedToken}`,
     `click_id=${encodedToken}`,
   );
@@ -228,16 +242,7 @@ export async function defaultGenerateMonetizedUrl(
       throw new Error(response.data?.message || "LootLabs url_encryptor returned an error");
     }
 
-    const redirectUrl = parseSafeHttpUrl(input.redirectLinkUrl);
-    if (!redirectUrl) {
-      throw new Error("Invalid LootLabs redirect URL");
-    }
-    redirectUrl.searchParams.set("data", encrypted);
-    redirectUrl.searchParams.set("puid", input.token);
-    redirectUrl.searchParams.set("unique_id", input.token);
-    redirectUrl.searchParams.set("subid", input.token);
-    redirectUrl.searchParams.set("click_id", input.token);
-    return redirectUrl.toString();
+    return appendTrackingParams(input.redirectLinkUrl, input.token, { data: encrypted });
   }
 
   const response = await axios.post<{

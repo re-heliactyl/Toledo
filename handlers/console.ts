@@ -49,7 +49,7 @@ const ERROR_FILTERS = {
 // secret to application logs; upstream proxies may still need TLS/log hygiene.
 export function sanitizeRequestUrlForLog(rawUrl: string): string {
   return rawUrl.replace(
-    /([?&](?:secret|sig|token|unique_id|subid|click_id|lootlabs_session)=)[^&]*/gi,
+    /([?&](?:secret|sig|token|puid|unique_id|subid|click_id|ip|lootlabs_session)=)[^&]*/gi,
     "$1[REDACTED]",
   );
 }

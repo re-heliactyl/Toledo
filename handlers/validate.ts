@@ -299,6 +299,8 @@ const publicSettingsFeatures = z.object({
   christmasEffects: z.boolean(),
   adventCalendar: z.boolean(),
   godPackVpnAccess: z.boolean(),
+  adsEnabled: z.boolean().optional(),
+  adsOnPwa: z.boolean().optional(),
 }).catchall(z.boolean());
 
 const publicSettingsResponse = z.object({

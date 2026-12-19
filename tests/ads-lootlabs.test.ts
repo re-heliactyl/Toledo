@@ -6,7 +6,9 @@ import WebSocket from "ws";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import { getAdsConfig, sanitizeScriptUrl, toPublicAdsConfig } from "../handlers/adsConfig.ts";
 import { resolveUserAdStatus, type AdsExemptionDb } from "../handlers/adsExemption.ts";
-import { hashClientIp } from "../handlers/lootlabsClient.ts";
+import { sanitizeRequestUrlForLog } from "../handlers/console.ts";
+import { hashClientIp, defaultGenerateMonetizedUrl } from "../handlers/lootlabsClient.ts";
+import axios from "axios";
 import { schemas } from "../handlers/validate.ts";
 import * as adsModule from "../modules/ads.ts";
 import * as lootlabsModule from "../modules/lootlabs.ts";
@@ -554,6 +556,10 @@ function buildEnabledAdsConfig() {
         daily_limit: 2,
         cooldown_minutes: 60,
         token_ttl_minutes: 30,
+        min_completion_seconds: 0,
+        require_postback_ip: true,
+        require_return_ip_match: true,
+        require_return_ua_match: false,
         allow_server_renewal_reward: true,
         renewal_extension_hours: 24,
       },
@@ -567,6 +573,16 @@ async function testAdsConfigDefaults(): Promise<void> {
   assert.equal(defaultCfg.enabledOnPwa, false);
   assert.equal(defaultCfg.labelText, "Sponsored");
   assert.equal(defaultCfg.antiAdblock.blockServersIfAdblock, true);
+  assert.equal(defaultCfg.lootlabs.minCompletionSeconds, 20);
+  assert.equal(defaultCfg.lootlabs.requirePostbackIp, true);
+  assert.equal(defaultCfg.lootlabs.requireReturnIpMatch, true);
+  assert.equal(defaultCfg.lootlabs.requireReturnUaMatch, false);
+  assert.equal(
+    sanitizeRequestUrlForLog(
+      "/api/ads/lootlabs/callback?secret=topsecret&puid=tok123&unique_id=evt1&ip=203.0.113.5",
+    ),
+    "/api/ads/lootlabs/callback?secret=[REDACTED]&puid=[REDACTED]&unique_id=[REDACTED]&ip=[REDACTED]",
+  );
 
   const withPwaEnabled = getAdsConfig({
     ads: {
@@ -772,6 +788,7 @@ async function testLootLabsFlow(): Promise<void> {
   const prismaDb = db as unknown as PrismaClient;
   const app = express();
   app.use(express.json());
+  app.set("trust proxy", 1);
   app.use((req, _res, next) => {
     const uid = req.headers["x-test-user"];
     (req as unknown as { session: Record<string, unknown> }).session =
@@ -900,13 +917,30 @@ async function testLootLabsFlow(): Promise<void> {
     assert.equal(((await echoedUniqueId.json()) as { code?: string }).code, "INVALID_UNIQUE_ID");
     assert.equal((await db.user.findUnique({ where: { id: "u1" } }))?.coins, 10);
 
+    // 4c. unique_id must never act as session token
+    const uniqueIdAsToken = await fetch(
+      `${base}/api/ads/lootlabs/callback?unique_id=ll_evt_only&secret=${secrets.postbackSecret}&ip=127.0.0.1&format=json`,
+    );
+    assert.equal(uniqueIdAsToken.status, 400);
+
+    // 4d. Missing &ip={IP} is rejected when requirePostbackIp is true (session remains pending)
+    const missingIp = await fetch(
+      `${base}/api/ads/lootlabs/callback?token=${token}&unique_id=ll_evt_noip&secret=${secrets.postbackSecret}&format=json`,
+    );
+    assert.equal(missingIp.status, 403);
+    assert.equal(((await missingIp.json()) as { code?: string }).code, "IP_REQUIRED");
+    assert.equal(
+      (await db.lootLabsSession.findUnique({ where: { token } }))?.status,
+      "pending",
+    );
+
     // 5. Valid S2S postback marks session verified WITHOUT crediting until owner returns
     const [cb1, cb2] = await Promise.all([
       fetch(
-        `${base}/api/ads/lootlabs/callback?token=${token}&unique_id=ll_evt_1001&secret=${secrets.postbackSecret}&format=json`,
+        `${base}/api/ads/lootlabs/callback?token=${token}&unique_id=ll_evt_1001&ip=127.0.0.1&secret=${secrets.postbackSecret}&format=json`,
       ),
       fetch(
-        `${base}/api/ads/lootlabs/callback?token=${token}&unique_id=ll_evt_1001&secret=${secrets.postbackSecret}&format=json`,
+        `${base}/api/ads/lootlabs/callback?token=${token}&unique_id=ll_evt_1001&ip=127.0.0.1&secret=${secrets.postbackSecret}&format=json`,
       ),
     ]);
     assert.equal(cb1.status, 200);
@@ -918,6 +952,27 @@ async function testLootLabsFlow(): Promise<void> {
     assert.equal(cbBodies.every((b) => b.status === "verified"), true);
     assert.equal((await db.user.findUnique({ where: { id: "u1" } }))?.coins, 10);
     assert.equal(await db.transaction.count({ where: { userId: "u1", type: "lootlabs_reward" } }), 0);
+
+    // Mismatched IP on an already-verified session returns 403 without destroying the valid session
+    const wrongIpOnVerified = await fetch(
+      `${base}/api/ads/lootlabs/callback?token=${token}&unique_id=ll_evt_1001&ip=198.51.100.99&secret=${secrets.postbackSecret}&format=json`,
+    );
+    assert.equal(wrongIpOnVerified.status, 403);
+    assert.equal(((await wrongIpOnVerified.json()) as { code?: string }).code, "IP_MISMATCH");
+    assert.equal(
+      (await db.lootLabsSession.findUnique({ where: { token } }))?.status,
+      "verified",
+    );
+
+    // Different unique_id on an already-verified session is rejected with 409
+    const differentUniqueIdOnVerified = await fetch(
+      `${base}/api/ads/lootlabs/callback?token=${token}&unique_id=ll_evt_other&ip=127.0.0.1&secret=${secrets.postbackSecret}&format=json`,
+    );
+    assert.equal(differentUniqueIdOnVerified.status, 409);
+    assert.equal(
+      ((await differentUniqueIdOnVerified.json()) as { code?: string }).code,
+      "DUPLICATE_UNIQUE_ID",
+    );
 
     // Foreign user cannot finalize or inspect another user's verified session
     const foreignCheck = await fetch(`${base}/api/ads/lootlabs/session/${token}`, {
@@ -946,14 +1001,14 @@ async function testLootLabsFlow(): Promise<void> {
 
     // Replaying a previously used LootLabs unique_id on another session is rejected
     const duplicateUniqueId = await fetch(
-      `${base}/api/ads/lootlabs/callback?token=${secondToken}&unique_id=ll_evt_1001&secret=${secrets.postbackSecret}&format=json`,
+      `${base}/api/ads/lootlabs/callback?token=${secondToken}&unique_id=ll_evt_1001&ip=127.0.0.1&secret=${secrets.postbackSecret}&format=json`,
     );
     assert.equal(duplicateUniqueId.status, 409);
     assert.equal(((await duplicateUniqueId.json()) as { code?: string }).code, "DUPLICATE_UNIQUE_ID");
 
     // A pending link cannot bypass the cooldown or daily cap on settlement.
     const secondCallback = await fetch(
-      `${base}/api/ads/lootlabs/callback?token=${secondToken}&unique_id=ll_evt_1002&secret=${secrets.postbackSecret}&format=json`,
+      `${base}/api/ads/lootlabs/callback?token=${secondToken}&unique_id=ll_evt_1002&ip=127.0.0.1&secret=${secrets.postbackSecret}&format=json`,
     );
     assert.equal(secondCallback.status, 200);
     const secondReturn = await fetch(`${base}/api/ads/lootlabs/session/${secondToken}`, {
@@ -1042,7 +1097,7 @@ async function testLootLabsFlow(): Promise<void> {
     const renewCb = await fetch(`${base}/api/ads/lootlabs/callback`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ token: renewToken, unique_id: "ll_evt_2001", sig }),
+      body: JSON.stringify({ token: renewToken, unique_id: "ll_evt_2001", ip: "127.0.0.1", sig }),
     });
     assert.equal(renewCb.status, 200);
     assert.equal(((await renewCb.json()) as { status?: string }).status, "verified");
@@ -1137,6 +1192,147 @@ async function testLootLabsFlow(): Promise<void> {
     assert.equal(customHostStart.status, 200);
     generatedUrlOverride = null;
     cfg.lootlabs.redirectLinkUrl = savedRedirectLink;
+
+    // 9. Anti-bypass: fast completion is rejected and burns the session
+    cfg.lootlabs.minCompletionSeconds = 20;
+    const fastStart = await fetch(`${base}/api/ads/lootlabs/start`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-test-user": "u2",
+        "x-forwarded-for": "2001:db8:abcd:1::10",
+      },
+      body: JSON.stringify({ purpose: "coins" }),
+    });
+    assert.equal(fastStart.status, 200);
+    const fastToken = new URL(((await fastStart.json()) as { url: string }).url).searchParams.get("subid");
+    assert.ok(fastToken);
+    const fastCb = await fetch(
+      `${base}/api/ads/lootlabs/callback?click_id=${fastToken}&unique_id=ll_evt_fast&ip=2001:0db8:abcd:0001::9999&secret=${secrets.postbackSecret}&format=json`,
+    );
+    assert.equal(fastCb.status, 403);
+    assert.equal(((await fastCb.json()) as { code?: string }).code, "COMPLETED_TOO_FAST");
+    assert.equal(
+      (await db.lootLabsSession.findUnique({ where: { token: fastToken } }))?.status,
+      "rejected",
+    );
+
+    // 10. Anti-bypass: bypass server IP mismatch rejects and burns the pending session
+    const bypassStart = await fetch(`${base}/api/ads/lootlabs/start`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-test-user": "u2",
+        "x-forwarded-for": "2001:db8:abcd:1::10",
+      },
+      body: JSON.stringify({ purpose: "coins" }),
+    });
+    assert.equal(bypassStart.status, 200);
+    const bypassToken = new URL(((await bypassStart.json()) as { url: string }).url).searchParams.get("subid");
+    assert.ok(bypassToken);
+    const bypassSession = await db.lootLabsSession.findUnique({ where: { token: bypassToken } });
+    assert.ok(bypassSession);
+    bypassSession.createdAt = new Date(Date.now() - 60_000);
+    const bypassCb = await fetch(
+      `${base}/api/ads/lootlabs/callback?click_id=${bypassToken}&unique_id=ll_evt_bypass&ip=2001:db8:abcd:2::10&secret=${secrets.postbackSecret}&format=json`,
+    );
+    assert.equal(bypassCb.status, 403);
+    assert.equal(((await bypassCb.json()) as { code?: string }).code, "IP_MISMATCH");
+    assert.equal(bypassSession.status, "rejected");
+
+    // 11. Dual-stack IPv6 /64 match succeeds on postback, return IP mismatch rejects on claim
+    const v6Start = await fetch(`${base}/api/ads/lootlabs/start`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-test-user": "u2",
+        "x-forwarded-for": "2001:db8:abcd:1::10",
+        "user-agent": "ToledoTestAgent/1.0",
+      },
+      body: JSON.stringify({ purpose: "coins" }),
+    });
+    assert.equal(v6Start.status, 200);
+    const v6Token = new URL(((await v6Start.json()) as { url: string }).url).searchParams.get("subid");
+    assert.ok(v6Token);
+    const v6Session = await db.lootLabsSession.findUnique({ where: { token: v6Token } });
+    assert.ok(v6Session);
+    v6Session.createdAt = new Date(Date.now() - 60_000);
+    const v6Cb = await fetch(
+      `${base}/api/ads/lootlabs/callback?click_id=${v6Token}&unique_id=ll_evt_v6ok&ip=2001:0db8:abcd:0001::beef&secret=${secrets.postbackSecret}&format=json`,
+    );
+    assert.equal(v6Cb.status, 200);
+    const u2BeforeMismatch = (await db.user.findUnique({ where: { id: "u2" } }))?.coins;
+    const mismatchReturn = await fetch(`${base}/api/ads/lootlabs/session/${v6Token}`, {
+      headers: {
+        "x-test-user": "u2",
+        "x-forwarded-for": "2001:db8:ffff:9::1",
+        "user-agent": "ToledoTestAgent/1.0",
+      },
+    });
+    assert.equal(mismatchReturn.status, 200);
+    assert.equal(((await mismatchReturn.json()) as { status?: string }).status, "rejected");
+    assert.equal((await db.user.findUnique({ where: { id: "u2" } }))?.coins, u2BeforeMismatch);
+
+    // 12. Optional UA match check rejects mismatched browser UA when enabled
+    cfg.lootlabs.requireReturnUaMatch = true;
+    const uaStart = await fetch(`${base}/api/ads/lootlabs/start`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-test-user": "u2",
+        "x-forwarded-for": "2001:db8:abcd:1::10",
+        "user-agent": "AgentA/1.0",
+      },
+      body: JSON.stringify({ purpose: "coins" }),
+    });
+    assert.equal(uaStart.status, 200);
+    const uaToken = new URL(((await uaStart.json()) as { url: string }).url).searchParams.get("subid");
+    assert.ok(uaToken);
+    const uaSession = await db.lootLabsSession.findUnique({ where: { token: uaToken } });
+    assert.ok(uaSession);
+    uaSession.createdAt = new Date(Date.now() - 60_000);
+    const uaCb = await fetch(
+      `${base}/api/ads/lootlabs/callback?click_id=${uaToken}&unique_id=ll_evt_ua&ip=2001:db8:abcd:1::10&secret=${secrets.postbackSecret}&format=json`,
+    );
+    assert.equal(uaCb.status, 200);
+    const uaReturn = await fetch(`${base}/api/ads/lootlabs/session/${uaToken}`, {
+      headers: {
+        "x-test-user": "u2",
+        "x-forwarded-for": "2001:db8:abcd:1::10",
+        "user-agent": "AgentB/1.0",
+      },
+    });
+    assert.equal(uaReturn.status, 200);
+    assert.equal(((await uaReturn.json()) as { status?: string }).status, "rejected");
+    cfg.lootlabs.requireReturnUaMatch = false;
+
+    // 13. url_encryptor preserves valueless LootLabs short-link flags and omits outgoing unique_id
+    const originalAxiosPost = axios.post;
+    (axios as { post: typeof axios.post }).post = (async () => ({
+      data: { type: "success", data: "abc+def/ghi==" },
+    })) as unknown as typeof axios.post;
+    try {
+      const encryptedLink = await defaultGenerateMonetizedUrl({
+        apiBaseUrl: "https://creators.lootlabs.gg/api/public",
+        apiToken: "tok",
+        title: "Reward",
+        destinationUrl: "https://panel.example.test/coins/daily?lootlabs_session=123",
+        token: "session_tok_123",
+        tierId: 1,
+        numberOfTasks: 2,
+        theme: 3,
+        redirectLinkUrl: "https://loot-link.com/s?ADKTQPSr",
+      });
+      assert.ok(encryptedLink.includes("?ADKTQPSr&"));
+      assert.equal(encryptedLink.includes("?ADKTQPSr="), false);
+      assert.ok(encryptedLink.includes("data=abc%2Bdef%2Fghi%3D%3D"));
+      assert.ok(encryptedLink.includes("puid=session_tok_123"));
+      assert.equal(encryptedLink.includes("unique_id="), false);
+    } finally {
+      (axios as { post: typeof axios.post }).post = originalAxiosPost;
+    }
+
+    cfg.lootlabs.minCompletionSeconds = 0;
     cfg.lootlabs.cooldownMinutes = savedCooldown;
     cfg.lootlabs.dailyLimit = savedDailyLimit;
   } finally {

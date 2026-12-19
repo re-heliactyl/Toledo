@@ -13,6 +13,7 @@ import cache from "../handlers/cache.ts";
 import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
 import { getErrorMessage } from "../handlers/errors.ts";
 import { getPerkFlags } from "../handlers/packPerks.ts";
+import { getAdsConfig } from "../handlers/adsConfig.ts";
 import { getPromoBannersConfig, getReferralConfig } from "../handlers/promoConfig.ts";
 import { isStakingEnabled } from "../handlers/stakingConfig.ts";
 import log from "../handlers/log.ts";
@@ -101,6 +102,8 @@ interface PublicSettingsPayload {
     promoBanners: boolean;
     referrals: boolean;
     referralGodPackReward: boolean;
+    adsEnabled: boolean;
+    adsOnPwa: boolean;
   };
   desktopApp: {
     enabled: boolean;
@@ -277,6 +280,7 @@ async function getPublicSettings(db: PrismaClient): Promise<PublicSettingsPayloa
   const panelDomain = skyport.getConfig().domain;
   const bannerConfig = getPromoBannersConfig(settings);
   const referralConfig = getReferralConfig(settings);
+  const adsConfig = getAdsConfig(settings);
 
   const payload: PublicSettingsPayload = {
     name: settings.website?.name || "Heliactyl",
@@ -296,6 +300,8 @@ async function getPublicSettings(db: PrismaClient): Promise<PublicSettingsPayloa
       promoBanners: bannerConfig.enabled,
       referrals: referralConfig.enabled,
       referralGodPackReward: referralConfig.godPackReward.enabled,
+      adsEnabled: adsConfig.enabled,
+      adsOnPwa: adsConfig.enabled && adsConfig.enabledOnPwa,
     },
     desktopApp: {
       enabled: isDesktopAppEnabled,

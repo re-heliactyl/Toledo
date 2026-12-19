@@ -54,6 +54,12 @@
           },
           "godPackVpnAccess": {
             "type": "boolean"
+          },
+          "adsEnabled": {
+            "type": "boolean"
+          },
+          "adsOnPwa": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -115,6 +121,12 @@
                 "type": "boolean"
               },
               "godPackVpnAccess": {
+                "type": "boolean"
+              },
+              "adsEnabled": {
+                "type": "boolean"
+              },
+              "adsOnPwa": {
                 "type": "boolean"
               }
             },
@@ -19050,6 +19062,12 @@
                           "type": "boolean"
                         },
                         "godPackVpnAccess": {
+                          "type": "boolean"
+                        },
+                        "adsEnabled": {
+                          "type": "boolean"
+                        },
+                        "adsOnPwa": {
                           "type": "boolean"
                         }
                       },
