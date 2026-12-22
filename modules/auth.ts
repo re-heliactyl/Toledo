@@ -341,7 +341,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
       return res.status(401).json({ error: "Invalid email or password" });
     }
 
-    if (clientIp && user.discordId) {
+    if (clientIp && user.discordId && !authz.isUserBanned(user as unknown as AuthzUserRecord)) {
       const ipCheckResult = await ipCheck.checkAndRecordIp(clientIp, user.discordId, user.id);
       if (!ipCheckResult.allowed) {
         const bannedUser = await getBanAwareUser(user.id);
@@ -589,7 +589,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         return res.status(404).json({ error: "User not found" });
       }
 
-      if (clientIp && user.discordId) {
+      if (clientIp && user.discordId && !authz.isUserBanned(user as unknown as AuthzUserRecord)) {
         const ipCheckResult = await ipCheck.checkAndRecordIp(clientIp, user.discordId, user.id);
         if (!ipCheckResult.allowed) {
           const bannedUser = await getBanAwareUser(user.id);

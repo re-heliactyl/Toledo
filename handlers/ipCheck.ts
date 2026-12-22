@@ -21,6 +21,14 @@ export interface AutoBanReasonContext {
   ipAddress: string;
 }
 
+export interface ParsedAutoBanReason {
+  bannedUserId: string | null;
+  bannedDiscordId: string | null;
+  conflictingUserId: string | null;
+  conflictingDiscordId: string | null;
+  ipAddress: string | null;
+}
+
 export interface IpHistoryRecord {
   ipAddress: string;
   discordId: string;
@@ -112,6 +120,56 @@ export function buildAutoBanReason({
   ].join(" | ");
 
   return `${AUTO_BAN_REASON} ${details} If you believe this is a mistake, open a support ticket or create a Discord ticket for an unban review.`;
+}
+
+function normalizeParsedToken(value: string | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toLowerCase() === "unknown") {
+    return null;
+  }
+  return trimmed;
+}
+
+export function parseAutoBanReason(
+  reason: string | null | undefined,
+): ParsedAutoBanReason | null {
+  if (!reason || !reason.trim()) {
+    return null;
+  }
+
+  const bannedUserId = normalizeParsedToken(
+    reason.match(/Banned user ID:\s*([^|\s]+)/i)?.[1],
+  );
+  const bannedDiscordId = normalizeParsedToken(
+    reason.match(/Banned Discord ID:\s*([^|\s]+)/i)?.[1],
+  );
+  const conflictingUserId = normalizeParsedToken(
+    reason.match(/Conflicting user ID:\s*([^|\s]+)/i)?.[1],
+  );
+  const conflictingDiscordId = normalizeParsedToken(
+    reason.match(/Conflicting Discord ID:\s*([^|\s]+)/i)?.[1],
+  );
+  const rawIp = normalizeParsedToken(reason.match(/IP:\s*([^|\s]+)/i)?.[1]);
+  const ipAddress = rawIp ? normalizeIp(rawIp) || rawIp : null;
+
+  if (
+    !bannedUserId &&
+    !bannedDiscordId &&
+    !conflictingUserId &&
+    !conflictingDiscordId &&
+    !ipAddress
+  ) {
+    return null;
+  }
+
+  return {
+    bannedUserId,
+    bannedDiscordId,
+    conflictingUserId,
+    conflictingDiscordId,
+    ipAddress,
+  };
 }
 
 export default function createIpCheck(db: IpCheckDb): IpCheckService {

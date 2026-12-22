@@ -422,6 +422,37 @@ const lootlabsCallbackFields = {
   sig: z.string().trim().max(256).optional(),
 };
 
+const altUserSummarySchema = z.object({
+  id: z.string(),
+  username: z.string(),
+  email: z.string(),
+  skyportId: z.number().nullable(),
+  discordId: z.string().nullable(),
+  isBanned: z.boolean(),
+  banReason: z.string().nullable(),
+  bannedAt: z.string().nullable(),
+  bannedByUsername: z.string().nullable(),
+  createdAt: z.string(),
+  coins: z.number(),
+  ipHistory: z.array(
+    z.object({
+      id: z.string(),
+      ipAddress: z.string(),
+      createdAt: z.string(),
+    }),
+  ),
+  parsedBanReason: z
+    .object({
+      bannedUserId: z.string().nullable(),
+      bannedDiscordId: z.string().nullable(),
+      conflictingUserId: z.string().nullable(),
+      conflictingDiscordId: z.string().nullable(),
+      ipAddress: z.string().nullable(),
+    })
+    .nullable(),
+  detectionSources: z.array(z.string()),
+});
+
 export const schemas = {
   publicSettingsFeatures,
   publicSettingsResponse,
@@ -1095,6 +1126,84 @@ export const schemas = {
       .min(3, "Ban reason must be at least 3 characters")
       .max(2000, "Ban reason cannot exceed 2000 characters")
       .trim(),
+  }),
+
+  adminAltConflictInspectQuery: z.object({
+    query: z
+      .string({ error: "Query is required" })
+      .trim()
+      .min(1, "Query is required")
+      .max(191, "Query is too long"),
+    altQuery: z
+      .string()
+      .trim()
+      .min(1, "Alt query cannot be empty")
+      .max(191, "Alt query is too long")
+      .optional(),
+  }),
+
+  adminResolveAltConflict: z.object({
+    keepIdentifier: z
+      .string({ error: "Account to keep is required" })
+      .trim()
+      .min(1, "Account to keep is required")
+      .max(191, "Account identifier is too long"),
+    banIdentifier: z
+      .string({ error: "Alt account to ban is required" })
+      .trim()
+      .min(1, "Alt account to ban is required")
+      .max(191, "Account identifier is too long"),
+    banReason: z
+      .string()
+      .trim()
+      .min(3, "Ban reason must be at least 3 characters")
+      .max(2000, "Ban reason cannot exceed 2000 characters")
+      .optional(),
+    clearIpHistory: z.boolean().optional().default(true),
+    allowlistIp: z.boolean().optional().default(false),
+    ipAddress: z
+      .string()
+      .trim()
+      .max(64, "IP address is too long")
+      .optional(),
+  }),
+
+  adminAltConflictInspectResponse: z.object({
+    primaryUser: z.lazy(() => altUserSummarySchema).nullable(),
+    candidates: z.array(z.lazy(() => altUserSummarySchema)),
+    sharedIps: z.array(z.string()),
+    searchedIp: z.string().nullable(),
+  }),
+
+  adminResolveAltConflictResponse: z.object({
+    success: z.boolean(),
+    keptUser: z.object({
+      id: z.string(),
+      username: z.string(),
+      email: z.string(),
+      discordId: z.string().nullable(),
+      skyportId: z.number().nullable(),
+      isBanned: z.boolean(),
+      reason: z.string().nullable(),
+      bannedAt: z.string().nullable(),
+      bannedByUserId: z.string().nullable(),
+      bannedByUsername: z.string().nullable(),
+    }),
+    bannedUser: z.object({
+      id: z.string(),
+      username: z.string(),
+      email: z.string(),
+      discordId: z.string().nullable(),
+      skyportId: z.number().nullable(),
+      isBanned: z.boolean(),
+      reason: z.string().nullable(),
+      bannedAt: z.string().nullable(),
+      bannedByUserId: z.string().nullable(),
+      bannedByUsername: z.string().nullable(),
+    }),
+    clearedIpCount: z.number(),
+    transferredIps: z.array(z.string()),
+    allowlistedIp: z.string().nullable(),
   }),
 
   // Node management

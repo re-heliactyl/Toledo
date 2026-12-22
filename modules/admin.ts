@@ -24,6 +24,11 @@ import { getErrorCode, getErrorMessage } from "../handlers/errors.ts";
 import { getSftpIpMode, setSftpIpMode } from "../handlers/sftp.ts";
 import { removeServerSubdomains } from "./server/subdomains.ts";
 import { getClientIp, normalizeIp } from "../handlers/antiVpnAllowlist.ts";
+import {
+  AltResolutionError,
+  inspectAltConflict,
+  resolveAltConflict,
+} from "../handlers/altResolution.ts";
 import { markServerSuspended, clearServerSuspension } from "../handlers/suspensions.ts";
 import {
   skyport,
@@ -95,6 +100,7 @@ interface BanUserSummary {
   id: string;
   username: string;
   email: string;
+  discordId: string | null;
   skyportId: number | null;
   isBanned: boolean;
   banReason: string | null;
@@ -191,6 +197,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     id: true,
     username: true,
     email: true,
+    discordId: true,
     skyportId: true,
     isBanned: true,
     banReason: true,
@@ -1862,6 +1869,131 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     }
   });
 
+  app.get(
+    "/api/users/alt-conflict/inspect",
+    validate(schemas.adminAltConflictInspectQuery, "query"),
+    async (req: Request, res: Response) => {
+      if (!(await checkAdmin(req, "admin.users.view"))) {
+        return res.status(403).json({ error: "Unauthorized" });
+      }
+
+      try {
+        const { query, altQuery } = req.query as { query: string; altQuery?: string };
+        const result = await inspectAltConflict(db, query, altQuery);
+        return res.json(result);
+      } catch (error) {
+        console.error("Error inspecting alt conflict:", error);
+        return res.status(500).json({ error: "Internal server error" });
+      }
+    }
+  );
+
+  app.post(
+    "/api/users/alt-conflict/resolve",
+    adminWriteRateLimit,
+    validate(schemas.adminResolveAltConflict),
+    async (req: Request, res: Response) => {
+      if (!(await authz.hasPermission(req as unknown as AuthzRequest, "admin.users.ban"))) {
+        return res.status(403).json({ error: "Unauthorized" });
+      }
+
+      try {
+        const body = req.body as {
+          keepIdentifier: string;
+          banIdentifier: string;
+          banReason?: string;
+          clearIpHistory?: boolean;
+          allowlistIp?: boolean;
+          ipAddress?: string;
+        };
+
+        if (
+          body.allowlistIp === true &&
+          !(await checkAdmin(req, "admin.settings.manage"))
+        ) {
+          return res.status(403).json({
+            error: "Modifying anti-VPN allowlist requires admin.settings.manage permission",
+          });
+        }
+
+        const actor = authz.getSessionUser(req as unknown as AuthzRequest);
+        const actorIp = getClientIp(req);
+
+        const result = await resolveAltConflict(db, {
+          keepIdentifier: body.keepIdentifier,
+          banIdentifier: body.banIdentifier,
+          banReason: body.banReason,
+          clearIpHistory: body.clearIpHistory,
+          allowlistIp: body.allowlistIp,
+          ipAddress: body.ipAddress,
+          actor,
+          actorIp,
+        });
+
+        if (result.bannedUser.skyportId) {
+          await skyport.application.users
+            .suspend(result.bannedUser.skyportId)
+            .catch((err: unknown) => {
+              console.warn(
+                `[Skyport] Could not suspend alt user #${result.bannedUser.skyportId} on alt resolution:`,
+                extractSkyportError(err).message
+              );
+            });
+        }
+
+        if (result.keptUser.skyportId) {
+          await skyport.application.users
+            .unsuspend(result.keptUser.skyportId)
+            .catch((err: unknown) => {
+              console.warn(
+                `[Skyport] Could not unsuspend kept user #${result.keptUser.skyportId} on alt resolution:`,
+                extractSkyportError(err).message
+              );
+            });
+        }
+
+        const appWithAfk = app as ExpressWithAfk;
+        if (appWithAfk.afkManager) {
+          appWithAfk.afkManager.disconnectUser(result.bannedUser.id, "banned");
+        }
+
+        log(
+          "alt conflict resolved",
+          `${actor?.username || "staff"} kept ${result.keptUser.username} (${result.keptUser.id}) unbanned, banned alt ${result.bannedUser.username} (${result.bannedUser.id}), cleared ${result.clearedIpCount} IP row(s), transferred ${result.transferredIps.length} IP(s)`
+        );
+
+        return res.json({
+          success: true,
+          keptUser: {
+            id: result.keptUser.id,
+            username: result.keptUser.username,
+            email: result.keptUser.email,
+            discordId: result.keptUser.discordId,
+            skyportId: result.keptUser.skyportId,
+            ...serializeBanState(result.keptUser),
+          },
+          bannedUser: {
+            id: result.bannedUser.id,
+            username: result.bannedUser.username,
+            email: result.bannedUser.email,
+            discordId: result.bannedUser.discordId,
+            skyportId: result.bannedUser.skyportId,
+            ...serializeBanState(result.bannedUser),
+          },
+          clearedIpCount: result.clearedIpCount,
+          transferredIps: result.transferredIps,
+          allowlistedIp: result.allowlistedIp,
+        });
+      } catch (error: unknown) {
+        if (error instanceof AltResolutionError) {
+          return res.status(error.status).json({ error: error.message });
+        }
+        console.error("Error resolving alt conflict:", error);
+        return res.status(500).json({ error: "Internal server error" });
+      }
+    }
+  );
+
   app.get("/api/users/:id/ban", validate(schemas.userIdParam, "params"), async (req: Request, res: Response) => {
     if (!(await authz.getAdminStatus(req as unknown as AuthzRequest))) {
       return res.status(403).json({ error: "Unauthorized" });
@@ -1990,6 +2122,13 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
             );
           });
         }
+
+        // Clear the unbanned user's own IP history to prevent immediate self-conflicts
+        await db.ipHistory.deleteMany({
+          where: user.discordId
+            ? { OR: [{ userId: user.id }, { discordId: user.discordId }] }
+            : { userId: user.id },
+        });
 
         await db.notification.create({
           data: {

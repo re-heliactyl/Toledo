@@ -1772,6 +1772,534 @@
           "reason"
         ]
       },
+      "adminAltConflictInspectQuery": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 191
+          },
+          "altQuery": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 191
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "adminResolveAltConflict": {
+        "type": "object",
+        "properties": {
+          "keepIdentifier": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 191
+          },
+          "banIdentifier": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 191
+          },
+          "banReason": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 2000
+          },
+          "clearIpHistory": {
+            "type": "boolean",
+            "default": true
+          },
+          "allowlistIp": {
+            "type": "boolean",
+            "default": false
+          },
+          "ipAddress": {
+            "type": "string",
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "keepIdentifier",
+          "banIdentifier"
+        ]
+      },
+      "adminAltConflictInspectResponse": {
+        "type": "object",
+        "properties": {
+          "primaryUser": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "username": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              },
+              "skyportId": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "discordId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "isBanned": {
+                "type": "boolean"
+              },
+              "banReason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bannedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bannedByUsername": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "coins": {
+                "type": "number"
+              },
+              "ipHistory": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "ipAddress": {
+                      "type": "string"
+                    },
+                    "createdAt": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "ipAddress",
+                    "createdAt"
+                  ]
+                }
+              },
+              "parsedBanReason": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "bannedUserId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "bannedDiscordId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "conflictingUserId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "conflictingDiscordId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "ipAddress": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "bannedUserId",
+                  "bannedDiscordId",
+                  "conflictingUserId",
+                  "conflictingDiscordId",
+                  "ipAddress"
+                ]
+              },
+              "detectionSources": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "id",
+              "username",
+              "email",
+              "skyportId",
+              "discordId",
+              "isBanned",
+              "banReason",
+              "bannedAt",
+              "bannedByUsername",
+              "createdAt",
+              "coins",
+              "ipHistory",
+              "parsedBanReason",
+              "detectionSources"
+            ]
+          },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "username": {
+                  "type": "string"
+                },
+                "email": {
+                  "type": "string"
+                },
+                "skyportId": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "discordId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "isBanned": {
+                  "type": "boolean"
+                },
+                "banReason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "bannedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "bannedByUsername": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "createdAt": {
+                  "type": "string"
+                },
+                "coins": {
+                  "type": "number"
+                },
+                "ipHistory": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "ipAddress": {
+                        "type": "string"
+                      },
+                      "createdAt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "ipAddress",
+                      "createdAt"
+                    ]
+                  }
+                },
+                "parsedBanReason": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "bannedUserId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "bannedDiscordId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "conflictingUserId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "conflictingDiscordId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "ipAddress": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "bannedUserId",
+                    "bannedDiscordId",
+                    "conflictingUserId",
+                    "conflictingDiscordId",
+                    "ipAddress"
+                  ]
+                },
+                "detectionSources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "username",
+                "email",
+                "skyportId",
+                "discordId",
+                "isBanned",
+                "banReason",
+                "bannedAt",
+                "bannedByUsername",
+                "createdAt",
+                "coins",
+                "ipHistory",
+                "parsedBanReason",
+                "detectionSources"
+              ]
+            }
+          },
+          "sharedIps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "searchedIp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "primaryUser",
+          "candidates",
+          "sharedIps",
+          "searchedIp"
+        ]
+      },
+      "adminResolveAltConflictResponse": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "keptUser": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "username": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              },
+              "discordId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "skyportId": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "isBanned": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bannedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bannedByUserId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bannedByUsername": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "username",
+              "email",
+              "discordId",
+              "skyportId",
+              "isBanned",
+              "reason",
+              "bannedAt",
+              "bannedByUserId",
+              "bannedByUsername"
+            ]
+          },
+          "bannedUser": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "username": {
+                "type": "string"
+              },
+              "email": {
+                "type": "string"
+              },
+              "discordId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "skyportId": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "isBanned": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bannedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bannedByUserId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bannedByUsername": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "username",
+              "email",
+              "discordId",
+              "skyportId",
+              "isBanned",
+              "reason",
+              "bannedAt",
+              "bannedByUserId",
+              "bannedByUsername"
+            ]
+          },
+          "clearedIpCount": {
+            "type": "number"
+          },
+          "transferredIps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowlistedIp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "success",
+          "keptUser",
+          "bannedUser",
+          "clearedIpCount",
+          "transferredIps",
+          "allowlistedIp"
+        ]
+      },
       "nodeCreate": {
         "type": "object",
         "properties": {
@@ -24426,6 +24954,619 @@
                     }
                   },
                   "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/users/alt-conflict/inspect": {
+      "get": {
+        "summary": "Inspect user IP mismatch conflicts and candidate alt accounts",
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 191
+            },
+            "required": true,
+            "name": "query",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 191
+            },
+            "required": false,
+            "name": "altQuery",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "primaryUser": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "username": {
+                          "type": "string"
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "skyportId": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "discordId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "isBanned": {
+                          "type": "boolean"
+                        },
+                        "banReason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "bannedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "bannedByUsername": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "createdAt": {
+                          "type": "string"
+                        },
+                        "coins": {
+                          "type": "number"
+                        },
+                        "ipHistory": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "ipAddress": {
+                                "type": "string"
+                              },
+                              "createdAt": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "ipAddress",
+                              "createdAt"
+                            ]
+                          }
+                        },
+                        "parsedBanReason": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "properties": {
+                            "bannedUserId": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "bannedDiscordId": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "conflictingUserId": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "conflictingDiscordId": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "ipAddress": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "bannedUserId",
+                            "bannedDiscordId",
+                            "conflictingUserId",
+                            "conflictingDiscordId",
+                            "ipAddress"
+                          ]
+                        },
+                        "detectionSources": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "username",
+                        "email",
+                        "skyportId",
+                        "discordId",
+                        "isBanned",
+                        "banReason",
+                        "bannedAt",
+                        "bannedByUsername",
+                        "createdAt",
+                        "coins",
+                        "ipHistory",
+                        "parsedBanReason",
+                        "detectionSources"
+                      ]
+                    },
+                    "candidates": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "username": {
+                            "type": "string"
+                          },
+                          "email": {
+                            "type": "string"
+                          },
+                          "skyportId": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
+                          "discordId": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "isBanned": {
+                            "type": "boolean"
+                          },
+                          "banReason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "bannedAt": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "bannedByUsername": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "createdAt": {
+                            "type": "string"
+                          },
+                          "coins": {
+                            "type": "number"
+                          },
+                          "ipHistory": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "ipAddress": {
+                                  "type": "string"
+                                },
+                                "createdAt": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "ipAddress",
+                                "createdAt"
+                              ]
+                            }
+                          },
+                          "parsedBanReason": {
+                            "type": [
+                              "object",
+                              "null"
+                            ],
+                            "properties": {
+                              "bannedUserId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "bannedDiscordId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "conflictingUserId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "conflictingDiscordId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "ipAddress": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "bannedUserId",
+                              "bannedDiscordId",
+                              "conflictingUserId",
+                              "conflictingDiscordId",
+                              "ipAddress"
+                            ]
+                          },
+                          "detectionSources": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "username",
+                          "email",
+                          "skyportId",
+                          "discordId",
+                          "isBanned",
+                          "banReason",
+                          "bannedAt",
+                          "bannedByUsername",
+                          "createdAt",
+                          "coins",
+                          "ipHistory",
+                          "parsedBanReason",
+                          "detectionSources"
+                        ]
+                      }
+                    },
+                    "sharedIps": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "searchedIp": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "primaryUser",
+                    "candidates",
+                    "sharedIps",
+                    "searchedIp"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      }
+    },
+    "/api/users/alt-conflict/resolve": {
+      "post": {
+        "summary": "Atomically unban kept account, ban alt account, and transfer/clear conflicting IP history",
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "sessionAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "keepIdentifier": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 191
+                  },
+                  "banIdentifier": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 191
+                  },
+                  "banReason": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 2000
+                  },
+                  "clearIpHistory": {
+                    "type": "boolean",
+                    "default": true
+                  },
+                  "allowlistIp": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "ipAddress": {
+                    "type": "string",
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "keepIdentifier",
+                  "banIdentifier"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "keptUser": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "username": {
+                          "type": "string"
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "discordId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "skyportId": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "isBanned": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "bannedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "bannedByUserId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "bannedByUsername": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "username",
+                        "email",
+                        "discordId",
+                        "skyportId",
+                        "isBanned",
+                        "reason",
+                        "bannedAt",
+                        "bannedByUserId",
+                        "bannedByUsername"
+                      ]
+                    },
+                    "bannedUser": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "username": {
+                          "type": "string"
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "discordId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "skyportId": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "isBanned": {
+                          "type": "boolean"
+                        },
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "bannedAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "bannedByUserId": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "bannedByUsername": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "username",
+                        "email",
+                        "discordId",
+                        "skyportId",
+                        "isBanned",
+                        "reason",
+                        "bannedAt",
+                        "bannedByUserId",
+                        "bannedByUsername"
+                      ]
+                    },
+                    "clearedIpCount": {
+                      "type": "number"
+                    },
+                    "transferredIps": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "allowlistedIp": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "success",
+                    "keptUser",
+                    "bannedUser",
+                    "clearedIpCount",
+                    "transferredIps",
+                    "allowlistedIp"
+                  ]
                 }
               }
             }

@@ -627,7 +627,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
           });
         }
 
-        if (clientIp && !vpnAllowedByPack) {
+        if (clientIp && !vpnAllowedByPack && !user.isBanned) {
           const bypassIds = (settings.api?.client?.discord?.vpn_bypass_ids || []).map(String);
           const isBypassed = bypassIds.includes(userData.id) && user.twoFactorEnabled === true;
 

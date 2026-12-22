@@ -480,6 +480,8 @@
    { method: 'get', path: '/api/users/bulk/resources', tag: 'Admin', summary: 'Bulk fetch user resource allocations', query: schemas.bulkUserQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/users/bulk/ban-status', tag: 'Admin', summary: 'Bulk fetch user ban statuses', query: schemas.bulkUserQuery, security: 'sessionAuth' },
    { method: 'get', path: '/api/users/bulk/discord-ids', tag: 'Admin', summary: 'Bulk fetch user Discord IDs', security: 'sessionAuth' },
+   { method: 'get', path: '/api/users/alt-conflict/inspect', tag: 'Admin', summary: 'Inspect user IP mismatch conflicts and candidate alt accounts', query: schemas.adminAltConflictInspectQuery, successSchema: schemas.adminAltConflictInspectResponse, security: 'sessionAuth' },
+   { method: 'post', path: '/api/users/alt-conflict/resolve', tag: 'Admin', summary: 'Atomically unban kept account, ban alt account, and transfer/clear conflicting IP history', body: schemas.adminResolveAltConflict, successSchema: schemas.adminResolveAltConflictResponse, security: 'sessionAuth' },
    { method: 'get', path: '/api/users/{id}/ban', tag: 'Admin', summary: 'Get user ban status', params: schemas.userIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/users/{id}/ban', tag: 'Admin', summary: 'Ban a user account', params: schemas.userIdParam, body: schemas.adminBanUser, security: 'sessionAuth' },
    { method: 'delete', path: '/api/users/{id}/ban', tag: 'Admin', summary: 'Unban a user account', params: schemas.userIdParam, security: 'sessionAuth' },
