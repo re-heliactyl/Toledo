@@ -107,7 +107,13 @@ async function tryStreamViaSftp(
   const authz = createAuthz(db);
   const panelUser = authz.getPanelUser(req);
   const sessionUser = authz.getSessionUser(req);
-  const resolved = await resolveServerSftpCredentials(db, panelUser, sessionUser?.id, serverId);
+  let resolved: Awaited<ReturnType<typeof resolveServerSftpCredentials>>;
+  try {
+    resolved = await resolveServerSftpCredentials(db, panelUser, sessionUser?.id, serverId);
+  } catch (error) {
+    console.error("Failed to resolve SFTP credentials for download fallback:", error);
+    return false;
+  }
   if (!resolved.ok) {
     return false;
   }
@@ -233,10 +239,22 @@ export async function load(app: Application, db?: PrismaClient): Promise<void> {
           }
         }
 
-        const envelope = await skyport.client.files.contents(serverId, normalizedFile);
-        const contents = envelope?.attributes?.contents ?? "";
-        const text = String(contents);
-        if (text.includes("\uFFFD")) {
+        let text = "";
+        let binaryContentsRejected = false;
+        try {
+          const envelope = await skyport.client.files.contents(serverId, normalizedFile);
+          const contents = envelope?.attributes?.contents ?? "";
+          text = String(contents);
+        } catch (contentsError) {
+          const contentsExtracted = extractSkyportError(contentsError);
+          if (contentsExtracted.status === 415 || contentsExtracted.status === 422) {
+            binaryContentsRejected = true;
+          } else {
+            throw contentsError;
+          }
+        }
+
+        if (binaryContentsRejected || text.includes("\uFFFD")) {
           const streamed = await tryStreamViaSftp(
             req,
             res,
