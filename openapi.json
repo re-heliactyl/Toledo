@@ -1378,6 +1378,17 @@
           "currentPassword": {
             "type": "string",
             "minLength": 1
+          },
+          "totpCode": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 6,
+            "pattern": "^\\d+$"
+          },
+          "backupCode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20
           }
         },
         "required": [
@@ -6549,6 +6560,17 @@
                   "currentPassword": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "totpCode": {
+                    "type": "string",
+                    "minLength": 6,
+                    "maxLength": 6,
+                    "pattern": "^\\d+$"
+                  },
+                  "backupCode": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20
                   }
                 },
                 "required": [

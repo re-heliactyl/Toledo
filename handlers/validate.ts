@@ -908,6 +908,17 @@ export const schemas = {
     currentPassword: z
       .string({ error: "Current password is required" })
       .min(1, "Current password is required"),
+    totpCode: z
+      .string()
+      .length(6, "Code must be exactly 6 digits")
+      .regex(/^\d+$/, "Code must contain only digits")
+      .optional(),
+    backupCode: z
+      .string()
+      .trim()
+      .min(1, "Backup code cannot be empty")
+      .max(20, "Backup code cannot exceed 20 characters")
+      .optional(),
   }),
 
   stepUpBody: z.object({

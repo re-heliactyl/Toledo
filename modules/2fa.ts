@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import bcrypt from "bcrypt";
 import speakeasy from "speakeasy";
 import qrcode from "qrcode";
 import type { Application, Request, Response } from "express";
@@ -76,10 +75,6 @@ interface TwoFactorRequest extends Request {
 interface TwoFactorVerifyBody {
   code: string;
   secret: string;
-}
-
-interface TwoFactorDisableBody {
-  currentPassword: string;
 }
 
 interface TwoFactorLoginVerifyBody {
@@ -316,20 +311,17 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           return res.status(401).json({ error: "Not authenticated" });
         }
         const userId = String(sessionUser.id);
-        const { currentPassword } = req.body as TwoFactorDisableBody;
 
-        const user = await db.user.findUnique({
-          where: { id: userId },
-          select: { twoFactorEnabled: true, password: true },
+        const stepUp = await verifyStepUp(req, db as unknown as StepUpDb, sessionUser.id, {
+          requirePassword: true,
+          requireMfa: true,
+          allowBackupCode: true,
         });
-
-        if (!user || !user.twoFactorEnabled) {
-          return res.status(400).json({ error: "Two-factor authentication is not enabled" });
+        if (!stepUp.ok) {
+          return res.status(stepUp.status).json({ error: stepUp.error });
         }
-
-        const passwordMatch = await bcrypt.compare(currentPassword, user.password);
-        if (!passwordMatch) {
-          return res.status(401).json({ error: "Current password is incorrect" });
+        if (!stepUp.user.twoFactorEnabled) {
+          return res.status(400).json({ error: "Two-factor authentication is not enabled" });
         }
 
         await db.user.update({
