@@ -3,6 +3,7 @@ import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import { validate, schemas } from "../handlers/validate.ts";
 import { createAuthRateLimit, preferenceWriteRateLimit } from "../handlers/rateLimit.ts";
 import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
+import { isSessionStored } from "../handlers/authExchange.ts";
 import { createPushDelivery } from "../handlers/pushDelivery.ts";
 import { startPushPollers } from "../handlers/pushPollers.ts";
 
@@ -109,7 +110,14 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         preferences?: { notifyInbox?: boolean; notifyServers?: boolean; notifyBroadcasts?: boolean };
       };
       const userAgent = String(req.get("user-agent") ?? "").slice(0, 512) || null;
-      const fields = { userId, p256dh: body.keys.p256dh, auth: body.keys.auth, userAgent, ...body.preferences };
+      const fields = {
+        userId,
+        p256dh: body.keys.p256dh,
+        auth: body.keys.auth,
+        sessionId: req.sessionID,
+        userAgent,
+        ...body.preferences,
+      };
       try {
         // A device signing into another account takes its subscription along.
         const sub = await db.pushSubscription.upsert({
@@ -118,6 +126,12 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           update: fields,
           select: { id: true, notifyInbox: true, notifyServers: true, notifyBroadcasts: true },
         });
+
+        // The session may have been revoked while this request was open.
+        if (!(await isSessionStored(req))) {
+          await db.pushSubscription.deleteMany({ where: { id: sub.id, sessionId: req.sessionID } });
+          return res.status(401).json({ error: "Unauthorized" });
+        }
 
         // Cap active subscriptions per user by evicting oldest rows beyond the limit.
         const overflow = await db.pushSubscription.findMany({

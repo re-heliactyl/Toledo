@@ -158,6 +158,7 @@ model PushSubscription {
   endpoint         String   @unique @db.VarChar(768)
   p256dh           String
   auth             String
+  sessionId        String?
   userAgent        String?  @db.Text
   notifyInbox      Boolean   @default(true)
   notifyServers    Boolean   @default(true)

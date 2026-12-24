@@ -18,6 +18,8 @@ interface SubscriptionRecord {
 
 interface MockRequest {
   session: { userinfo: { id: string } };
+  sessionID: string;
+  sessionStore: { get(sid: string, cb: (err: null, session: object) => void): void };
   query: Record<string, string>;
   body: Record<string, unknown>;
   ip?: string;
@@ -166,6 +168,8 @@ function mockReq(userId: string, input: { query?: Record<string, string>; body?:
   const ip = input.ip ?? "203.0.113.10";
   return {
     session: { userinfo: { id: userId } },
+    sessionID: `sid-${userId}`,
+    sessionStore: { get: (_sid, cb) => cb(null, {}) },
     query: input.query ?? {},
     body: input.body ?? {},
     ip,

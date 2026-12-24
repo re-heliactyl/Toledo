@@ -55,7 +55,7 @@ export async function fetchSkyportPanelAttributes(skyportId: number): Promise<Pa
   return adaptUser(skyportUser, adaptedServers).attributes as unknown as PanelUserInfo;
 }
 
-async function isSessionStored(req: Request): Promise<boolean> {
+export async function isSessionStored(req: Request): Promise<boolean> {
   return Boolean(await fetchSingleSession(getStore(req), null, getSessionsDbPath(), req.sessionID));
 }
 

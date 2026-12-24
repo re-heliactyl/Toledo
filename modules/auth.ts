@@ -1003,10 +1003,19 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
       console.error("Logout notification error:", error);
     }
 
-    req.session.destroy((err: unknown) => {
+    const { sessionID } = req;
+    req.session.destroy(async (err: unknown) => {
       if (err) {
         console.error("Session destruction error:", err);
         return res.status(500).json({ error: "Failed to logout" });
+      }
+
+      if (userId) {
+        try {
+          await db.pushSubscription.deleteMany({ where: { userId, sessionId: sessionID } });
+        } catch (error) {
+          console.error("Failed to remove push subscriptions on logout:", error);
+        }
       }
 
       authz.clearAdminCache(authReq);

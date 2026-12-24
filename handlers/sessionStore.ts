@@ -47,6 +47,14 @@ export interface SessionPrismaLike {
       data: { usedAt: Date };
     }) => Promise<unknown>;
   };
+  pushSubscription: {
+    deleteMany: (args: {
+      where: {
+        userId: string;
+        OR?: Array<{ sessionId: string | { not: string } | null }>;
+      };
+    }) => Promise<unknown>;
+  };
 }
 
 export interface RevokeSessionsOptions {
@@ -447,7 +455,31 @@ export async function revokeHandoffTokens(
 }
 
 /**
- * Revokes all active sessions and unused sign-in handoff codes for a user.
+ * Deletes the user's push subscriptions, limited to those matching `sessionId` when given.
+ * Subscriptions with no recorded session always match, since they may belong to a revoked device.
+ * Call it after deleting sessions: push registration relies on that order to catch a subscription
+ * saved during the revocation.
+ */
+export async function revokePushSubscriptions(
+  db: SessionPrismaLike | null,
+  userId: string | number,
+  sessionId?: string | { not: string },
+): Promise<void> {
+  if (!db) return;
+  try {
+    await db.pushSubscription.deleteMany({
+      where: {
+        userId: String(userId),
+        ...(sessionId ? { OR: [{ sessionId: null }, { sessionId }] } : {}),
+      },
+    });
+  } catch (err) {
+    console.error("Failed to revoke push subscriptions:", err);
+  }
+}
+
+/**
+ * Revokes all active sessions, push subscriptions and unused sign-in handoff codes for a user.
  * Optionally excludes a single session ID (e.g. current session on MFA change).
  */
 export async function revokeUserSessions(
@@ -462,6 +494,7 @@ export async function revokeUserSessions(
   const store = getStore(req, app);
   const sessionsDbPath = options.sessionsDbPath || getSessionsDbPath();
   const now = Date.now();
+  const revokedPushSessions = excludeSid ? { not: excludeSid } : undefined;
 
   let rows: SessionRow[] = [];
   try {
@@ -469,6 +502,7 @@ export async function revokeUserSessions(
   } catch (err) {
     console.error("Failed to fetch active sessions for revocation:", err);
     await revokeHandoffTokens(db, userId);
+    await revokePushSubscriptions(db, userId, revokedPushSessions);
     return 0;
   }
 
@@ -498,6 +532,7 @@ export async function revokeUserSessions(
   }
 
   await revokeHandoffTokens(db, userId);
+  await revokePushSubscriptions(db, userId, revokedPushSessions);
   return revokedCount;
 }
 
@@ -509,5 +544,6 @@ export default {
   fetchSingleSession,
   deleteSessionRecord,
   revokeHandoffTokens,
+  revokePushSubscriptions,
   revokeUserSessions,
 };

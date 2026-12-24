@@ -11,6 +11,7 @@ import {
   fetchSingleSession,
   deleteSessionRecord,
   revokeHandoffTokens,
+  revokePushSubscriptions,
   type SessionPrismaLike,
 } from "../handlers/sessionStore.ts";
 
@@ -255,6 +256,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         }
       }
       await revokeHandoffTokens(db as unknown as SessionPrismaLike, userId);
+      await revokePushSubscriptions(db as unknown as SessionPrismaLike, userId, { not: currentSid });
 
       try {
         await db.notification.create({

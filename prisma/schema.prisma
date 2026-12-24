@@ -176,6 +176,7 @@ model PushSubscription {
   endpoint         String   @unique
   p256dh           String
   auth             String
+  sessionId        String?
   userAgent        String?
   notifyInbox      Boolean   @default(true)
   notifyServers    Boolean   @default(true)
