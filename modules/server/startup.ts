@@ -14,6 +14,7 @@ import {
   skyport,
   adaptApplicationServer,
   extractSkyportError,
+  hideCargoVariables,
 } from "../../handlers/skyportRuntime.ts";
 
 /* --------------------------------------------- */
@@ -124,7 +125,8 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
             environmentKeys: Object.keys(mergedVariables),
           });
 
-          return { status: 200, body: adaptApplicationServer(updated) };
+          const [body] = await hideCargoVariables(db, [adaptApplicationServer(updated)]);
+          return { status: 200, body };
         });
 
         res.status(outcome.status).json(outcome.body);

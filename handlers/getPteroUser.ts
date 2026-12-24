@@ -3,12 +3,14 @@ import {
   adaptUser,
   adaptApplicationServersWithContext,
   extractSkyportError,
+  hideCargoVariables,
+  type CargoDefinitionDb,
 } from "./skyportRuntime.ts";
 import type { AdaptedUser } from "./skyportAdapters.ts";
 import type { SftpReadDb } from "./sftp.ts";
 import type { SuspensionDb } from "./suspensions.ts";
 
-export interface GetPteroUserDb {
+export interface GetPteroUserDb extends CargoDefinitionDb {
   user: {
     findUnique: (args: {
       where: { id: string };
@@ -22,6 +24,7 @@ export interface GetPteroUserDb {
 /**
  * Fetches a Toledo user's Skyport Panel account together with all owned servers
  * using O(1) cursor pagination and adapts the result into Toledo's unified format.
+ * The result is served to customers, so hidden Cargo variables are removed.
  */
 export default async function getPteroUser(
   userid: string,
@@ -43,7 +46,10 @@ export default async function getPteroUser(
       skyport.application.servers.listByUser(skyportId, "node,cargo,allocation"),
     ]);
 
-    const adaptedServers = await adaptApplicationServersWithContext(db, rawServers);
+    const adaptedServers = await hideCargoVariables(
+      db,
+      await adaptApplicationServersWithContext(db, rawServers),
+    );
 
     return adaptUser(skyportUser, adaptedServers);
   } catch (error: unknown) {

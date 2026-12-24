@@ -24,6 +24,7 @@ import {
   adaptApplicationServer,
   adaptClientServer,
   extractSkyportError,
+  hideCargoVariables,
 } from "../../handlers/skyportRuntime.ts";
 import {
   isServerSuspended,
@@ -904,7 +905,9 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           }
 
           const createdEnvelope = await skyport.application.servers.create(createPayload);
-          const adaptedServer = adaptApplicationServer(createdEnvelope);
+          const [adaptedServer] = await hideCargoVariables(db, [
+            adaptApplicationServer(createdEnvelope),
+          ]);
 
           try {
             await db.nodeConfig.updateMany({
@@ -1187,7 +1190,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
             disk_mib: Number(disk),
             cpu_limit: Number(cpu),
           });
-          const adapted = adaptApplicationServer(updatedEnvelope);
+          const [adapted] = await hideCargoVariables(db, [adaptApplicationServer(updatedEnvelope)]);
 
           await cache.del(`ptero:user:${sessionUser.id}:servers`);
           await invalidateOwnershipCache(sessionUser.id);

@@ -1,6 +1,7 @@
 import * as skyportModule from "./skyport.ts";
 import type {
   SkyportApplicationServerAttributes,
+  SkyportCargoVariable,
   SkyportResourceEnvelope,
 } from "./skyport.ts";
 import * as adaptersModule from "./skyportAdapters.ts";
@@ -10,6 +11,15 @@ import { getSftpIpMode } from "./sftp.ts";
 
 export * from "./skyport.ts";
 export * from "./skyportAdapters.ts";
+
+export interface CargoDefinitionDb {
+  eggConfig: {
+    findMany: (args: {
+      where: { skyportCargoId: { in: number[] } };
+      select: { skyportCargoId: true; variables: true };
+    }) => Promise<Array<{ skyportCargoId: number; variables: string }>>;
+  };
+}
 
 /**
  * Adapts an array of Skyport application server envelopes with per-server suspension
@@ -52,9 +62,56 @@ export async function adaptApplicationServerWithContext(
   return adapted || null;
 }
 
+/**
+ * Removes hidden Cargo variables from server objects before they reach a customer.
+ * Fails closed: without a readable synced definition, no variable value is exposed.
+ */
+export async function hideCargoVariables(
+  db: CargoDefinitionDb,
+  servers: AdaptedApplicationServer[],
+): Promise<AdaptedApplicationServer[]> {
+  if (servers.length === 0) {
+    return [];
+  }
+
+  const definitions = new Map<number, SkyportCargoVariable[]>();
+  try {
+    const cargoIds = [...new Set(servers.map((server) => server.attributes.cargo_id))];
+    const rows = await db.eggConfig.findMany({
+      where: { skyportCargoId: { in: cargoIds } },
+      select: { skyportCargoId: true, variables: true },
+    });
+    for (const row of rows) {
+      definitions.set(row.skyportCargoId, JSON.parse(row.variables) as SkyportCargoVariable[]);
+    }
+  } catch (error: unknown) {
+    console.error(
+      "[Skyport] Failed to load Cargo variable definitions:",
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+
+  return servers.map((server) => {
+    const { attributes } = server;
+    const variables = adaptersModule.filterViewableEnvironment(
+      attributes.variables,
+      definitions.get(attributes.cargo_id) ?? [],
+    );
+    return {
+      ...server,
+      attributes: {
+        ...attributes,
+        variables,
+        container: { ...attributes.container, environment: variables },
+      },
+    };
+  });
+}
+
 export default {
   ...skyportModule,
   ...adaptersModule,
   adaptApplicationServersWithContext,
   adaptApplicationServerWithContext,
+  hideCargoVariables,
 };

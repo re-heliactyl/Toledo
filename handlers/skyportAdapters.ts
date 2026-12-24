@@ -805,6 +805,20 @@ export function adaptCargoVariables(
     });
 }
 
+/**
+ * Keeps only environment values customers may see. Keys without a Cargo definition
+ * are dropped too, matching what adaptCargoVariables exposes.
+ */
+export function filterViewableEnvironment(
+  environment: Record<string, string>,
+  cargoVariables: SkyportCargoVariable[],
+): Record<string, string> {
+  const viewableKeys = new Set(
+    cargoVariables.filter((v) => v.user_viewable !== false).map((v) => v.env_variable),
+  );
+  return Object.fromEntries(Object.entries(environment).filter(([key]) => viewableKeys.has(key)));
+}
+
 export function getDefaultCargoDockerImage(cargo: SkyportCargoAttributes): string {
   const images = cargo.docker_images ? Object.values(cargo.docker_images) : [];
   return images[0] || "";

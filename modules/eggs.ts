@@ -13,6 +13,7 @@ import {
   getDefaultCargoDockerImage,
   getDefaultCargoEnvironment,
   extractSkyportError,
+  filterViewableEnvironment,
 } from "../handlers/skyportRuntime.ts";
 import type { SkyportCargoAttributes, SkyportCargoVariable } from "../handlers/skyport.ts";
 
@@ -348,7 +349,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
             docker_image: egg.dockerImage,
             docker_images: egg.dockerImages || {},
             startup: egg.startup,
-            environment: egg.environment || {},
+            environment: filterViewableEnvironment(egg.environment || {}, egg.variables || []),
             feature_limits: egg.featureLimits || { databases: 4, backups: 4, allocations: 0 },
           },
         }));
