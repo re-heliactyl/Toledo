@@ -14,6 +14,7 @@ import createAuthz, {
   type AuthzSession,
 } from "../handlers/authz.ts";
 import createIpCheck from "../handlers/ipCheck.ts";
+import { hasReceivedDiscordReward } from "../handlers/discordRewards.ts";
 import { getClientIp, isUserAllowlisted } from "../handlers/antiVpnAllowlist.ts";
 import { canBypassVpn } from "../handlers/packPerks.ts";
 import {
@@ -577,6 +578,9 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
 
         if (!user) {
           const localPasswordHash = await bcrypt.hash(generateStrongPassword(32), 12);
+          const signupBonus = (await hasReceivedDiscordReward(db, userData.id, "signup_bonus"))
+            ? 0
+            : DISCORD_SIGNUP_BONUS;
 
           user = await db.user.create({
             data: {
@@ -586,7 +590,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
               password: localPasswordHash,
               discordAccessToken: tokenData.access_token,
               discordRefreshToken: tokenData.refresh_token,
-              coins: DISCORD_SIGNUP_BONUS,
+              coins: signupBonus,
             },
           });
 
@@ -607,13 +611,15 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
             throw error;
           }
 
-          await db.notification.create({
-            data: {
-              userId: user.id,
-              action: "coins:bonus",
-              name: `Discord Signup Bonus: +${DISCORD_SIGNUP_BONUS} coins`,
-            },
-          });
+          if (signupBonus > 0) {
+            await db.notification.create({
+              data: {
+                userId: user.id,
+                action: "coins:bonus",
+                name: `Discord Signup Bonus: +${signupBonus} coins`,
+              },
+            });
+          }
         } else {
           user = await db.user.update({
             where: { id: user.id },

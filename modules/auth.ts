@@ -16,6 +16,7 @@ import createAuthz, {
 } from "../handlers/authz.ts";
 import { revokeUserSessions, type SessionPrismaLike } from "../handlers/sessionStore.ts";
 import createIpCheck from "../handlers/ipCheck.ts";
+import { recordDiscordReward } from "../handlers/discordRewards.ts";
 import { getClientIp } from "../handlers/antiVpnAllowlist.ts";
 import {
   escapeHtml,
@@ -429,7 +430,14 @@ export async function deleteUserAccount(
       : `User ${user.username} (${user.email}) deleted their account. Deleted ${deletedServers.length} server(s).`
   );
 
-  await db.user.delete({ where: { id: user.id } });
+  await db.$transaction(async (tx) => {
+    const { discordId } = await tx.user.delete({
+      where: { id: user.id },
+      select: { discordId: true },
+    });
+    // Signing up again with the same Discord identity must not pay the bonus twice.
+    if (discordId) await recordDiscordReward(tx, discordId, "signup_bonus");
+  });
   await revokeUserSessions(req, app, db as unknown as SessionPrismaLike, user.id, {
     excludeSid: req.sessionID,
   });

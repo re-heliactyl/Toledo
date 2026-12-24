@@ -154,6 +154,15 @@ model IpHistory {
   @@index([userId])
 }
 
+// One-time rewards already used by a Discord identity. Kept after account deletion,
+// so it stores a keyed hash and no link to the user.
+model DiscordRewardClaim {
+  identityHash String
+  reward       String // signup_bonus
+
+  @@id([identityHash, reward])
+}
+
 model Transaction {
   id          String   @id @default(cuid())
   userId      String
