@@ -19,6 +19,8 @@ interface MockRequest {
   headers?: Record<string, string>;
   ip?: string;
   session: MockSession;
+  sessionID?: string;
+  sessionStore?: { get(sid: string, cb: (err: null, session: MockSession) => void): void };
 }
 
 interface MockResponse {
@@ -199,6 +201,8 @@ assert.strictEqual(authDesktopModule.HeliactylModule.version, "1.0.2");
       desktopAuth: consentReq.session.desktopAuth,
       userinfo: { id: "user-desktop-1", username: "desktop_user", email: "desktop@example.com" },
     },
+    sessionID: "sid-desktop-1",
+    sessionStore: { get: (_sid, cb) => cb(null, completeReq.session) },
   };
   let completeRedirect = "";
   const completeRes: MockResponse = {

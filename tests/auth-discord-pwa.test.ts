@@ -32,6 +32,8 @@ interface MockRequest {
   ip?: string;
   path?: string;
   session: MockSession;
+  sessionID?: string;
+  sessionStore?: { get(sid: string, cb: (err: null, session: MockSession) => void): void };
 }
 
 interface MockResponse {
@@ -339,6 +341,8 @@ assert.strictEqual(authPwaModule.HeliactylModule.version, "1.0.0");
       body: { nonce: consentSession.pwaAuth!.consentNonce! },
       headers: { "sec-fetch-site": "same-origin" },
       session: consentSession,
+      sessionID: "sid-pwa-1",
+      sessionStore: { get: (_sid, cb) => cb(null, consentSession) },
     },
     postConsentRes,
   );

@@ -37,6 +37,16 @@ export interface SessionStoreLike {
 export interface SessionPrismaLike {
   $queryRawUnsafe?: <T = unknown>(query: string, ...values: unknown[]) => Promise<T>;
   $executeRawUnsafe?: (query: string, ...values: unknown[]) => Promise<unknown>;
+  authToken: {
+    updateMany: (args: {
+      where: {
+        userId: string;
+        usedAt: null;
+        OR: Array<{ type: string | { startsWith: string } }>;
+      };
+      data: { usedAt: Date };
+    }) => Promise<unknown>;
+  };
 }
 
 export interface RevokeSessionsOptions {
@@ -64,6 +74,8 @@ export class BetterSqlite3SessionStore extends session.Store {
   private readonly sqliteDb: Database.Database;
   readonly table: string;
   private readonly cleanupTimer: ReturnType<typeof setInterval> | null = null;
+  /** Session objects that already have a row. If that row is gone, the session was revoked. */
+  private readonly persistedSessions = new WeakSet<object>();
 
   constructor(options: BetterSqlite3SessionStoreOptions) {
     super();
@@ -134,6 +146,15 @@ export class BetterSqlite3SessionStore extends session.Store {
     }
   }
 
+  override createSession(
+    req: Request,
+    sessData: session.SessionData,
+  ): session.Session & session.SessionData {
+    const loaded = super.createSession(req, sessData);
+    this.persistedSessions.add(loaded);
+    return loaded;
+  }
+
   override set(
     sid: string,
     sessData: session.SessionData,
@@ -141,9 +162,18 @@ export class BetterSqlite3SessionStore extends session.Store {
   ): void {
     try {
       const expired = this.computeExpiredMs(sessData);
-      this.sqliteDb
-        .prepare(`INSERT OR REPLACE INTO ${this.table} (sid, expired, sess) VALUES (?, ?, ?)`)
-        .run(sid, expired, JSON.stringify(sessData));
+      const payload = JSON.stringify(sessData);
+      if (this.persistedSessions.has(sessData)) {
+        // Never re-insert: a request still open during revocation would restore the session.
+        this.sqliteDb
+          .prepare(`UPDATE ${this.table} SET expired = ?, sess = ? WHERE sid = ?`)
+          .run(expired, payload, sid);
+      } else {
+        this.sqliteDb
+          .prepare(`INSERT OR REPLACE INTO ${this.table} (sid, expired, sess) VALUES (?, ?, ?)`)
+          .run(sid, expired, payload);
+        this.persistedSessions.add(sessData);
+      }
       callback?.();
     } catch (err) {
       callback?.(err);
@@ -394,7 +424,30 @@ export async function deleteSessionRecord(
 }
 
 /**
- * Revokes all active sessions for a user in the session store.
+ * Invalidates the user's unused desktop and PWA sign-in codes. Call it after deleting sessions:
+ * createHandoffToken relies on that order to catch codes created during the revocation.
+ */
+export async function revokeHandoffTokens(
+  db: SessionPrismaLike | null,
+  userId: string | number,
+): Promise<void> {
+  if (!db) return;
+  try {
+    await db.authToken.updateMany({
+      where: {
+        userId: String(userId),
+        usedAt: null,
+        OR: [{ type: { startsWith: "desktop:" } }, { type: "pwa_discord" }],
+      },
+      data: { usedAt: new Date() },
+    });
+  } catch (err) {
+    console.error("Failed to revoke pending sign-in codes:", err);
+  }
+}
+
+/**
+ * Revokes all active sessions and unused sign-in handoff codes for a user.
  * Optionally excludes a single session ID (e.g. current session on MFA change).
  */
 export async function revokeUserSessions(
@@ -415,6 +468,7 @@ export async function revokeUserSessions(
     rows = await fetchActiveSessionRows(store, db, sessionsDbPath, now);
   } catch (err) {
     console.error("Failed to fetch active sessions for revocation:", err);
+    await revokeHandoffTokens(db, userId);
     return 0;
   }
 
@@ -443,6 +497,7 @@ export async function revokeUserSessions(
     }
   }
 
+  await revokeHandoffTokens(db, userId);
   return revokedCount;
 }
 
@@ -453,5 +508,6 @@ export default {
   fetchActiveSessionRows,
   fetchSingleSession,
   deleteSessionRecord,
+  revokeHandoffTokens,
   revokeUserSessions,
 };

@@ -18,6 +18,7 @@ import {
 } from "../handlers/authHandoff.ts";
 import {
   consumeOneTimeAuthToken,
+  createHandoffToken,
   loadExchangeUserAndEstablishSession,
 } from "../handlers/authExchange.ts";
 
@@ -571,14 +572,17 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         const rawCode = crypto.randomBytes(32).toString("hex");
         const tokenHash = sha256Hex(rawCode);
 
-        await db.authToken.create({
-          data: {
-            userId: String(sessionUser.id),
-            token: tokenHash,
-            type: `desktop:${desktopAuth.codeChallenge}`,
-            expiresAt: new Date(Date.now() + DESKTOP_CODE_TTL_MS),
-          },
+        const created = await createHandoffToken(req, db, {
+          userId: String(sessionUser.id),
+          token: tokenHash,
+          type: `desktop:${desktopAuth.codeChallenge}`,
+          expiresAt: new Date(Date.now() + DESKTOP_CODE_TTL_MS),
         });
+        if (!created) {
+          const callbackUrl = buildDesktopCallbackUrl(desktopAuth, { error: "not_authenticated" });
+          delete typedReq.session.desktopAuth;
+          return res.redirect(callbackUrl || "/auth");
+        }
 
         const callbackUrl = buildDesktopCallbackUrl(desktopAuth, { code: rawCode });
         delete typedReq.session.desktopAuth;

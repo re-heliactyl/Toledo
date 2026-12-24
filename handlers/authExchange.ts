@@ -2,8 +2,9 @@ import type { Request, Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import type { AuthzDb, AuthzRequest, AuthzSession, PanelUserInfo } from "./authz.ts";
 import { getClientIp } from "./antiVpnAllowlist.ts";
-import { getErrorMessage } from "./errors.ts";
+import { getErrorCode, getErrorMessage } from "./errors.ts";
 import { saveSession } from "./authHandoff.ts";
+import { fetchSingleSession, getSessionsDbPath, getStore } from "./sessionStore.ts";
 import { skyport, adaptUser, adaptApplicationServer } from "./skyportRuntime.ts";
 
 export interface ExchangeSessionUser {
@@ -52,6 +53,37 @@ export async function fetchSkyportPanelAttributes(skyportId: number): Promise<Pa
   ]);
   const adaptedServers = rawServers.map((s) => adaptApplicationServer(s));
   return adaptUser(skyportUser, adaptedServers).attributes as unknown as PanelUserInfo;
+}
+
+async function isSessionStored(req: Request): Promise<boolean> {
+  return Boolean(await fetchSingleSession(getStore(req), null, getSessionsDbPath(), req.sessionID));
+}
+
+/**
+ * Creates a one-time sign-in code, unless the approving session has been revoked since this
+ * request loaded it. Checking again afterwards catches a revocation that ran during the insert.
+ */
+export async function createHandoffToken(
+  req: Request,
+  db: PrismaClient,
+  data: { userId: string; token: string; type: string; expiresAt: Date },
+): Promise<boolean> {
+  if (!(await isSessionStored(req))) return false;
+
+  try {
+    await db.authToken.create({ data });
+  } catch (error) {
+    // The PWA token is derived from the challenge, so approving twice hits the unique index
+    if (getErrorCode(error) !== "P2002") throw error;
+  }
+
+  if (await isSessionStored(req)) return true;
+
+  await db.authToken.updateMany({
+    where: { token: data.token, userId: data.userId, usedAt: null },
+    data: { usedAt: new Date() },
+  });
+  return false;
 }
 
 export async function consumeOneTimeAuthToken(

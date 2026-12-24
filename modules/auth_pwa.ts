@@ -5,7 +5,6 @@ import type { Application, Request, Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import createAuthz, { type AuthzDb, type AuthzRequest, type AuthzSession } from "../handlers/authz.ts";
 import { validate, schemas } from "../handlers/validate.ts";
-import { getErrorCode } from "../handlers/errors.ts";
 import { loginRateLimit, pwaAuthExchangeRateLimit } from "../handlers/rateLimit.ts";
 import { getClientIp, isUserAllowlisted } from "../handlers/antiVpnAllowlist.ts";
 import { canBypassVpn } from "../handlers/packPerks.ts";
@@ -21,6 +20,7 @@ import {
 } from "../handlers/authHandoff.ts";
 import {
   consumeOneTimeAuthToken,
+  createHandoffToken,
   loadExchangeUserAndEstablishSession,
 } from "../handlers/authExchange.ts";
 import {
@@ -342,19 +342,15 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           pwaAuth.codeChallenge,
           pendingUser !== undefined,
         );
-        try {
-          await db.authToken.create({
-            data: {
-              userId: String(sessionUser.id),
-              token: tokenHash,
-              type: "pwa_discord",
-              expiresAt: new Date(Date.now() + PWA_CODE_TTL_MS),
-            },
-          });
-        } catch (error) {
-          if (getErrorCode(error) !== "P2002") {
-            throw error;
-          }
+        const created = await createHandoffToken(req, db, {
+          userId: String(sessionUser.id),
+          token: tokenHash,
+          type: "pwa_discord",
+          expiresAt: new Date(Date.now() + PWA_CODE_TTL_MS),
+        });
+        if (!created) {
+          await clearAndFailPwaAuth(req, res, "discord_session_expired", 401);
+          return;
         }
 
         delete session.pwaAuth;
