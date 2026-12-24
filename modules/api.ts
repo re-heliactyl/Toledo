@@ -1,9 +1,10 @@
-import type { Express, NextFunction, Request, Response } from "express";
+import type { Express, Request, Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import axios from "axios";
 import type { output } from "zod";
 import { LRUCache } from "lru-cache";
 import { validate, schemas } from "../handlers/validate.ts";
+import { authenticateApiKey } from "../handlers/apiKeyAuth.ts";
 import { removeServerSubdomains } from "./server/subdomains.ts";
 import {
   isServerExpired,
@@ -52,7 +53,6 @@ interface ApiSettings extends ToledoSettings {
   };
   api?: {
     client?: {
-      api?: { code?: string };
       coins?: { transfer?: { enabled?: boolean }; boosts?: { enabled?: boolean } };
       packages?: {
         default?: string;
@@ -807,8 +807,6 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     }
   });
 
-  const apiKey = settings.api?.client?.api?.code || "YOUR_API_KEY";
-
   async function resolveSkyportServer(
     serverIdInput: string | number
   ): Promise<SkyportResourceEnvelope<SkyportApplicationServerAttributes> | null> {
@@ -836,19 +834,6 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
       ) || null
     );
   }
-
-  // Authentication middleware for API keys
-  const authenticateApiKey = (req: Request, res: Response, next: NextFunction) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
-      return res.status(401).json({ error: "Unauthorized: Missing API Key" });
-    }
-    const token = authHeader.split(" ")[1];
-    if (token !== apiKey || apiKey === "YOUR_API_KEY") {
-      return res.status(403).json({ error: "Forbidden: Invalid API Key" });
-    }
-    return next();
-  };
 
   // Helper to resolve user
   async function resolveUser(target: string | number) {

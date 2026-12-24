@@ -80,7 +80,7 @@ accountSwitcher = true
   app_name = "Heliactyl"
 
   [api.client.api] # Heliactyl API version 5
-  enabled = false
+  enabled = false # Must be true for API v5 to accept the key below
   code = "YOUR_API_KEY"
 
   [api.client.passwordgenerator]

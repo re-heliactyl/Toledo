@@ -1,7 +1,6 @@
-import crypto from "node:crypto";
 import type { Application, NextFunction, Request, Response } from "express";
 import type { Prisma, PrismaClient, Transaction, UserPack } from "../generated/sqlite-client/index.js";
-import loadConfig from "../handlers/config.ts";
+import { authenticateApiKey } from "../handlers/apiKeyAuth.ts";
 import { getStripe } from "../handlers/stripe.ts";
 import log from "../handlers/log.ts";
 import { validate, schemas } from "../handlers/validate.ts";
@@ -40,8 +39,6 @@ import InvoiceGenerator from "./invoice.ts";
 import { COIN_PURCHASE_OPTIONS } from "./billing.ts";
 import type { BundleManager } from "./bundles.ts";
 
-const settings = loadConfig("./config.toml");
-
 export const HeliactylModule = {
   name: "Discounts",
   version: "1.0.0",
@@ -61,19 +58,6 @@ export const HeliactylModule = {
   tags: ["core", "billing"],
   license: "MIT",
 };
-
-interface DiscountsSettings {
-  api?: {
-    client?: {
-      stripe?: {
-        secret_key?: string;
-      };
-      api?: {
-        code?: string;
-      };
-    };
-  };
-}
 
 interface UserSummary {
   id: string;
@@ -140,10 +124,6 @@ type BundleTarget = (typeof BUNDLE_TARGETS)[number];
 
 const userSummarySelect = { id: true, username: true, email: true } as const;
 const STRIPE_RECONCILE_MS = 10 * 60 * 1000;
-
-function getTypedSettings(): DiscountsSettings {
-  return settings as unknown as DiscountsSettings;
-}
 
 function roundEur(value: number): number {
   return Math.round(value * 100) / 100;
@@ -273,12 +253,6 @@ function priceTargets(app: Application, discount: DiscountRecord): TargetPricePr
   return pricing;
 }
 
-function safeEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(String(a));
-  const bb = Buffer.from(String(b));
-  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
-}
-
 function parseDateOrNull(value: unknown): Date | null | undefined {
   if (value === undefined) return undefined;
   if (value === null || value === "") return null;
@@ -292,18 +266,6 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
     const authReq = req as unknown as AuthzRequest;
     if (!authz.hasUserSession(authReq)) return res.status(401).json({ error: "Not authenticated" });
     if (!(await authz.hasPermission(authReq, perm))) return res.status(403).json({ error: "Unauthorized" });
-    next();
-  };
-
-  const authenticateApiKey = (req: Request, res: Response, next: NextFunction) => {
-    const apiKey = getTypedSettings().api?.client?.api?.code || "YOUR_API_KEY";
-    const header = req.headers.authorization;
-    if (!header || !header.startsWith("Bearer ")) {
-      return res.status(401).json({ error: "Unauthorized: Missing API Key" });
-    }
-    if (apiKey === "YOUR_API_KEY" || !safeEqual(header.slice(7), apiKey)) {
-      return res.status(403).json({ error: "Forbidden: Invalid API Key" });
-    }
     next();
   };
 
