@@ -8,6 +8,7 @@ import { isAuthenticated, ownsServer, isServerOwner, invalidateOwnershipCache } 
 import { removeServerSubdomains } from "./subdomains.ts";
 import { skyport, adaptApplicationServer } from "../../handlers/skyportRuntime.ts";
 import { clearServerSuspension, isServerSuspended } from "../../handlers/suspensions.ts";
+import { withoutActiveDeletionClaim } from "../../handlers/renewalClaims.ts";
 
 interface RenewalSettingsConfig {
   renewal?: {
@@ -613,13 +614,36 @@ async function handleExpiredRecord(
   const expiredAt = isValidDateString(record.expiredAt) ? new Date(record.expiredAt) : nextRenewalAt;
   const expiredForMs = now.getTime() - expiredAt.getTime();
 
+  // Every renewal increments renewalCount, so this only matches a row that has not
+  // been renewed since the maintenance snapshot was taken.
+  const stillExpired = {
+    serverId: record.serverIdentifier,
+    renewalCount: record.renewalCount,
+    expiresAt: { lte: now },
+  };
+
   if (config.autoDeleteEnabled && expiredForMs >= config.autoDeleteAfterDays * DAY_MS) {
+    // Both renewal routes refuse to renew while this claim is held.
+    const claim = await db.serverRenewal.updateMany({
+      where: { ...stillExpired, ...withoutActiveDeletionClaim(now) },
+      data: { deletingAt: now },
+    });
+    if (claim.count === 0) {
+      return;
+    }
+
     if (record.panelId) {
       try {
         await deleteServer(db, record.panelId);
       } catch (error) {
         const status = getErrorStatus(error);
         if (status !== 404) {
+          await db.serverRenewal
+            .updateMany({
+              where: { serverId: record.serverIdentifier, deletingAt: now },
+              data: { deletingAt: null },
+            })
+            .catch(() => null);
           throw error;
         }
       }
@@ -670,16 +694,19 @@ async function handleExpiredRecord(
 
       if (hasAutoRenew) {
         const renewalDates = buildRenewalDates(config, new Date());
-        await writeRenewalRecord(db, record.serverIdentifier, {
-          ...record,
-          lastRenewedAt: renewalDates.lastRenewedAt,
-          nextRenewalAt: renewalDates.nextRenewalAt,
-          expiresAt: renewalDates.nextRenewalAt,
-          expiredAt: null,
-          isActive: true,
-          renewalCount: (record.renewalCount || 0) + 1,
-          lastAutoRenewedAt: new Date().toISOString(),
+        const renewed = await db.serverRenewal.updateMany({
+          where: { ...stillExpired, isActive: true },
+          data: {
+            lastRenewedAt: renewalDates.lastRenewedAt,
+            expiresAt: renewalDates.nextRenewalAt,
+            expiredAt: null,
+            renewalCount: { increment: 1 },
+            lastAutoRenewedAt: new Date(),
+          },
         });
+        if (renewed.count === 0) {
+          return;
+        }
 
         if (record.userId) {
           await cache.del(`ptero:user:${record.userId}:servers`);
@@ -694,6 +721,16 @@ async function handleExpiredRecord(
       const msg = err instanceof Error ? err.message : String(err);
       console.error(`[Renewal] Error checking auto-renew for ${record.serverIdentifier}:`, msg);
     }
+  }
+
+  // Claim the row before stopping, so a renewal either prevents the stop or sees an
+  // inactive server that it has to start again.
+  const claim = await db.serverRenewal.updateMany({
+    where: { ...stillExpired, isActive: true },
+    data: { isActive: false, expiredAt },
+  });
+  if (claim.count === 0) {
+    return;
   }
 
   try {
@@ -711,6 +748,11 @@ async function handleExpiredRecord(
     }
 
     if (status !== 409) {
+      // Release the claim so that the next run retries the stop.
+      await db.serverRenewal.updateMany({
+        where: { ...stillExpired, isActive: false },
+        data: { isActive: true, expiredAt: record.expiredAt },
+      });
       throw error;
     }
 
@@ -718,12 +760,34 @@ async function handleExpiredRecord(
       `[Renewal] Server ${record.serverIdentifier} was already stopped or busy during expiration handling.`,
     );
   }
+}
 
-  await writeRenewalRecord(db, record.serverIdentifier, {
-    ...record,
-    expiredAt: expiredAt.toISOString(),
-    isActive: false,
+/** Applies a manual renewal unless the row changed since it was read or is being deleted. */
+async function renewRecord(
+  db: PrismaClient,
+  record: RenewalRecord,
+  config: RenewalConfig,
+  now: Date,
+): Promise<RenewalRecord | null> {
+  const renewalDates = buildRenewalDates(config, now);
+  const renewed = await db.serverRenewal.updateMany({
+    where: {
+      serverId: record.serverIdentifier,
+      renewalCount: record.renewalCount,
+      isActive: record.isActive,
+      ...withoutActiveDeletionClaim(now),
+    },
+    data: {
+      lastRenewedAt: renewalDates.lastRenewedAt,
+      expiresAt: renewalDates.nextRenewalAt,
+      expiredAt: null,
+      isActive: true,
+      renewalCount: { increment: 1 },
+      deletingAt: null,
+    },
   });
+
+  return renewed.count === 0 ? null : readRenewalRecord(db, record.serverIdentifier);
 }
 
 async function runRenewalMaintenance(): Promise<void> {
@@ -872,16 +936,12 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           });
         }
 
-        const renewalDates = buildRenewalDates(config, now);
-        const updatedRecord = await writeRenewalRecord(db, currentRecord.serverIdentifier, {
-          ...currentRecord,
-          lastRenewedAt: renewalDates.lastRenewedAt,
-          nextRenewalAt: renewalDates.nextRenewalAt,
-          expiresAt: renewalDates.nextRenewalAt,
-          expiredAt: null,
-          isActive: true,
-          renewalCount: (currentRecord.renewalCount || 0) + 1,
-        });
+        const updatedRecord = await renewRecord(db, currentRecord, config, now);
+        if (!updatedRecord) {
+          return res.status(409).json({
+            error: "This server is being updated or deleted. Please try again.",
+          });
+        }
 
         let restarted = false;
         if (currentRecord.isActive === false) {

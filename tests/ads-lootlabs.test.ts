@@ -333,7 +333,7 @@ function createInMemoryDb() {
         }
         return null;
       },
-      async update({
+      async updateMany({
         where,
         data,
       }: {
@@ -343,14 +343,14 @@ function createInMemoryDb() {
         };
       }) {
         const rec = serverRenewals.get(where.serverId);
-        if (!rec) throw new Error("ServerRenewal not found");
+        if (!rec) return { count: 0 };
         if (data.expiresAt !== undefined) rec.expiresAt = data.expiresAt;
         if (data.lastRenewedAt !== undefined) rec.lastRenewedAt = data.lastRenewedAt;
         if (data.expiredAt !== undefined) rec.expiredAt = data.expiredAt;
         if (data.isActive !== undefined) rec.isActive = data.isActive;
         if (typeof data.renewalCount === "number") rec.renewalCount = data.renewalCount;
         else if (data.renewalCount?.increment) rec.renewalCount += data.renewalCount.increment;
-        return rec;
+        return { count: 1 };
       },
     },
     lootLabsSession: {

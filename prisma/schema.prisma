@@ -573,6 +573,7 @@ model ServerRenewal {
   isActive          Boolean   @default(true)
   expiredAt         DateTime?
   lastAutoRenewedAt DateTime?
+  deletingAt        DateTime?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 

@@ -164,7 +164,7 @@
    { method: 'patch', path: '/api/server/{id}/users/{userId}', tag: 'Subusers', summary: 'Update subuser permissions', params: schemas.subuserIdParam, body: schemas.subuserUpdate, security: 'sessionAuth' },
    { method: 'delete', path: '/api/server/{id}/users/{userId}', tag: 'Subusers', summary: 'Remove subuser from server', params: schemas.subuserIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/renewal/status', tag: 'Renewals', summary: 'Get server renewal countdown status', params: schemas.serverIdParam, security: 'sessionAuth' },
-   { method: 'post', path: '/api/server/{id}/renewal/renew', tag: 'Renewals', summary: 'Renew server for another period', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'post', path: '/api/server/{id}/renewal/renew', tag: 'Renewals', summary: 'Renew server for another period', params: schemas.serverIdParam, additionalResponses: { 409: { description: 'Server is being updated or deleted; retry the renewal' } }, security: 'sessionAuth' },
  
    // --- Server Files ---
    { method: 'get', path: '/api/server/{id}/files/list', tag: 'Files', summary: 'List files in remote server directory', params: schemas.serverIdParam, query: schemas.directoryQuery, security: 'sessionAuth' },

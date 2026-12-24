@@ -8,6 +8,7 @@ import cache from "./cache.ts";
 import { log } from "./log.ts";
 import { skyport } from "./skyportRuntime.ts";
 import { isServerSuspended } from "./suspensions.ts";
+import { withoutActiveDeletionClaim } from "./renewalClaims.ts";
 import type { AdsConfig, LootLabsSecrets } from "./adsConfig.ts";
 import {
   HOUR_MS,
@@ -84,6 +85,7 @@ export type FinalizeSessionOutcome =
   | { kind: "expired" }
   | { kind: "rejected" }
   | { kind: "ownership_unavailable" }
+  | { kind: "renewal_conflict" }
   | CompletedOutcome;
 
 function buildCompletedOutcome(
@@ -237,6 +239,9 @@ export async function computeUserQuota(
     nextAvailableAt,
   };
 }
+
+/** Rolls back the finalization so the verified session can be retried. */
+class RenewalConflictError extends Error {}
 
 export async function finalizeVerifiedSession(
   db: PrismaClient,
@@ -415,16 +420,25 @@ export async function finalizeVerifiedSession(
       if (currentRenewal) {
         const baseMs = Math.max(currentRenewal.expiresAt.getTime(), now.getTime());
         shouldRestartServer = currentRenewal.isActive === false;
-        await tx.serverRenewal.update({
-          where: { serverId: renewalServerId },
+        const renewed = await tx.serverRenewal.updateMany({
+          where: {
+            serverId: renewalServerId,
+            renewalCount: currentRenewal.renewalCount,
+            isActive: currentRenewal.isActive,
+            ...withoutActiveDeletionClaim(now),
+          },
           data: {
             expiresAt: new Date(baseMs + extensionMs),
             lastRenewedAt: now,
             expiredAt: null,
             isActive: true,
             renewalCount: { increment: 1 },
+            deletingAt: null,
           },
         });
+        if (renewed.count === 0) {
+          throw new RenewalConflictError();
+        }
       } else {
         await tx.serverRenewal.create({
           data: {
@@ -489,6 +503,11 @@ export async function finalizeVerifiedSession(
       completedAt: now,
       shouldRestartServer,
     });
+  }).catch((error: unknown): FinalizeSessionOutcome => {
+    if (error instanceof RenewalConflictError) {
+      return { kind: "renewal_conflict" };
+    }
+    throw error;
   });
 
   if (outcome.kind === "completed" && !outcome.alreadyCompleted) {

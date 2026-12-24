@@ -9275,6 +9275,9 @@
           "404": {
             "description": "Resource not found"
           },
+          "409": {
+            "description": "Server is being updated or deleted; retry the renewal"
+          },
           "500": {
             "description": "Internal server error"
           }

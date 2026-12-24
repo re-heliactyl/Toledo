@@ -454,7 +454,7 @@ export async function load(
             return res.json(buildSessionStatusPayload(outcome, "completed"));
           }
           const finalStatus: LootLabsSessionStatus =
-            outcome.kind === "ownership_unavailable"
+            outcome.kind === "ownership_unavailable" || outcome.kind === "renewal_conflict"
               ? "verified"
               : outcome.kind === "expired"
                 ? "expired"
