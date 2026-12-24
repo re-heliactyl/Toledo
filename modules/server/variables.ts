@@ -214,7 +214,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
 
         const { variableDef, mergedVariables, updatedEnvelope } = outcome;
 
-        await recordServerActivity(db, req, serverId, "settings.variable", { key, value });
+        await recordServerActivity(db, req, serverId, "settings.variable", { key });
 
         const adaptedList = adaptCargoVariables(
           [variableDef],

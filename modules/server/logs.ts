@@ -6,7 +6,7 @@ import express from "express";
 import type { Application, Request, Response } from "express";
 import type { PrismaClient } from "../../generated/sqlite-client/index.js";
 import { validate, schemas } from "../../handlers/validate.ts";
-import { isAuthenticated, ownsServer } from "./core.ts";
+import { expandPermissions, isAuthenticated, ownsServer } from "./core.ts";
 
 function parseLogDetails(details: string | null): unknown {
   if (!details) {
@@ -18,6 +18,40 @@ function parseLogDetails(details: string | null): unknown {
   } catch {
     return details;
   }
+}
+
+// Permission that protects the data recorded in each action's details, matched by prefix (first match wins).
+// `null` marks details every server member may see. Unlisted actions are visible to the owner only.
+const DETAIL_PERMISSIONS: ReadonlyArray<readonly [prefix: string, permission: string | null]> = [
+  ["server.command", "control.console"],
+  ["settings.allocation.", "allocation.read"],
+  ["settings.", "settings.read"],
+  ["user.", "user.read"],
+  ["files.", "file.read"],
+  ["plugins.", "file.read"],
+  ["sftp.", "file.sftp"],
+  ["backup.", "backup.read"],
+  ["database.", "database.read"],
+  ["firewall.", "firewall.read"],
+  ["subdomain_", null],
+];
+
+function canViewDetails(req: Request, action: string): boolean {
+  if (req.isOwner) return true;
+  const perms = req.serverPermissions || [];
+  if (perms.includes("*") || perms.includes("admin")) return true;
+  const rule = DETAIL_PERMISSIONS.find(([prefix]) => action.startsWith(prefix));
+  if (!rule) return false;
+  return rule[1] === null || expandPermissions(perms).has(rule[1]);
+}
+
+function visibleLogDetails(req: Request, action: string, rawDetails: string | null): unknown {
+  if (!canViewDetails(req, action)) return null;
+  const details = parseLogDetails(rawDetails);
+  if (action !== "settings.variable") return details;
+
+  // Rows written by older versions still hold the variable's value; only the key may leave the server.
+  return details && typeof details === "object" && "key" in details ? { key: details.key } : null;
 }
 
 /* --------------------------------------------- */
@@ -81,7 +115,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           id: log.id,
           timestamp: log.createdAt,
           action: log.action,
-          details: parseLogDetails(log.details),
+          details: visibleLogDetails(req, log.action, log.details),
           username: log.username,
         }));
 
