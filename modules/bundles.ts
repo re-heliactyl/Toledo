@@ -16,6 +16,8 @@ import {
   getRecommendedRenewalPack,
 } from "../handlers/promoConfig.ts";
 import { skyport, extractSkyportError } from "../handlers/skyportRuntime.ts";
+import { withResourceLock } from "../handlers/resourceLock.ts";
+import { BoostManager } from "./boosts.ts";
 import {
   resolveDiscount,
   applyDiscount,
@@ -241,12 +243,14 @@ function subscriptionSubsidiaryWhere(
 
 export class BundleManager {
   private readonly db: PrismaClient;
+  private readonly boostManager: BoostManager;
   private stripePrices: Partial<Record<BundleType, string>>;
   private stripeProducts: Partial<Record<BundleType, string>>;
   private productsInitialized: boolean;
 
   constructor(db: PrismaClient) {
     this.db = db;
+    this.boostManager = new BoostManager(db, { startChecker: false });
     this.stripePrices = {};
     this.stripeProducts = {};
     this.productsInitialized = false;
@@ -1091,9 +1095,14 @@ export class BundleManager {
 
   /**
    * When Upgraded Pack / God Pack expires, cap server resources
-   * back to the egg's configured maximum limits.
+   * back to the egg's configured maximum limits. Takes the user's resource
+   * lock, which is not re-entrant: never call this while holding it.
    */
   async downgradeUserServerResources(userId: string): Promise<void> {
+    return withResourceLock(`user:${userId}`, () => this.downgradeUserServerResourcesUnlocked(userId));
+  }
+
+  private async downgradeUserServerResourcesUnlocked(userId: string): Promise<void> {
     try {
       const user = await this.db.user.findUnique({
         where: { id: userId },
@@ -1135,6 +1144,16 @@ export class BundleManager {
         }
 
         if (!maxRam && !maxDisk) continue;
+
+        // A boost restores its saved base limits when it ends, so cap those instead of the panel limits.
+        try {
+          const capped = await this.boostManager.capBaseLimits(String(attr.id), { ram: maxRam, disk: maxDisk });
+          if (capped === false) console.error(`[BUNDLES] Failed to cap boosted server #${attr.id}`);
+          if (capped !== null) continue;
+        } catch (err: unknown) {
+          console.error(`[BUNDLES] Failed to cap boosted server #${attr.id}:`, err);
+          continue;
+        }
 
         const newRam = maxRam && attr.memory_mib > maxRam ? maxRam : attr.memory_mib;
         const newDisk = maxDisk && attr.disk_mib > maxDisk ? maxDisk : attr.disk_mib;

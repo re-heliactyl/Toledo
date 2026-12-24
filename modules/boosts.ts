@@ -349,6 +349,39 @@ export class BoostManager {
     };
   }
 
+  /**
+   * Lowers the limits a boosted server reverts to, keeping its boosts running on top.
+   * Returns null when the server has no boost, otherwise whether the panel was updated.
+   * The caller must hold the owner's `user:<id>` lock.
+   */
+  async capBaseLimits(
+    serverId: string,
+    maximum: { ram?: number; disk?: number },
+  ): Promise<boolean | null> {
+    return withResourceLock(`server:${serverId}`, async () => {
+      const { boosts, baseLimits } = await this.getServerAllocation(serverId);
+      if (!boosts.length || !baseLimits) return null;
+      const cappedBase: BoostLimits = {
+        ...baseLimits,
+        memory: Math.min(baseLimits.memory, maximum.ram || Infinity),
+        disk: Math.min(baseLimits.disk, maximum.disk || Infinity),
+      };
+      // Saved before the panel write, so a failed write still reverts to the capped limits.
+      await this.db.$transaction(async (tx) => {
+        for (const boost of boosts) {
+          await tx.boost.update({
+            where: { id: boost.id },
+            data: { initialLimits: JSON.stringify({
+              ...parseAllocationSnapshot(boost.initialLimits),
+              baseLimits: cappedBase,
+            }) },
+          });
+        }
+      });
+      return this.reconcileServerBoosts(serverId);
+    });
+  }
+
   private async reconcileServerBoosts(serverId: string): Promise<boolean> {
     const { boosts, baseLimits } = await this.getServerAllocation(serverId);
     if (!boosts.length || !baseLimits) return true;
