@@ -19,6 +19,7 @@ import {
 import { initializeServerRenewal, removeServerRenewal } from "./renewals.ts";
 import { removeServerSubdomains } from "./subdomains.ts";
 import { getSftpIpMode } from "../../handlers/sftp.ts";
+import { getTemplatePlacementError } from "../../handlers/placement.ts";
 import {
   skyport,
   adaptApplicationServer,
@@ -695,10 +696,9 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
                   }
                 }
 
-                if (dbEgg.nodeId && String(dbEgg.nodeId) !== String(nodeId)) {
-                  return res.status(400).json({
-                    error: "This software is not available on the selected node",
-                  });
+                const placementError = getTemplatePlacementError(dbEgg, nodeId);
+                if (placementError) {
+                  return res.status(400).json({ error: placementError });
                 }
 
                 cargoInfo = {

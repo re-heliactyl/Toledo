@@ -9,6 +9,7 @@ import { validate, schemas } from "../../handlers/validate.ts";
 import { isAuthenticated, isServerOwner, requireServerPermission } from "./core.ts";
 import { recordServerActivity } from "../../handlers/activityLog.ts";
 import { isServerSuspended } from "../../handlers/suspensions.ts";
+import { getTemplatePlacementError } from "../../handlers/placement.ts";
 import { skyport, extractSkyportError } from "../../handlers/skyportRuntime.ts";
 import createAuthz from "../../handlers/authz.ts";
 import loadConfig from "../../handlers/config.ts";
@@ -296,6 +297,15 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         const skyportNodeId = Number(selectedNode.skyportNodeId || selectedNode.id);
         if (skyportNodeId === currentNodeId) {
           return res.status(400).json({ error: "Server is already on this node" });
+        }
+
+        const template = await db.eggConfig.findUnique({
+          where: { skyportCargoId: server.attributes.cargo_id },
+          select: { nodeId: true },
+        });
+        const placementError = getTemplatePlacementError(template, selectedNode.id);
+        if (placementError) {
+          return res.status(400).json({ error: placementError });
         }
 
         if (selectedNode.online === false) {
