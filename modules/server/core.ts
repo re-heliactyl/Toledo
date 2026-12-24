@@ -493,26 +493,26 @@ export function expandPermissions(perms: string[]): Set<string> {
   return expanded;
 }
 
+// Checks a permission on a request already resolved by ownsServer / requireServerPermission
+export function hasServerPermission(req: Request, permission: string): boolean {
+  const perms = req.serverPermissions || [];
+  return (
+    req.isOwner === true ||
+    perms.includes("*") ||
+    perms.includes("admin") ||
+    expandPermissions(perms).has(permission)
+  );
+}
+
 // Middleware to require specific Skyport permission(s) for a server
 export const requireServerPermission = (requiredPermission: string | string[]) => {
   return async (req: Request, res: Response, next: NextFunction): Promise<unknown> => {
     const evaluate = (): unknown => {
-      if (req.isOwner) {
-        return next();
-      }
-
-      const perms = req.serverPermissions || [];
-      if (perms.includes("*") || perms.includes("admin")) {
-        return next();
-      }
-
-      const expanded = expandPermissions(perms);
       const requiredList = Array.isArray(requiredPermission)
         ? requiredPermission
         : [requiredPermission];
-      const hasPerm = requiredList.some((p) => expanded.has(p));
 
-      if (hasPerm) {
+      if (requiredList.some((permission) => hasServerPermission(req, permission))) {
         return next();
       }
 

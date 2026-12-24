@@ -5,8 +5,9 @@
 import express from "express";
 import type { Application, Request, Response } from "express";
 import type { PrismaClient } from "../../generated/sqlite-client/index.js";
-import { isAuthenticated, requireServerPermission } from "./core.ts";
+import { hasServerPermission, isAuthenticated, requireServerPermission } from "./core.ts";
 import { validate, schemas } from "../../handlers/validate.ts";
+import { findExistingFileName } from "../../handlers/fileOverwriteGuard.ts";
 import cache from "../../handlers/cache.ts";
 import { recordServerActivity } from "../../handlers/activityLog.ts";
 import { isServerSuspended } from "../../handlers/suspensions.ts";
@@ -93,6 +94,16 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         } else if (typeof content !== "string") {
           content =
             typeof content === "object" ? JSON.stringify(content, null, 2) : String(content);
+        }
+
+        if (!hasServerPermission(req, "file.update")) {
+          const { parent, name } = splitSkyportParentAndName(normalizedFile);
+          if (await findExistingFileName(serverId, parent, [name])) {
+            return res.status(403).json({
+              error: "You do not have permission to modify an existing file",
+              required: ["file.update"],
+            });
+          }
         }
 
         await skyport.client.files.writeContents(serverId, normalizedFile, String(content));
@@ -197,7 +208,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
     "/server/:id/files/rename",
     validate(schemas.serverIdParam, "params"),
     isAuthenticated,
-    requireServerPermission(["file.create", "file.update"]),
+    requireServerPermission("file.update"),
     validate(schemas.fileRename),
     async (req: Request, res: Response) => {
       try {

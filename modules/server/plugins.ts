@@ -3,8 +3,14 @@ import type { Application, Request, Response } from "express";
 import type { Readable } from "stream";
 import axios from "axios";
 import type { InstalledPlugin, PrismaClient } from "../../generated/sqlite-client/index.js";
-import { isAuthenticated, ownsServer, requireServerPermission } from "./core.ts";
+import {
+  hasServerPermission,
+  isAuthenticated,
+  ownsServer,
+  requireServerPermission,
+} from "./core.ts";
 import { validate, schemas } from "../../handlers/validate.ts";
+import { findExistingFileName } from "../../handlers/fileOverwriteGuard.ts";
 import { recordServerActivity } from "../../handlers/activityLog.ts";
 import { isServerSuspended } from "../../handlers/suspensions.ts";
 import {
@@ -739,6 +745,23 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           await skyport.client.files.createFolder(serverId, "", "plugins");
         } catch {
           // Directory already exists
+        }
+
+        if (!hasServerPermission(req, "file.update")) {
+          let existingName: string | null;
+          try {
+            existingName = await findExistingFileName(serverId, "plugins", [`${pluginName}.jar`]);
+          } catch (error) {
+            pluginResponse.data.destroy();
+            throw error;
+          }
+          if (existingName) {
+            pluginResponse.data.destroy();
+            return res.status(403).json({
+              error: "You do not have permission to replace an installed plugin",
+              required: ["file.update"],
+            });
+          }
         }
 
         // Direct streamed multipart upload into Skyport server plugins/ directory

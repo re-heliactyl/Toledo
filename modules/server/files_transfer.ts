@@ -9,8 +9,9 @@ import fs from "fs";
 import os from "os";
 import multer from "multer";
 import path from "path";
-import { isAuthenticated, requireServerPermission } from "./core.ts";
+import { hasServerPermission, isAuthenticated, requireServerPermission } from "./core.ts";
 import { validate, schemas } from "../../handlers/validate.ts";
+import { findExistingFileName } from "../../handlers/fileOverwriteGuard.ts";
 import cache from "../../handlers/cache.ts";
 import { recordServerActivity } from "../../handlers/activityLog.ts";
 import { isServerSuspended } from "../../handlers/suspensions.ts";
@@ -250,7 +251,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           return res.status(400).json({ error: "At least one file is required" });
         }
 
-        const uploadedNames: string[] = [];
+        const uploads: Array<{ file: Express.Multer.File; safeName: string }> = [];
         for (const file of uploadedFiles) {
           const safeName = path.posix
             .basename(String(file.originalname || "file"))
@@ -258,6 +259,25 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           if (!safeName || safeName === "." || safeName === "..") {
             return res.status(400).json({ error: "Invalid uploaded filename" });
           }
+          uploads.push({ file, safeName });
+        }
+
+        if (!hasServerPermission(req, "file.update")) {
+          const existingName = await findExistingFileName(
+            serverId,
+            dirPath,
+            uploads.map((item) => item.safeName),
+          );
+          if (existingName) {
+            return res.status(403).json({
+              error: `You do not have permission to replace the existing file "${existingName}"`,
+              required: ["file.update"],
+            });
+          }
+        }
+
+        const uploadedNames: string[] = [];
+        for (const { file, safeName } of uploads) {
           const stream = fs.createReadStream(file.path);
           try {
             await skyport.client.files.upload(
