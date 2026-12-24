@@ -6,6 +6,7 @@ import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import createAuthz, { type AuthzDb, type AuthzRequest, type AuthzSession } from "../handlers/authz.ts";
 import { validate, schemas } from "../handlers/validate.ts";
 import { loginRateLimit, pwaAuthExchangeRateLimit } from "../handlers/rateLimit.ts";
+import { createSessionIpCheck } from "../handlers/sessionIpCheck.ts";
 import { getClientIp, isUserAllowlisted } from "../handlers/antiVpnAllowlist.ts";
 import { canBypassVpn } from "../handlers/packPerks.ts";
 import createIpCheck from "../handlers/ipCheck.ts";
@@ -37,7 +38,7 @@ import {
 
 export const HeliactylModule = {
   name: "PWA Authentication",
-  version: "1.0.0",
+  version: "1.0.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Standalone PWA PKCE OAuth2 handoff, consent confirmation, and session exchange",
@@ -88,6 +89,7 @@ function parseBackupCodes(raw: string | null): string[] {
 
 export async function load(app: Application, db: PrismaClient): Promise<void> {
   const authz = createAuthz(db as unknown as AuthzDb);
+  const requireSessionIp = createSessionIpCheck({ allowExemptPaths: false });
   const ipCheck = createIpCheck(db);
   const settings = loadConfig("./config.toml");
 
@@ -207,7 +209,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
     },
   );
 
-  app.get("/auth/pwa/complete", validate(schemas.emptyPayload, "query"), async (req: Request, res: Response) => {
+  app.get("/auth/pwa/complete", requireSessionIp, validate(schemas.emptyPayload, "query"), async (req: Request, res: Response) => {
     const authReq = req as unknown as AuthzRequest;
     const session = req.session as unknown as PwaSession;
     const pwaAuth = session.pwaAuth;
@@ -279,6 +281,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
 
   app.post(
     "/auth/pwa/complete",
+    requireSessionIp,
     urlencoded({ extended: false, limit: "1kb", parameterLimit: 1 }),
     validate(schemas.pwaAuthConsent),
     async (req: Request, res: Response) => {

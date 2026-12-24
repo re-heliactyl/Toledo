@@ -6,6 +6,7 @@ import loadConfig from "../handlers/config.ts";
 import { validate, schemas } from "../handlers/validate.ts";
 import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
 import { loginRateLimit } from "../handlers/rateLimit.ts";
+import { createSessionIpCheck } from "../handlers/sessionIpCheck.ts";
 import {
   escapeHtml,
   isSameOriginConsentRequest,
@@ -29,7 +30,7 @@ const DESKTOP_CODE_TTL_MS = 2 * 60 * 1000;
 
 export const HeliactylModule = {
   name: "Desktop Authentication",
-  version: "1.0.2",
+  version: "1.0.3",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Browser-mediated PKCE authentication handoff for native desktop clients",
@@ -347,6 +348,7 @@ function renderDesktopConsentPage(
 
 export async function load(app: Application, db: PrismaClient): Promise<void> {
   const authz = createAuthz(db as unknown as AuthzDb);
+  const requireSessionIp = createSessionIpCheck({ allowExemptPaths: false });
 
   // Start a browser-mediated desktop login flow
   app.get(
@@ -466,6 +468,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   // Render explicit user consent confirmation before issuing PKCE handoff code
   app.get(
     "/auth/desktop/complete",
+    requireSessionIp,
     validate(schemas.emptyPayload, "query"),
     async (req: Request, res: Response) => {
       const typedReq = req as DesktopRequest;
@@ -522,6 +525,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   // Finalize browser authentication after explicit POST consent and issue a short-lived PKCE-bound one-time code
   app.post(
     "/auth/desktop/complete",
+    requireSessionIp,
     urlencoded({ extended: false, limit: "1kb", parameterLimit: 1 }),
     validate(schemas.desktopAuthConsent),
     async (req: Request, res: Response) => {

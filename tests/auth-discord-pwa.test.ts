@@ -88,7 +88,7 @@ function createMockResponse(): MockResponse {
 assert.strictEqual(authDiscordModule.HeliactylModule.name, "Discord OAuth2");
 assert.strictEqual(authDiscordModule.HeliactylModule.version, "1.4.0");
 assert.strictEqual(authPwaModule.HeliactylModule.name, "PWA Authentication");
-assert.strictEqual(authPwaModule.HeliactylModule.version, "1.0.0");
+assert.strictEqual(authPwaModule.HeliactylModule.version, "1.0.1");
 
 (async () => {
   const routes: Record<string, RouteHandler> = {};

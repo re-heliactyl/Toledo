@@ -40,7 +40,7 @@ app.use(express.json({ limit: "500kb" }));
 app.use(express.text({ limit: "5mb", type: "text/plain" }));
 app.use(session({ secret: "desktop-consent-http-test", resave: false, saveUninitialized: false }));
 app.use((req, _res, next) => {
-  Object.assign(req.session, { userinfo: user });
+  Object.assign(req.session, { userinfo: user, sessionIp: "127.0.0.1" });
   next();
 });
 

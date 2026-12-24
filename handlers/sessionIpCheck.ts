@@ -67,7 +67,12 @@ function isAllowedRequest(req: Request): boolean {
   return false;
 }
 
-export function createSessionIpCheck() {
+/**
+ * With `allowExemptPaths: false` the check ignores the exempt path list. Mount that
+ * variant on exempt routes that turn the current session into a new credential, such
+ * as the desktop and PWA handoff consent routes.
+ */
+export function createSessionIpCheck({ allowExemptPaths = true } = {}) {
   return async function sessionIpCheck(
     req: Request,
     res: Response,
@@ -79,7 +84,7 @@ export function createSessionIpCheck() {
       return;
     }
 
-    if (isAllowedRequest(req)) {
+    if (allowExemptPaths && isAllowedRequest(req)) {
       next();
       return;
     }
