@@ -5,6 +5,7 @@ import type { PrismaClient } from "../../generated/sqlite-client/index.js";
 import type { CreateServerPayload } from "../../handlers/skyport.ts";
 import loadConfig from "../../handlers/config.ts";
 import getPteroUser from "../../handlers/getPteroUser.ts";
+import { withResourceLock } from "../../handlers/resourceLock.ts";
 import log from "../../handlers/log.ts";
 import cache from "../../handlers/cache.ts";
 import { validate, validateMultiple, schemas } from "../../handlers/validate.ts";
@@ -128,20 +129,6 @@ interface PteroUserData {
 }
 
 const settings = loadConfig("./config.toml") as ServerSettingsConfig;
-
-const serverActionQueues = new Map<string, Promise<unknown>>();
-
-function enqueueServerAction<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = serverActionQueues.get(key) || Promise.resolve();
-  const next = prev.catch(() => {}).then(fn);
-  const cleanup = next.catch(() => {}).finally(() => {
-    if (serverActionQueues.get(key) === cleanup) {
-      serverActionQueues.delete(key);
-    }
-  });
-  serverActionQueues.set(key, cleanup);
-  return next;
-}
 
 function getPackageConfig(packageName: string | null | undefined): PackageLimits {
   const list = settings.api?.client?.packages?.list || {};
@@ -611,8 +598,8 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         cpu: number;
       };
 
-      return await enqueueServerAction(`user:${sessionUser.id}`, () =>
-        enqueueServerAction(`node:${String(nodeId)}`, async () => {
+      return await withResourceLock(`user:${sessionUser.id}`, () =>
+        withResourceLock(`node:${String(nodeId)}`, async () => {
           // Fresh resource lookup (bypass cache to prevent race over-allocation)
           const user = (await getPteroUser(sessionUser.id, db)) as PteroUserData;
           const userRecord = await db.user.findUnique({
@@ -988,7 +975,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         const { ram, disk, cpu } = req.body as { ram: number; disk: number; cpu: number };
         const idOrIdentifier = String(req.params.idOrIdentifier);
 
-        return await enqueueServerAction(`user:${sessionUser.id}`, async () => {
+        return await withResourceLock(`user:${sessionUser.id}`, async () => {
           const user = (await getPteroUser(sessionUser.id, db)) as PteroUserData;
           const userRecord = await db.user.findUnique({
             where: { id: sessionUser.id },
@@ -1030,14 +1017,14 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
             String(serverId),
             server.attributes.identifier ? String(server.attributes.identifier) : null,
           ].filter((v): v is string => Boolean(v));
-          const activeBoostForTarget = await db.boost.findFirst({
+          // An overdue or half-applied boost still owns the limits until it is reverted.
+          const pendingBoostForTarget = await db.boost.findFirst({
             where: {
               serverId: { in: targetServerIds },
-              status: "active",
-              expiresAt: { gt: new Date() },
+              status: { in: ["active", "applying", "cancelling"] },
             },
           });
-          if (activeBoostForTarget) {
+          if (pendingBoostForTarget) {
             return res.status(409).json({
               error: "Cannot modify server resources while a boost is active",
             });

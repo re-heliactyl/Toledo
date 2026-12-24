@@ -2,6 +2,7 @@ import type { Application, NextFunction, Request, Response } from "express";
 import type { Boost, PrismaClient } from "../generated/sqlite-client/index.js";
 import loadConfig from "../handlers/config.ts";
 import getPteroUser from "../handlers/getPteroUser.ts";
+import { withResourceLock } from "../handlers/resourceLock.ts";
 import { validate, schemas, requireTosAcceptance } from "../handlers/validate.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
 import {
@@ -65,8 +66,6 @@ interface BoostAllocationSnapshot extends BoostLimits {
   baseLimits?: BoostLimits;
   cancellationRefund?: number;
 }
-
-const serverMutations = new Map<string, Promise<void>>();
 
 function isBoostLimits(value: unknown): value is BoostLimits {
   if (!value || typeof value !== "object") return false;
@@ -325,19 +324,12 @@ export class BoostManager {
     if (options.startChecker !== false) void this.initializeBoostChecker();
   }
 
-  private async withServerMutation<T>(serverId: string, mutate: () => Promise<T>): Promise<T> {
-    const previous = serverMutations.get(serverId) ?? Promise.resolve();
-    let release!: () => void;
-    const current = new Promise<void>((resolve) => { release = resolve; });
-    const queued = previous.then(() => current);
-    serverMutations.set(serverId, queued);
-    await previous;
-    try {
-      return await mutate();
-    } finally {
-      release();
-      if (serverMutations.get(serverId) === queued) serverMutations.delete(serverId);
-    }
+  private withServerMutation<T>(
+    userId: string,
+    serverId: string,
+    mutate: () => Promise<T>,
+  ): Promise<T> {
+    return withResourceLock(`user:${userId}`, () => withResourceLock(`server:${serverId}`, mutate));
   }
 
   private async getServerAllocation(serverId: string): Promise<{
@@ -440,9 +432,10 @@ export class BoostManager {
         },
       });
 
-      for (const serverId of new Set(expiredBoosts.map((boost) => boost.serverId))) {
+      const ownerByServer = new Map(expiredBoosts.map((boost) => [boost.serverId, boost.userId]));
+      for (const [serverId, userId] of ownerByServer) {
         try {
-          await this.withServerMutation(serverId, () => this.reconcileServerBoosts(serverId));
+          await this.withServerMutation(userId, serverId, () => this.reconcileServerBoosts(serverId));
         } catch (err: unknown) {
           console.error(`[BOOST] Error reconciling server ${serverId}:`, err);
         }
@@ -522,7 +515,7 @@ export class BoostManager {
     duration: string,
     options: ApplyBoostOptions = {},
   ): Promise<{ boost: FormattedActiveBoost; newBalance: number }> {
-    return this.withServerMutation(serverId, () => this.applyBoostUnlocked(
+    return this.withServerMutation(userId, serverId, () => this.applyBoostUnlocked(
       userId, serverId, serverAttributes, boostType, duration, options,
     ));
   }
@@ -685,7 +678,7 @@ export class BoostManager {
     serverId: string,
     boostId: string,
   ): Promise<{ refundAmount: number; newBalance: number }> {
-    return this.withServerMutation(serverId, () => this.cancelBoostUnlocked(userId, serverId, boostId));
+    return this.withServerMutation(userId, serverId, () => this.cancelBoostUnlocked(userId, serverId, boostId));
   }
 
   private async cancelBoostUnlocked(
@@ -758,7 +751,7 @@ export class BoostManager {
     boostId: string,
     additionalDuration: string,
   ): Promise<{ boost: FormattedActiveBoost; newBalance: number }> {
-    return this.withServerMutation(serverId, () => this.extendBoostUnlocked(
+    return this.withServerMutation(userId, serverId, () => this.extendBoostUnlocked(
       userId, serverId, boostId, additionalDuration,
     ));
   }
