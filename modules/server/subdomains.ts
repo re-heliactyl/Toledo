@@ -41,6 +41,26 @@ interface CloudflareDnsResponse {
 const settings = loadConfig("./config.toml") as CloudflareSettings;
 
 const CF_API_URL = "https://api.cloudflare.com/client/v4";
+const CF_CREATE_TIMEOUT_MS = 30_000;
+
+const subdomainCreationQueues = new Map<string, Promise<void>>();
+
+/**
+ * Runs `handler` for one request at a time per server, so that the limit check sees the row
+ * of every earlier creation. Place it after the middleware that sets `req.serverIdentifier`.
+ */
+function serializeByServer(handler: (req: Request, res: Response) => Promise<unknown>) {
+  return (req: Request, res: Response): Promise<unknown> => {
+    const key = req.serverIdentifier || String(req.params.id);
+    const previous = subdomainCreationQueues.get(key) ?? Promise.resolve();
+    const result = previous.then(() => handler(req, res));
+    const settled = result.then(() => {}, () => {}).finally(() => {
+      if (subdomainCreationQueues.get(key) === settled) subdomainCreationQueues.delete(key);
+    });
+    subdomainCreationQueues.set(key, settled);
+    return result;
+  };
+}
 
 export const HeliactylModule = {
   name: "Server -> Subdomains",
@@ -70,6 +90,8 @@ async function createCloudflareRecord(
     `${CF_API_URL}/zones/${zoneId}/dns_records`,
     recordData,
     {
+      // A stalled call would otherwise block the server's creation queue.
+      timeout: CF_CREATE_TIMEOUT_MS,
       headers: {
         Authorization: `Bearer ${settings.cloudflare?.api_token}`,
         "Content-Type": "application/json",
@@ -221,7 +243,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
     authz.requirePanelSession,
     requireServerPermission(["network.update", "subdomain.manage"]),
     validate(schemas.subdomainCreate),
-    async (req: Request, res: Response) => {
+    serializeByServer(async (req: Request, res: Response) => {
       try {
         const sessionUser = authz.getSessionUser(req);
         if (!sessionUser?.id) {
@@ -347,7 +369,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         }
         res.status(500).json({ error: "Failed to create subdomain" });
       }
-    },
+    }),
   );
 
   router.delete(
