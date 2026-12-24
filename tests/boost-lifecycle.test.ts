@@ -114,6 +114,7 @@ function setup(t: TestContext) {
         return { count: 1 };
       },
     },
+    eggConfig: { async findMany() { return []; } },
     transaction: {
       async create({ data }: { data: { type: string; amount: number } }) {
         transactions.push(data);

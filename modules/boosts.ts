@@ -4,6 +4,7 @@ import loadConfig from "../handlers/config.ts";
 import getPteroUser from "../handlers/getPteroUser.ts";
 import { withResourceLock } from "../handlers/resourceLock.ts";
 import { validate, schemas, requireTosAcceptance } from "../handlers/validate.ts";
+import { getEggsFromDB } from "./eggs.ts";
 import createAuthz, { type AuthzRequest } from "../handlers/authz.ts";
 import {
   skyport,
@@ -366,7 +367,7 @@ export class BoostManager {
         });
       }
     });
-    if (!await this.updateServerResources(serverId, addBoostDeltas(clampedBase, remaining))) {
+    if (!await this.updateServerResources(serverId, addBoostDeltas(clampedBase, remaining), baseLimits)) {
       return false;
     }
     await this.db.$transaction(async (tx) => {
@@ -573,7 +574,7 @@ export class BoostManager {
       const rawServer = await skyport.application.servers.get(serverId);
       const currentLimits = adaptApplicationServer(rawServer).attributes.limits;
       const baseLimits = await this.clampRevertResourcesToQuota(
-        userId, serverId, allocation.baseLimits ?? currentLimits,
+        userId, serverId, allocation.baseLimits ?? currentLimits, { rejectShortfall: true },
       );
       const initialLimits = addBoostDeltas(baseLimits, allocation.boosts);
       const appliedChange: BoostLimits = {
@@ -1098,7 +1099,18 @@ export class BoostManager {
     }
   }
 
-  async updateServerResources(serverId: string, newLimits: BoostLimits): Promise<boolean> {
+  async updateServerResources(
+    serverId: string,
+    newLimits: BoostLimits,
+    originalLimits: BoostLimits,
+  ): Promise<boolean> {
+    // Skyport treats a CPU limit of 0 as unlimited, so a finite limit must never become 0.
+    for (const key of ["memory", "disk", "cpu"] as const) {
+      if (originalLimits[key] > 0 && !(newLimits[key] > 0)) {
+        console.error(`[BOOST] Refusing to set a finite ${key} limit to ${newLimits[key]} on server ${serverId}`);
+        return false;
+      }
+    }
     try {
       await skyport.application.servers.updateResources(serverId, {
         memory_mib: newLimits.memory,
@@ -1117,6 +1129,7 @@ export class BoostManager {
     userId: string,
     serverId: string,
     initialLimits: BoostLimits,
+    options: { rejectShortfall?: boolean } = {},
   ): Promise<BoostLimits> {
     try {
       const userRecord = await this.db.user.findUnique({
@@ -1147,7 +1160,7 @@ export class BoostManager {
       const activeBoosts = await this.db.boost.findMany({
         where: {
           userId,
-          status: { in: ["active", "cancelling"] },
+          status: { in: ["active", "applying", "cancelling"] },
         },
         select: { serverId: true, memoryDelta: true, diskDelta: true, cpuDelta: true },
       });
@@ -1187,12 +1200,37 @@ export class BoostManager {
       const remDisk = Math.max(0, maxDisk - otherUsage.disk);
       const remCpu = Math.max(0, maxCpu - otherUsage.cpu);
 
+      if (
+        initialLimits.memory <= remRam &&
+        initialLimits.disk <= remDisk &&
+        initialLimits.cpu <= remCpu
+      ) {
+        return initialLimits;
+      }
+      if (options.rejectShortfall) {
+        throw new BoostError(
+          "This server's resources exceed your remaining quota. Reduce your server resources before boosting",
+          "INSUFFICIENT_QUOTA",
+        );
+      }
+
+      // A revert must always be a valid panel write, so never go below the software minimum
+      // (or 1): 0 means unlimited CPU and is refused for memory and disk.
+      const target = servers.find(
+        (s) => String(s.attributes?.id) === targetId || String(s.attributes?.identifier) === targetId,
+      );
+      const eggs = Object.values(await getEggsFromDB(this.db));
+      const minimum = eggs.find((egg) => egg.skyportCargoId === target?.attributes?.cargo_id)?.minimum;
+      const clamp = (initial: number, remaining: number, floor = 0) =>
+        initial > 0 ? Math.min(initial, Math.max(remaining, floor, 1)) : initial;
+
       return {
-        memory: initialLimits.memory > 0 ? Math.min(initialLimits.memory, remRam) : initialLimits.memory,
-        disk: initialLimits.disk > 0 ? Math.min(initialLimits.disk, remDisk) : initialLimits.disk,
-        cpu: initialLimits.cpu > 0 ? Math.min(initialLimits.cpu, remCpu) : initialLimits.cpu,
+        memory: clamp(initialLimits.memory, remRam, minimum?.ram),
+        disk: clamp(initialLimits.disk, remDisk, minimum?.disk),
+        cpu: clamp(initialLimits.cpu, remCpu, minimum?.cpu),
       };
     } catch (err: unknown) {
+      if (err instanceof BoostError) throw err;
       console.error("[BOOST] Error clamping revert resources to quota:", err);
       throw err;
     }
