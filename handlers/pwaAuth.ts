@@ -9,6 +9,7 @@ import {
   renderConsentHandoffBody,
   renderTwoFactorHandoffContent,
   saveSession,
+  sha256Hex,
   type AuthHandoffStyleOptions,
 } from "./authHandoff.ts";
 
@@ -22,6 +23,12 @@ export interface PwaAuthState {
   pairingCode: string;
   handoff: boolean;
   consentNonce?: string;
+  /**
+   * Account resolved by a callback that this browser did not start. It is never a dashboard session:
+   * it can only be approved on the consent page and redeemed by the app holding the PKCE verifier.
+   */
+  pendingUserId?: string;
+  pendingTwoFactorVerified?: boolean;
   createdAt: number;
 }
 
@@ -56,6 +63,14 @@ function getPwaStateHmacKey(secretOverride?: string): Buffer | null {
 
 export function generatePairingCode(): string {
   return String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
+}
+
+/**
+ * One-time token hash for a PKCE challenge. Pending identities use a separate namespace so the
+ * exchange knows that no login IP check has run for them yet.
+ */
+export function hashPwaExchangeToken(codeChallenge: string, pendingIdentity: boolean): string {
+  return sha256Hex(`${pendingIdentity ? "pwa-pending" : "pwa"}:${codeChallenge}`);
 }
 
 export function isFreshPwaAuth(pwaAuth: PwaAuthState | undefined): pwaAuth is PwaAuthState {
@@ -257,7 +272,7 @@ export function renderPwaConsentBody(
   });
 }
 
-export function renderPwaTwoFactorPage(): { bodyHtml: string; scriptHtml: string } {
+export function renderPwaTwoFactorPage(pendingIdentity: boolean): { bodyHtml: string; scriptHtml: string } {
   const website = getWebsiteSettings();
   const siteName = escapeHtml(website?.name || "Heliactyl");
   return renderTwoFactorHandoffContent({
@@ -265,6 +280,7 @@ export function renderPwaTwoFactorPage(): { bodyHtml: string; scriptHtml: string
     description: `Enter your 6-digit authenticator code or backup code to continue signing in to the ${siteName} app.`,
     verifyButtonLabel: "Verify code",
     completeUrl: "/auth/pwa/complete",
+    ...(pendingIdentity ? { verifyUrl: "/auth/pwa/2fa/verify" } : {}),
     hintHtml: `<p class="hint">Tap <strong>Done</strong> to cancel and return to the app.</p>`,
   });
 }

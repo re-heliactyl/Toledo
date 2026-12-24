@@ -361,6 +361,7 @@
   { method: 'get', path: '/auth/discord/login', tag: 'Auth', summary: 'Initiate Discord OAuth2 login redirect (with optional standalone PWA PKCE handoff)', query: schemas.discordLoginQuery, successStatus: 302 },
   { method: 'get', path: '/auth/discord/callback', tag: 'Auth', summary: 'Handle Discord OAuth2 callback and establish session', query: schemas.discordCallbackQuery, successStatus: 302 },
   { method: 'get', path: '/auth/pwa/2fa', tag: 'Auth', summary: 'Render 2FA prompt for standalone PWA Discord handoff', successContentType: 'text/html' },
+  { method: 'post', path: '/auth/pwa/2fa/verify', tag: 'Auth', summary: 'Verify the second factor of a pending standalone PWA Discord sign-in without creating a dashboard session', body: schemas.auth2FALoginVerify },
   { method: 'get', path: '/auth/pwa/complete', tag: 'Auth', summary: 'Render explicit standalone PWA Discord sign-in consent page', successContentType: 'text/html' },
   { method: 'post', path: '/auth/pwa/complete', tag: 'Auth', summary: 'Confirm standalone PWA Discord sign-in and authorize PKCE exchange', body: schemas.pwaAuthConsent, bodyContentType: ['application/json', 'application/x-www-form-urlencoded'], successContentType: 'text/html' },
   {

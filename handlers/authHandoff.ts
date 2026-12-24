@@ -246,6 +246,7 @@ export interface RenderTwoFactorHandoffOptions {
   description: string;
   verifyButtonLabel: string;
   completeUrl: string;
+  verifyUrl?: string;
   cancelUrl?: string;
   bannedRedirectUrl?: string;
   hintHtml?: string;
@@ -290,7 +291,7 @@ export function renderTwoFactorHandoffContent(options: RenderTwoFactorHandoffOpt
         statusEl.className = 'status';
         statusEl.textContent = '';
         try {
-          const res = await fetch('/auth/2fa/verify', {
+          const res = await fetch(${JSON.stringify(options.verifyUrl ?? "/auth/2fa/verify")}, {
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json' },

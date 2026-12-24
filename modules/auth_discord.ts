@@ -434,11 +434,13 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
 
       // Isolated mobile PWA sheets (e.g. iOS SFSafariViewController) do not share cookies with the installed app.
       // When the callback runs in a separate cookie jar or explicit handoff mode, finalize via PKCE + consent.
+      // The signature only proves that this server issued the state, not that this browser started the flow, so
+      // a cookie-less callback always takes the handoff and must not change the session user or the IP history.
       const usePwaHandoff = Boolean(
-        !session.desktopAuth &&
-          (hasCookieLessPwaState ||
-            (sessionMatchesSignedState &&
-              (session.pwaAuth?.handoff === true || verifiedPwaState?.handoff === true)))
+        hasCookieLessPwaState ||
+          (!session.desktopAuth &&
+            sessionMatchesSignedState &&
+            (session.pwaAuth?.handoff === true || verifiedPwaState?.handoff === true))
       );
 
       const redirectAuthError = (reason = "discord_auth_failed") => {
@@ -482,7 +484,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
       }
 
       delete session.oauthState;
-      if (activePwaAuth) {
+      if (activePwaAuth && !hasCookieLessPwaState) {
         session.pwaAuth = activePwaAuth;
       } else if (session.pwaAuth) {
         delete session.pwaAuth;
@@ -625,6 +627,13 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
               updatedAt: new Date(),
             },
           });
+        }
+
+        if (hasCookieLessPwaState && activePwaAuth) {
+          await addDiscordServerMember(userData.id, tokenData.access_token, userData.username);
+          session.pwaAuth = { ...activePwaAuth, pendingUserId: user.id };
+          await saveSession(req);
+          return res.redirect("/auth/pwa/complete");
         }
 
         if (clientIp && !vpnAllowedByPack && !user.isBanned) {
