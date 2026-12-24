@@ -106,8 +106,6 @@ function setup(t: TestContext, options: { minimum?: typeof MINIMUM } = {}) {
     return { object: "server", attributes };
   }
 
-  // Runs after a panel write lands and before the boost row is finalized.
-  const hooks: { afterWrite?: () => Promise<void> } = {};
   const spies = [
     mock.method(skyport.application.servers, "get", async (id: number | string) => envelope(String(id))),
     mock.method(skyport.application.servers, "listByUser", async () => [...panel.keys()].map(envelope)),
@@ -124,9 +122,6 @@ function setup(t: TestContext, options: { minimum?: typeof MINIMUM } = {}) {
         throw new Error("Validation failed");
       }
       panel.set(String(id), { memory: patch.memory_mib, cpu: patch.cpu_limit, disk: patch.disk_mib });
-      const hook = hooks.afterWrite;
-      hooks.afterWrite = undefined;
-      await hook?.();
       return envelope(String(id));
     }),
   ];
@@ -144,7 +139,7 @@ function setup(t: TestContext, options: { minimum?: typeof MINIMUM } = {}) {
     row.expiresAt = new Date(Date.now() - 1000);
     await manager.checkExpiredBoosts();
   };
-  return { manager, rows, panel, state, hooks, apply, expire };
+  return { manager, rows, panel, state, apply, expire };
 }
 
 after(closeConfigWatchers);
@@ -192,14 +187,13 @@ test("a software minimum above the original limits does not raise them", async (
 
 test("a boost still being applied on another server does not consume the quota", async (t) => {
   const h = setup(t);
-  let overlapping: Awaited<ReturnType<typeof h.apply>> | undefined;
-  h.hooks.afterWrite = async () => {
-    assert.equal([...h.rows.values()][0].status, "applying");
-    assert.equal(h.panel.get("1")?.cpu, 150);
-    overlapping = await h.apply("cpu", "2");
-  };
   const first = await h.apply("cpu");
-  assert.ok(overlapping);
+  // The per-user lock prevents overlapping boosts, but a crash after the panel write leaves this state.
+  const interrupted = h.rows.get(first.boost.id);
+  assert.ok(interrupted);
+  interrupted.status = "applying";
+  assert.equal(h.panel.get("1")?.cpu, 150);
+  const overlapping = await h.apply("cpu", "2");
   assert.deepEqual(h.panel.get("2"), { ...BASE, cpu: 150 });
   await h.expire(first.boost.id);
   await h.expire(overlapping.boost.id);
