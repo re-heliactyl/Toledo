@@ -262,6 +262,11 @@ class AFKRewardsManager {
     return Boolean(session?.ws && session.ws.readyState === WebSocket.OPEN);
   }
 
+  // True only while this exact socket is open and owns the user's session.
+  private isLiveSession(userId: string, ws: WebSocket): boolean {
+    return this.sessions.get(userId)?.ws === ws && ws.readyState === WebSocket.OPEN;
+  }
+
   createSession(
     userId: string,
     clusterId: string,
@@ -274,6 +279,9 @@ class AFKRewardsManager {
       getIsRootAdmin,
     }: CreateSessionOptions = {},
   ): void {
+    // The previous socket may still be closing: stop its timers before they are
+    // overwritten, because its own close handler no longer owns the session.
+    this.cleanup(userId);
     this.sessions.set(userId, {
       clusterId,
       ws,
@@ -408,8 +416,14 @@ class AFKRewardsManager {
   }
 
   async processReward(userId: string, ws: WebSocket): Promise<void> {
+    // The socket can close or be replaced during any await below, so ownership is
+    // checked again before every step that pays, reschedules or cleans up.
+    const activeSession = this.sessions.get(userId);
+    if (!activeSession || !this.isLiveSession(userId, ws)) return;
+
     try {
       const config = await this.getConfig();
+      if (!this.isLiveSession(userId, ws)) return;
       if (!config.enabled) {
         this.cleanup(userId);
         ws.close(4003, "AFK disabled");
@@ -420,6 +434,7 @@ class AFKRewardsManager {
         where: { id: userId },
         select: { isBanned: true },
       });
+      if (!this.isLiveSession(userId, ws)) return;
       if (currentUser?.isBanned) {
         this.cleanup(userId);
         ws.close(AFK_CLOSE_CODES.banned, "Banned");
@@ -428,9 +443,8 @@ class AFKRewardsManager {
 
       // App sessions are a pack perk: re-check every minute so a lapsed or
       // cancelled pack stops earning immediately.
-      const activeSession = this.sessions.get(userId);
       if (
-        activeSession?.requiresPack &&
+        activeSession.requiresPack &&
         !(await canUseAppAfk(this.db, userId, this.resolvePerkFlags()))
       ) {
         try {
@@ -443,7 +457,7 @@ class AFKRewardsManager {
         return;
       }
 
-      if (activeSession?.source === "web") {
+      if (activeSession.source === "web") {
         const currentIsRootAdmin = activeSession.getIsRootAdmin
           ? await activeSession.getIsRootAdmin().catch(() => false)
           : activeSession.isRootAdmin;
@@ -454,6 +468,7 @@ class AFKRewardsManager {
           userId,
           currentIsRootAdmin,
         );
+        if (!this.isLiveSession(userId, ws)) return;
 
         if (!stillRequired) {
           activeSession.requiresAdVerification = false;
@@ -497,7 +512,7 @@ class AFKRewardsManager {
       const coinsPerMinute = await this.getCoinsPerMinute(userId);
       let integerReward = Math.floor(coinsPerMinute);
       const frac = coinsPerMinute - integerReward;
-      if (frac > 0 && activeSession) {
+      if (frac > 0) {
         activeSession.rewardCarry = (activeSession.rewardCarry || 0) + frac;
         if (activeSession.rewardCarry >= 1 - 1e-9) {
           integerReward += 1;
@@ -505,6 +520,7 @@ class AFKRewardsManager {
         }
       }
       const todayTotal = await this.getTodayAfkTotal(userId);
+      if (!this.isLiveSession(userId, ws)) return;
       const remainingToday = Math.max(0, config.dailyCap - todayTotal);
       const rewardAmount = Math.min(integerReward, remainingToday);
 
@@ -527,10 +543,7 @@ class AFKRewardsManager {
             },
           });
 
-          const session = this.sessions.get(userId);
-          const sessionMinutes = session
-            ? Math.round((Date.now() - session.startTime) / 60000)
-            : 0;
+          const sessionMinutes = Math.round((Date.now() - activeSession.startTime) / 60000);
 
           await tx.transaction.create({
             data: {
@@ -543,27 +556,30 @@ class AFKRewardsManager {
           });
         });
 
-        const session = this.sessions.get(userId);
-        if (session) session.coinsEarned += rewardAmount;
+        activeSession.coinsEarned += rewardAmount;
         // Clients cannot infer the payout from afk_state: the timer is reset by the time
         // the next state goes out, and fractional rates carry over between minutes.
         try {
           ws.send(
-            JSON.stringify({ type: "afk_reward", amount: rewardAmount, sessionEarned: session?.coinsEarned ?? rewardAmount }),
+            JSON.stringify({ type: "afk_reward", amount: rewardAmount, sessionEarned: activeSession.coinsEarned }),
           );
         } catch {}
       }
+      if (!this.isLiveSession(userId, ws)) return;
       this.updateSession(userId);
       await this.sendState(userId, ws);
+      if (!this.isLiveSession(userId, ws)) return;
       this.scheduleNextReward(userId, ws);
     } catch (error: unknown) {
       console.error(`[ERROR] Failed to process reward for ${userId}:`, error);
+      if (!this.isLiveSession(userId, ws)) return;
       this.cleanup(userId);
       ws.close(4000, "Failed to process reward");
     }
   }
 
   scheduleNextReward(userId: string, ws: WebSocket): void {
+    this.clearRewardTimer(userId);
     const timeout = setTimeout(() => {
       void this.processReward(userId, ws);
     }, this.INTERVAL_MS);
@@ -877,6 +893,10 @@ export function load(
           requiresAdVerification = await afkManager.isAdVerificationRequired(userId, isRootAdmin);
         }
       }
+
+      // A socket that closed during the checks above has already emitted "close",
+      // so nothing would ever stop the timers of a session created for it.
+      if (ws.readyState !== WebSocket.OPEN) return;
 
       if (afkManager.hasActiveSession(userId)) {
         ws.close(AFK_CLOSE_CODES.alreadyConnected, "Already connected");
