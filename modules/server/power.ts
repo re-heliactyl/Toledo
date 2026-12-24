@@ -47,7 +47,14 @@ export const HeliactylModule = {
   license: "MIT",
 };
 
-type PowerSignal = "start" | "stop" | "restart" | "kill";
+export type PowerSignal = "start" | "stop" | "restart" | "kill";
+
+export const POWER_SIGNAL_PERMISSIONS: Record<PowerSignal, string[]> = {
+  start: ["control.start"],
+  stop: ["control.stop"],
+  restart: ["control.restart"],
+  kill: ["control.kill", "control.stop"],
+};
 
 export async function load(app: Application, db: PrismaClient): Promise<void> {
   const router = express.Router();
@@ -67,13 +74,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         const serverId = req.serverIdentifier || String(req.params.id);
         const { signal } = req.body as { signal: PowerSignal };
 
-        const signalPerms: Record<PowerSignal, string[]> = {
-          start: ["control.start"],
-          stop: ["control.stop"],
-          restart: ["control.restart"],
-          kill: ["control.kill", "control.stop"],
-        };
-        const requiredPerms = signalPerms[signal] || [];
+        const requiredPerms = POWER_SIGNAL_PERMISSIONS[signal] || [];
         const expandedPerms = expandPermissions(req.serverPermissions || []);
 
         if (

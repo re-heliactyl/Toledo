@@ -8607,7 +8607,7 @@
     },
     "/api/server/{id}/websocket": {
       "get": {
-        "summary": "Get Skyport daemon WebSocket token",
+        "summary": "Get console relay WebSocket URL and ticket (send the token back in the relay auth event; it is not a daemon token)",
         "tags": [
           "Servers"
         ],

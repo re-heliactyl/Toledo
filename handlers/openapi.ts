@@ -155,7 +155,7 @@
    { method: 'delete', path: '/api/v5/servers/{idOrIdentifier}', tag: 'Servers', summary: 'Delete game server', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/v5/server/{id}/minecraft-status', tag: 'Servers', summary: 'Check live Minecraft server status', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/logs', tag: 'Servers', summary: 'Get server activity logs', params: schemas.serverIdParam, query: schemas.serverLogsQuery, security: 'sessionAuth' },
-   { method: 'get', path: '/api/server/{id}/websocket', tag: 'Servers', summary: 'Get Skyport daemon WebSocket token', params: schemas.serverIdParam, security: 'sessionAuth' },
+   { method: 'get', path: '/api/server/{id}/websocket', tag: 'Servers', summary: 'Get console relay WebSocket URL and ticket (send the token back in the relay auth event; it is not a daemon token)', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'get', path: '/api/server/{id}/variables', tag: 'Servers', summary: 'List Cargo environment variables and startup metadata', params: schemas.serverIdParam, security: 'sessionAuth' },
    { method: 'put', path: '/api/server/{id}/variables', tag: 'Servers', summary: 'Update an editable Cargo variable', params: schemas.serverIdParam, body: schemas.serverVariable, security: 'sessionAuth' },
    { method: 'put', path: '/api/server/{serverId}/startup', tag: 'Servers', summary: 'Update server startup environment variables', params: schemas.serverIdParam, body: schemas.serverStartup, security: 'sessionAuth' },

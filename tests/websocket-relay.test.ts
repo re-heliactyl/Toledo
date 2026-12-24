@@ -127,7 +127,6 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
         } else if (msg.event === "send command") {
           mockDaemonCommands.push(String(msg.args?.[0] ?? ""));
           ws.send(JSON.stringify({ event: "console output", args: ["[Server] ran command"] }));
-        } else if (msg.event === "trigger-expiring") {
           ws.send(JSON.stringify({ event: "token expiring", args: [] }));
         }
       });
@@ -301,7 +300,8 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
     invalidateWebSocketCredentials("42");
     const credsRes = await axios.get(`${baseUrl}/api/server/42/websocket`);
     assert.strictEqual(credsRes.status, 200);
-    assert.strictEqual(credsRes.data.data.token, "token_1");
+    assert.ok(!JSON.stringify(credsRes.data).includes("token_1"));
+    assert.strictEqual(wsTokenSeq, 1);
     assert.ok(String(credsRes.data.data.socket).includes("/ws/server/42?ticket="));
 
     // Connect through Toledo WS relay with browser-like Origin (matching Host)
@@ -314,7 +314,7 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
       const timer = setTimeout(() => reject(new Error("Timed out waiting for relay flow")), 5000);
 
       ws.on("open", () => {
-        // Send auth immediately (tests upstream message buffering) and command right after
+        // Send auth immediately (tests relay event buffering) and command right after
         ws.send(JSON.stringify({ event: "auth", args: [credsRes.data.data.token] }));
       });
 
@@ -323,8 +323,6 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
         clientMessages.push(msg);
         if (msg.event === "auth success") {
           ws.send(JSON.stringify({ event: "send command", args: ["say hi"] }));
-        } else if (msg.event === "console output") {
-          ws.send(JSON.stringify({ event: "trigger-expiring", args: [] }));
         } else if (msg.event === "token expiring") {
           clearTimeout(timer);
           ws.close();
@@ -343,9 +341,9 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
     assert.ok(clientMessages.some((m) => m.event === "console output"));
     assert.ok(clientMessages.some((m) => m.event === "token expiring"));
 
-    // Cache should have been invalidated by "token expiring", so next call gets token_2
+    // Cache should have been invalidated by "token expiring", so next call fetches a new daemon token
     const credsRes2 = await axios.get(`${baseUrl}/api/server/42/websocket`);
-    assert.strictEqual(credsRes2.data.data.token, "token_2");
+    assert.strictEqual(wsTokenSeq, 2);
 
     // Foreign browser Origin should be rejected with 4003 (and must NOT consume a fresh ticket)
     const credsForOriginTest = await axios.get(`${baseUrl}/api/server/42/websocket`);
@@ -464,7 +462,7 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
     assert.strictEqual(sessionDestroyed, true);
 
     // Valid ticket for a DIFFERENT server must NOT bypass IP check on /ws/server/42
-    const wrongServerTicket = signWsTicket({ serverId: "999", userId: "user-1" });
+    const wrongServerTicket = signWsTicket({ serverId: "999", userId: "user-1", signals: [] });
     sessionDestroyed = false;
     const wrongServerMismatchCode = await new Promise<number>((resolve) => {
       const ws = new WebSocket(

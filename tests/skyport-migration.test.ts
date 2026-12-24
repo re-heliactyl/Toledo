@@ -860,7 +860,8 @@ async function runTests(): Promise<void> {
 
     const wsRes = await client.get("/api/server/42/websocket");
     assert.strictEqual(wsRes.status, 200);
-    assert.strictEqual(wsRes.data.data.token, "skyport_ws_token_42");
+    assert.ok(wsRes.data.data.token);
+    assert.ok(!JSON.stringify(wsRes.data).includes("skyport_ws_token_42"));
     console.log("PASS 3: Power actions, skyportd WebSocket command, and WS credentials verified");
 
     // Per-server suspension enforcement

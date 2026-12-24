@@ -5,6 +5,8 @@ import loadConfig from "./config.ts";
 export interface WsTicketPayload {
   serverId: string;
   userId: string;
+  /** Daemon "set state" signals the user may send through the relay. */
+  signals: string[];
   exp: number;
   jti: string;
 }
@@ -39,12 +41,13 @@ function pruneConsumedTickets(now: number): void {
 }
 
 export function signWsTicket(
-  payload: { serverId: string; userId: string; exp?: number; jti?: string },
+  payload: { serverId: string; userId: string; signals: string[]; exp?: number; jti?: string },
   secret: string = getWsTicketSigningSecret(),
 ): string {
   const fullPayload: WsTicketPayload = {
     serverId: payload.serverId,
     userId: payload.userId,
+    signals: payload.signals,
     exp: payload.exp ?? Date.now() + WS_TICKET_TTL_MS,
     jti: payload.jti ?? crypto.randomBytes(16).toString("base64url"),
   };
@@ -90,6 +93,7 @@ export function verifyWsTicket(
       parsed.serverId.length === 0 ||
       typeof parsed.userId !== "string" ||
       parsed.userId.length === 0 ||
+      !Array.isArray(parsed.signals) ||
       typeof parsed.jti !== "string" ||
       parsed.jti.length === 0 ||
       typeof parsed.exp !== "number" ||
@@ -101,6 +105,7 @@ export function verifyWsTicket(
     return {
       serverId: parsed.serverId,
       userId: parsed.userId,
+      signals: parsed.signals,
       exp: parsed.exp,
       jti: parsed.jti,
     };
