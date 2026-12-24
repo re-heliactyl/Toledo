@@ -8,14 +8,14 @@ import WebSocket, { type RawData } from "ws";
 import { z } from "zod";
 import type { PrismaClient } from "../../generated/sqlite-client/index.js";
 import { validate, schemas } from "../../handlers/validate.ts";
-import createAuthz, { type AuthzRequest } from "../../handlers/authz.ts";
+import createAuthz from "../../handlers/authz.ts";
+import { fetchSingleSession, getSessionsDbPath, getStore } from "../../handlers/sessionStore.ts";
 import loadConfig from "../../handlers/config.ts";
 import {
   WS_TICKET_TTL_MS,
   consumeWsTicket,
   extractWsQueryTicket,
   signWsTicket,
-  verifyWsTicket,
 } from "../../handlers/wsTicket.ts";
 import {
   expandPermissions,
@@ -35,11 +35,20 @@ import { extractSkyportError } from "../../handlers/skyportRuntime.ts";
 const relaySignalSchema = z.enum(["start", "stop", "restart", "kill", "reinstall"]);
 type RelaySignal = z.infer<typeof relaySignalSchema>;
 
-/** Who is behind a relay socket and which daemon "set state" signals they may send. */
-interface RelayAccess {
+/** The signed-in session behind a relay socket. Access is re-checked against it, never assumed. */
+interface RelayIdentity {
   userId: string;
-  signals: string[];
+  sessionId: string;
 }
+
+type RelayAccessResult =
+  | {
+      authorized: true;
+      canonicalServerId: string;
+      /** Daemon "set state" signals the user may send. */
+      signals: RelaySignal[];
+    }
+  | { authorized: false; statusCode: number; reason: string };
 
 /** The only client events the relay understands; everything else is refused. */
 const relayClientEventSchema = z.discriminatedUnion("event", [
@@ -156,146 +165,85 @@ function safeCloseWs(ws: WebSocket | null | undefined, code?: number, reason?: s
   }
 }
 
-async function authorizeWsProxySession(
-  req: Request,
-  db: PrismaClient | undefined,
-  rawServerId: string,
-): Promise<{
-  authorized: boolean;
-  canonicalServerId: string;
-  statusCode: number;
-  reason: string;
-  access?: RelayAccess;
-}> {
-  const authz = db ? createAuthz(db) : null;
-  const rawTicket = extractWsQueryTicket(req);
+function denyRelayAccess(statusCode: number, reason: string): RelayAccessResult {
+  return { authorized: false, statusCode, reason };
+}
 
-  if (rawTicket) {
-    const ticket = consumeWsTicket(rawTicket, rawServerId);
-    if (!ticket) {
-      return {
-        authorized: false,
-        canonicalServerId: rawServerId,
-        statusCode: 4001,
-        reason: "Invalid or expired WebSocket ticket",
-      };
-    }
-
-    if (db?.user && typeof db.user.findUnique === "function") {
-      const user = await db.user
-        .findUnique({
-          where: { id: ticket.userId },
-          select: { id: true, isBanned: true },
-        })
-        .catch(() => null);
-      if (!user || user.isBanned) {
-        return {
-          authorized: false,
-          canonicalServerId: rawServerId,
-          statusCode: 4003,
-          reason: "Account access denied",
-        };
-      }
-    }
-
-    if (db && (await isServerSuspended(db, rawServerId))) {
-      return {
-        authorized: false,
-        canonicalServerId: rawServerId,
-        statusCode: 4003,
-        reason: "Server is suspended",
-      };
-    }
-
-    return {
-      authorized: true,
-      canonicalServerId: rawServerId,
-      statusCode: 1000,
-      reason: "",
-      access: { userId: ticket.userId, signals: ticket.signals },
+/** Runs the same server permission middleware as the HTTP routes for a stored session. */
+async function checkConsolePermission(
+  session: Record<string, unknown>,
+  serverId: string,
+): Promise<RelayAccessResult> {
+  const checkReq = { params: { id: serverId }, query: {}, session } as unknown as Request;
+  return new Promise((resolve, reject) => {
+    let status = 403;
+    const checkRes = {
+      status(code: number) {
+        status = code;
+        return checkRes;
+      },
+      json(payload?: { error?: string }) {
+        resolve(denyRelayAccess(status === 401 ? 4001 : 4003, payload?.error || "Access denied"));
+        return checkRes;
+      },
     };
-  }
-
-  if (!authz || !authz.hasUserSession(req) || !authz.hasPanelSession(req)) {
-    return {
-      authorized: false,
-      canonicalServerId: rawServerId,
-      statusCode: 4001,
-      reason: "Unauthorized",
-    };
-  }
-
-  const sessReq = req as AuthzRequest;
-  if (sessReq.session?.twoFactorPending) {
-    return {
-      authorized: false,
-      canonicalServerId: rawServerId,
-      statusCode: 4001,
-      reason: "Two-factor verification required",
-    };
-  }
-
-  let permAllowed = false;
-  let permStatus = 403;
-  let permError = "You do not have permission to access this server";
-  const permMiddleware = requireServerPermission(["websocket.connect", "control.console"]);
-  const fakeRes = {
-    status(code: number) {
-      permStatus = code;
-      return {
-        json(payload?: { error?: string }) {
-          if (payload?.error) {
-            permError = payload.error;
-          }
-          return fakeRes;
-        },
-      };
-    },
-  } as unknown as Response;
-
-  await new Promise<void>((resolve) => {
-    void permMiddleware(req, fakeRes, (err?: unknown) => {
-      if (!err) {
-        permAllowed = true;
-      }
-      resolve();
-    });
-    setImmediate(() => {
-      if (!permAllowed && permStatus !== 200) {
-        resolve();
-      }
-    });
+    requireServerPermission(["websocket.connect", "control.console"])(
+      checkReq,
+      checkRes as unknown as Response,
+      (err?: unknown) => {
+        if (err) {
+          reject(err);
+          return;
+        }
+        resolve({
+          authorized: true,
+          canonicalServerId: checkReq.serverIdentifier || serverId,
+          signals: getAllowedSignals(checkReq),
+        });
+      },
+    ).catch(reject);
   });
+}
 
-  if (!permAllowed) {
-    return {
-      authorized: false,
-      canonicalServerId: rawServerId,
-      statusCode: permStatus === 401 ? 4001 : 4003,
-      reason: permError,
-    };
+/**
+ * Checks sign-in, ban and server permissions as they are now; any failure denies access.
+ * Panel lookups go through the server/core caches, which subuser changes invalidate, so
+ * repeated checks cost at most one panel request per cache period.
+ */
+async function resolveRelayAccess(
+  req: Request,
+  db: PrismaClient,
+  identity: RelayIdentity,
+  serverId: string,
+): Promise<RelayAccessResult> {
+  try {
+    const session = await fetchSingleSession(
+      getStore(req, req.app),
+      null,
+      getSessionsDbPath(),
+      identity.sessionId,
+    );
+    const sessionUser = session?.userinfo as { id?: unknown } | undefined;
+    if (!session || !sessionUser?.id || String(sessionUser.id) !== identity.userId) {
+      return denyRelayAccess(4001, "Unauthorized");
+    }
+    if (session.twoFactorPending) {
+      return denyRelayAccess(4001, "Two-factor verification required");
+    }
+
+    const user = await db.user.findUnique({
+      where: { id: identity.userId },
+      select: { isBanned: true },
+    });
+    if (!user || user.isBanned) {
+      return denyRelayAccess(4003, "Account access denied");
+    }
+
+    return await checkConsolePermission(session, serverId);
+  } catch (error) {
+    console.error(`Failed to verify console access for server ${serverId}:`, error);
+    return denyRelayAccess(1011, "Unable to verify console access");
   }
-
-  const canonicalServerId = req.serverIdentifier || rawServerId;
-  if (db && (await isServerSuspended(db, [canonicalServerId, req.serverNumericId]))) {
-    return {
-      authorized: false,
-      canonicalServerId,
-      statusCode: 4003,
-      reason: "Server is suspended",
-    };
-  }
-
-  return {
-    authorized: true,
-    canonicalServerId,
-    statusCode: 1000,
-    reason: "",
-    access: {
-      userId: String(authz.getSessionUser(req)?.id || authz.getPanelUser(req)?.id || ""),
-      signals: getAllowedSignals(req),
-    },
-  };
 }
 
 /* --------------------------------------------- */
@@ -346,21 +294,42 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       return;
     }
 
+    const rawTicket = extractWsQueryTicket(req);
+    const ticket = consumeWsTicket(rawTicket, rawServerId);
+    if (rawTicket && !ticket) {
+      safeCloseWs(clientWs, 4001, "Invalid or expired WebSocket ticket");
+      return;
+    }
+    const identity: RelayIdentity = ticket
+      ? { userId: ticket.userId, sessionId: ticket.sessionId }
+      : { userId: String(authz.getSessionUser(req)?.id || ""), sessionId: req.sessionID };
+    if (!identity.userId || !identity.sessionId) {
+      safeCloseWs(clientWs, 4001, "Unauthorized");
+      return;
+    }
+
     // Clients send "auth" as soon as the socket opens: keep early frames until access is known.
     const earlyMessages: RawData[] = [];
     const keepEarlyMessage = (data: RawData): void => {
       if (earlyMessages.length < MAX_PENDING_CLIENT_MESSAGES) earlyMessages.push(data);
     };
     clientWs.on("message", keepEarlyMessage);
-    const authResult = await authorizeWsProxySession(req, db, rawServerId);
+    const initialAccess = await resolveRelayAccess(req, db, identity, rawServerId);
+    const suspended =
+      initialAccess.authorized && (await isServerSuspended(db, initialAccess.canonicalServerId));
     clientWs.off("message", keepEarlyMessage);
-    if (!authResult.authorized || !authResult.access) {
-      safeCloseWs(clientWs, authResult.statusCode, authResult.reason);
+    if (!initialAccess.authorized) {
+      safeCloseWs(clientWs, initialAccess.statusCode, initialAccess.reason);
       return;
     }
 
-    const serverId = authResult.canonicalServerId;
-    let access = authResult.access;
+    const serverId = initialAccess.canonicalServerId;
+    if (suspended) {
+      safeCloseWs(clientWs, 4003, "Server is suspended");
+      return;
+    }
+
+    let signals = initialAccess.signals;
     const pendingClientEvents: RelayClientEvent[] = [];
     let upstreamWs: WebSocket | null = null;
     let upstreamReady = false;
@@ -379,19 +348,40 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       pendingClientEvents.length = 0;
     };
 
+    const revoke = (statusCode: number, reason: string): void => {
+      cleanup();
+      safeCloseWs(upstreamWs, 1000);
+      safeCloseWs(clientWs, statusCode, reason);
+    };
+
+    /** Refreshes the allowed signals, or closes the relay when console access was withdrawn. */
+    const recheckAccess = async (): Promise<boolean> => {
+      const current = await resolveRelayAccess(req, db, identity, serverId);
+      if (closed) return false;
+      if (!current.authorized) {
+        revoke(current.statusCode, current.reason);
+        return false;
+      }
+      signals = current.signals;
+      return true;
+    };
+
+    // Ends idle sockets too: without client events, only this stops the console output.
+    const heartbeat = async (): Promise<void> => {
+      if ((await recheckAccess()) && (await isServerSuspended(db, serverId))) {
+        revoke(4003, "Server is suspended");
+      }
+    };
+
     // The relay holds the daemon token, so a client "auth" only proves continued access:
     // renewing the daemon session requires a new ticket from the permission-checked HTTP route.
     const handleAuthEvent = async (token: unknown): Promise<void> => {
-      const ticket = typeof token === "string" ? verifyWsTicket(token) : null;
-      const isFresh = ticket?.serverId === serverId && ticket.userId === access.userId;
-      if (ticket && isFresh) {
-        access = { userId: ticket.userId, signals: ticket.signals };
-      }
       if (!renewalNeeded) {
         sendWsEvent(clientWs, "auth success");
         return;
       }
-      if (!isFresh || !consumeWsTicket(String(token), serverId)) {
+      const ticket = typeof token === "string" ? consumeWsTicket(token, serverId) : null;
+      if (ticket?.userId !== identity.userId) {
         sendWsEvent(clientWs, "jwt error", ["Authentication failed."]);
         return;
       }
@@ -407,9 +397,10 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       }
     };
 
-    // Console access is already required to open the relay or obtain a ticket, so only
-    // power signals need their own permission. Frames are rebuilt, never forwarded as received.
+    // Console access is re-checked for every event, so only power signals need their own
+    // permission. Frames are rebuilt, never forwarded as received.
     const handleClientEvent = async (message: RelayClientEvent): Promise<void> => {
+      if (!(await recheckAccess())) return;
       if (message.event === "auth") {
         await handleAuthEvent(message.args[0]);
         return;
@@ -420,7 +411,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       }
 
       const [value] = message.args;
-      if (message.event === "set state" && !access.signals.some((signal) => signal === value)) {
+      if (message.event === "set state" && !signals.some((signal) => signal === value)) {
         sendWsEvent(clientWs, "daemon error", [
           "You do not have permission to perform this power action",
         ]);
@@ -508,6 +499,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           if (upstreamWs?.readyState === WebSocket.OPEN) {
             upstreamWs.ping();
           }
+          void heartbeat();
         }, WS_HEARTBEAT_INTERVAL_MS);
       });
 
@@ -599,7 +591,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         const ticket = signWsTicket({
           serverId,
           userId,
-          signals: getAllowedSignals(req),
+          sessionId: req.sessionID,
           exp: Date.now() + WS_TICKET_TTL_MS,
         });
         // The daemon token carries the operator's permissions and must never reach a client:

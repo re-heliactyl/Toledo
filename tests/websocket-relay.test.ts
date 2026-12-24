@@ -3,6 +3,7 @@ import http from "node:http";
 import test from "node:test";
 import express, { type NextFunction, type Request, type Response } from "express";
 import expressWs from "express-ws";
+import session, { type SessionData } from "express-session";
 import WebSocket, { WebSocketServer } from "ws";
 import axios from "axios";
 import {
@@ -237,6 +238,8 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
   const app = express();
   app.set("trust proxy", 1);
   const wsInstance = expressWs(app);
+  const sessionStore = new session.MemoryStore();
+  app.set("sessionStore", sessionStore);
   app.use((req: Request, _res: Response, next: NextFunction) => {
     if (req.headers["x-no-session"] === "1") {
       next();
@@ -247,7 +250,7 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
       typeof sessionIpHeader === "string" && sessionIpHeader.length > 0
         ? sessionIpHeader
         : "127.0.0.1";
-    (req as unknown as { session: Record<string, unknown> }).session = {
+    const data = {
       userinfo: { id: "user-1", username: "juno", email: "juno@example.test" },
       skyport: { id: 690, username: "juno", email: "juno@example.test" },
       sessionIp,
@@ -256,6 +259,8 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
         cb();
       },
     };
+    sessionStore.set("sid-1", data as unknown as SessionData);
+    Object.assign(req, { session: data, sessionID: "sid-1" });
     next();
   });
   app.use(createSessionIpCheck());
@@ -462,7 +467,7 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
     assert.strictEqual(sessionDestroyed, true);
 
     // Valid ticket for a DIFFERENT server must NOT bypass IP check on /ws/server/42
-    const wrongServerTicket = signWsTicket({ serverId: "999", userId: "user-1", signals: [] });
+    const wrongServerTicket = signWsTicket({ serverId: "999", userId: "user-1", sessionId: "sid-1" });
     sessionDestroyed = false;
     const wrongServerMismatchCode = await new Promise<number>((resolve) => {
       const ws = new WebSocket(

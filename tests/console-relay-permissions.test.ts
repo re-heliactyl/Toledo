@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 import express, { type NextFunction, type Request, type Response } from "express";
 import expressWs from "express-ws";
+import session, { type SessionData } from "express-session";
 import WebSocket, { WebSocketServer } from "ws";
 import axios from "axios";
 import { destroySkyportAgents, setSkyportConfigOverride } from "../handlers/skyportRuntime.ts";
@@ -161,15 +162,19 @@ test("Console relay enforces power permissions and keeps the daemon token privat
 
   const app = express();
   const wsInstance = expressWs(app);
+  const sessionStore = new session.MemoryStore();
+  app.set("sessionStore", sessionStore);
   app.use((req: Request, _res: Response, next: NextFunction) => {
     const name = String(req.headers["x-test-user"] || "");
     const user = USERS[name];
     if (user) {
       const email = `${name}@example.test`;
-      (req as unknown as { session: Record<string, unknown> }).session = {
+      const data = {
         userinfo: { id: user.id, username: name, email },
         skyport: { id: user.skyportId, username: name, email },
       };
+      sessionStore.set(`sid-${name}`, data as unknown as SessionData);
+      Object.assign(req, { session: data, sessionID: `sid-${name}` });
     }
     next();
   });
