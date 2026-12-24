@@ -71,6 +71,11 @@ async function createTempDb() {
       "claimedById" TEXT NOT NULL UNIQUE,
       "claimedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`,
+    `CREATE TABLE "DiscordRewardClaim" (
+      "identityHash" TEXT NOT NULL,
+      "reward" TEXT NOT NULL,
+      PRIMARY KEY ("identityHash", "reward")
+    )`,
     `CREATE TABLE "Transaction" (
       "id" TEXT NOT NULL PRIMARY KEY,
       "userId" TEXT NOT NULL,

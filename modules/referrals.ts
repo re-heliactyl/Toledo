@@ -10,6 +10,7 @@ import {
   sendResendEmail,
 } from "../handlers/mailer.ts";
 import log from "../handlers/log.ts";
+import { hasReceivedDiscordReward, recordDiscordReward } from "../handlers/discordRewards.ts";
 
 const settings = loadConfig("./config.toml");
 
@@ -625,6 +626,14 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       });
     }
 
+    // Claims are deleted with the account, so also check the record kept for the Discord identity.
+    const discordId = freshUser.discordId;
+    if (await hasReceivedDiscordReward(db, discordId, "referral_claim")) {
+      return res.json({
+        error: "You have already claimed a referral code. Each Discord account can only use one referral code.",
+      });
+    }
+
     const body = (req.body as ReferralCodePayload | undefined) || {};
     const query = req.query as ReferralCodePayload | undefined;
     const code = body.code || (typeof query?.code === "string" ? query.code : undefined);
@@ -692,6 +701,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
             claimedAt: new Date(),
           },
         });
+        if (discordId) await recordDiscordReward(tx, discordId, "referral_claim");
 
         // Award the owner
         if (cfg.referrerCoins > 0) {

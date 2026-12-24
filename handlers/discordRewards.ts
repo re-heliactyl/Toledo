@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import type { Prisma } from "../generated/sqlite-client/index.js";
 import loadConfig, { type ToledoSettings } from "./config.ts";
 
-type DiscordReward = "signup_bonus";
+type DiscordReward = "signup_bonus" | "referral_claim";
 type RewardDb = Pick<Prisma.TransactionClient, "discordRewardClaim">;
 
 // These rows outlive the account, so they hold a keyed hash instead of the Discord ID.

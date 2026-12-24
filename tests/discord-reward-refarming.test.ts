@@ -15,6 +15,7 @@ import { BetterSqlite3SessionStore } from "../handlers/sessionStore.ts";
 import { SkyportApiError, skyport } from "../handlers/skyportRuntime.ts";
 import { load as loadAuth } from "../modules/auth.ts";
 import { load as loadDiscord } from "../modules/auth_discord.ts";
+import { load as loadReferrals } from "../modules/referrals.ts";
 
 const FARMER = "100000000000000001";
 const OTHER = "100000000000000002";
@@ -68,6 +69,7 @@ app.post("/test/state", (req, res) => {
 });
 await loadAuth(app, db);
 await loadDiscord(app, db);
+await loadReferrals(app, db);
 const server = app.listen(0, "127.0.0.1");
 let baseUrl = "";
 
@@ -101,6 +103,17 @@ async function deleteAccount(cookie: string): Promise<void> {
 }
 
 const userByDiscord = (discordId: string) => db.user.findUniqueOrThrow({ where: { discordId } });
+async function claim(cookie: string, code: string): Promise<{ success?: string; error?: string }> {
+  const response = await request("POST", "/claim", cookie, { code });
+  return (await response.json()) as { success?: string; error?: string };
+}
+
+async function createReferrer(id: string): Promise<void> {
+  await db.user.create({ data: { id, username: id, email: `${id}@example.com`, password: "hash" } });
+  await db.referral.create({ data: { code: id, userId: id } });
+}
+
+const coinsOf = async (id: string) => (await db.user.findUniqueOrThrow({ where: { id } })).coins;
 const bonusNotifications = (userId: string) =>
   db.notification.count({ where: { userId, action: "coins:bonus" } });
 
@@ -159,4 +172,51 @@ test("a sign-up that fails on the panel does not use up the bonus", async () => 
   panelCreationFails = false;
   await signIn(FARMER);
   assert.equal((await userByDiscord(FARMER)).coins, 100);
+});
+
+test("a Discord identity cannot claim a referral code again after account deletion", async () => {
+  await createReferrer("ref1");
+  await createReferrer("ref2");
+
+  let cookie = await signIn(FARMER);
+  assert.ok((await claim(cookie, "ref1")).success);
+  const paid = await coinsOf("ref1");
+  assert.ok(paid > 0);
+
+  await deleteAccount(cookie);
+  cookie = await signIn(FARMER);
+  for (const code of ["ref1", "ref2"]) {
+    assert.match((await claim(cookie, code)).error ?? "", /already claimed/);
+  }
+  assert.equal(await coinsOf("ref1"), paid);
+  assert.equal(await coinsOf("ref2"), 0);
+  assert.equal((await userByDiscord(FARMER)).coins, 0);
+});
+
+test("claims made before the record existed count once the account is deleted", async () => {
+  await createReferrer("ref1");
+  let cookie = await signIn(FARMER);
+  assert.ok((await claim(cookie, "ref1")).success);
+  await db.discordRewardClaim.deleteMany();
+
+  await deleteAccount(cookie);
+  cookie = await signIn(FARMER);
+  assert.match((await claim(cookie, "ref1")).error ?? "", /already claimed/);
+});
+
+test("deleting the code owner does not let the same identity claim again", async () => {
+  await createReferrer("ref1");
+  await createReferrer("ref2");
+  const cookie = await signIn(FARMER);
+  assert.ok((await claim(cookie, "ref1")).success);
+  await db.user.delete({ where: { id: "ref1" } });
+
+  assert.match((await claim(cookie, "ref2")).error ?? "", /already claimed/);
+  assert.equal(await coinsOf("ref2"), 0);
+});
+
+test("an identity that never claimed can still claim after re-creating its account", async () => {
+  await createReferrer("ref1");
+  await deleteAccount(await signIn(FARMER));
+  assert.ok((await claim(await signIn(FARMER), "ref1")).success);
 });

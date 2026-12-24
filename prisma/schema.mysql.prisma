@@ -140,7 +140,7 @@ model IpHistory {
 // so it stores a keyed hash and no link to the user.
 model DiscordRewardClaim {
   identityHash String   @db.VarChar(64)
-  reward       String   @db.VarChar(32) // signup_bonus
+  reward       String   @db.VarChar(32) // signup_bonus, referral_claim
 
   @@id([identityHash, reward])
 }

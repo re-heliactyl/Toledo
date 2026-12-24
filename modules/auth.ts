@@ -431,12 +431,21 @@ export async function deleteUserAccount(
   );
 
   await db.$transaction(async (tx) => {
+    // Deleting the user cascades to the claim. Claims made since this record exists are
+    // already stored by POST /claim; this covers the older ones.
+    const referralClaim = await tx.referralClaim.findUnique({
+      where: { claimedById: user.id },
+      select: { id: true },
+    });
     const { discordId } = await tx.user.delete({
       where: { id: user.id },
       select: { discordId: true },
     });
-    // Signing up again with the same Discord identity must not pay the bonus twice.
-    if (discordId) await recordDiscordReward(tx, discordId, "signup_bonus");
+    // Signing up again with the same Discord identity must not pay these rewards twice.
+    if (discordId) {
+      await recordDiscordReward(tx, discordId, "signup_bonus");
+      if (referralClaim) await recordDiscordReward(tx, discordId, "referral_claim");
+    }
   });
   await revokeUserSessions(req, app, db as unknown as SessionPrismaLike, user.id, {
     excludeSid: req.sessionID,
