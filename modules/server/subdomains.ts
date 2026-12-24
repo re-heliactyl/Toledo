@@ -4,14 +4,14 @@
 
 import express from "express";
 import type { Application, Request, Response } from "express";
-import type { PrismaClient } from "../../generated/sqlite-client/index.js";
+import type { Prisma, PrismaClient } from "../../generated/sqlite-client/index.js";
 import axios from "axios";
 import { validate, schemas } from "../../handlers/validate.ts";
 import loadConfig from "../../handlers/config.ts";
 import createAuthz from "../../handlers/authz.ts";
 import { ownsServer, requireServerPermission } from "./core.ts";
 import { recordServerActivity } from "../../handlers/activityLog.ts";
-import { skyport } from "../../handlers/skyportRuntime.ts";
+import { skyport, extractSkyportError } from "../../handlers/skyportRuntime.ts";
 import { isServerSuspended } from "../../handlers/suspensions.ts";
 
 interface CloudflareDomainConfig {
@@ -113,14 +113,11 @@ function isValidSubdomainName(name: string): boolean {
   return /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(name);
 }
 
-export async function removeServerSubdomains(
+async function removeSubdomains(
   db: PrismaClient,
-  serverId: string | number | Array<string | number>,
+  where: Prisma.ServerSubdomainWhereInput,
 ): Promise<void> {
-  const serverIds = Array.isArray(serverId) ? serverId.map(String) : [String(serverId)];
-  const subdomains = await db.serverSubdomain.findMany({
-    where: { serverId: { in: serverIds } },
-  });
+  const subdomains = await db.serverSubdomain.findMany({ where });
 
   for (const subdomain of subdomains) {
     try {
@@ -131,9 +128,46 @@ export async function removeServerSubdomains(
     }
   }
 
-  await db.serverSubdomain.deleteMany({
-    where: { serverId: { in: serverIds } },
+  await db.serverSubdomain.deleteMany({ where });
+}
+
+export async function removeServerSubdomains(
+  db: PrismaClient,
+  serverId: string | number | Array<string | number>,
+): Promise<void> {
+  const serverIds = Array.isArray(serverId) ? serverId.map(String) : [String(serverId)];
+  await removeSubdomains(db, { serverId: { in: serverIds } });
+}
+
+/**
+ * Detaches a user from the subdomains they created, so that deleting the user does not
+ * cascade to rows whose DNS record is still live. Call it once their own servers are deleted.
+ * Subdomains of another user's server move to that owner; the others are removed with their record.
+ */
+export async function releaseUserSubdomains(db: PrismaClient, userId: string): Promise<void> {
+  const subdomains = await db.serverSubdomain.findMany({
+    where: { userId },
+    select: { id: true, serverId: true },
   });
+
+  for (const { id, serverId } of subdomains) {
+    let ownerSkyportId: number | null = null;
+    try {
+      ownerSkyportId = (await skyport.application.servers.get(serverId)).attributes.user_id ?? null;
+    } catch (error) {
+      if (extractSkyportError(error).status !== 404) throw error;
+    }
+
+    const owner = ownerSkyportId
+      ? await db.user.findUnique({ where: { skyportId: ownerSkyportId }, select: { id: true } })
+      : null;
+
+    if (owner && owner.id !== userId) {
+      await db.serverSubdomain.updateMany({ where: { id }, data: { userId: owner.id } });
+    } else {
+      await removeSubdomains(db, { id });
+    }
+  }
 }
 
 export async function load(app: Application, db: PrismaClient): Promise<void> {

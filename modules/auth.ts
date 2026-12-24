@@ -25,6 +25,7 @@ import {
   verifyConsentNonce,
 } from "../handlers/authHandoff.ts";
 import { removeServerRenewal } from "./server/renewals.ts";
+import { releaseUserSubdomains, removeServerSubdomains } from "./server/subdomains.ts";
 import { clearServerSuspension } from "../handlers/suspensions.ts";
 import { validate, schemas } from "../handlers/validate.ts";
 import { isResendConfigured, sendResendEmail } from "../handlers/mailer.ts";
@@ -273,6 +274,7 @@ async function deleteOwnedServers(
 
       try {
         await skyport.application.servers.delete(serverId);
+        await removeServerSubdomains(db, [server.attributes.identifier, serverId]);
         await removeServerRenewal(db, {
           identifier: server.attributes.identifier,
           panelId: serverId,
@@ -362,6 +364,13 @@ export async function deleteUserAccount(
         servers: failedServers,
       },
     };
+  }
+
+  try {
+    await releaseUserSubdomains(db, user.id);
+  } catch (error: unknown) {
+    console.error("Failed to release subdomains during account deletion:", getErrorMessage(error));
+    return { ok: false, status: 502, body: { error: "Failed to release the account's subdomains. Please try again." } };
   }
 
   if (user.skyportId) {
