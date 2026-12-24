@@ -702,14 +702,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
       const userId = String(userData.id);
       const twoFactorPending = Boolean(authReq.session?.twoFactorPending);
 
-      const panelEmailOrUsername =
-        typeof panelUser?.email === "string"
-          ? panelUser.email
-          : typeof panelUser?.username === "string"
-            ? panelUser.username
-            : undefined;
-
-      const [userRecord, subuserServersFromPanel, subuserServersFromUserId] = await Promise.all([
+      const [userRecord, subuserServers] = await Promise.all([
         db.user.findUnique({
           where: { id: userId },
           select: {
@@ -722,17 +715,6 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         }),
         panelUser
           ? db.subuserServer.findMany({
-              where: {
-                OR: [
-                  { user: { panelUsername: panelEmailOrUsername } },
-                  { user: { email: (typeof panelUser.email === "string" ? panelUser.email : undefined) || userData.email } },
-                ],
-                source: "subuser",
-              },
-            })
-          : Promise.resolve([]),
-        panelUser
-          ? db.subuserServer.findMany({
               where: { userId, source: "subuser" },
             })
           : Promise.resolve([]),
@@ -743,7 +725,6 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
       const isAdmin = await authz.getAdminStatus(authReq);
 
       let servers: AdaptedApplicationServer[] = [];
-      let subuserServers: Awaited<ReturnType<typeof db.subuserServer.findMany>> = [];
       try {
         const user = await cache.getOrSet(
           `ptero:user:${userId}:servers`,
@@ -755,19 +736,6 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         }
       } catch {
         // Non-blocking fallback
-      }
-
-      if (panelUser) {
-        const panelSubs = subuserServersFromPanel || [];
-        const localSubs = subuserServersFromUserId || [];
-        const serverIds = new Set(panelSubs.map((s) => s.serverId));
-        subuserServers = [...panelSubs];
-        localSubs.forEach((s) => {
-          if (!serverIds.has(s.serverId)) {
-            subuserServers.push(s);
-            serverIds.add(s.serverId);
-          }
-        });
       }
 
       const userPerms = await authz.getUserPermissions(authReq);
