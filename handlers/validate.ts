@@ -190,12 +190,14 @@ function isBlockedIpv4(ip: string): boolean {
 }
 
 function isBlockedIpv6(ip: string): boolean {
-  const normalized = ip.toLowerCase().split("%")[0];
+  // Canonicalize first: the same address can be written uncompressed, zero-padded or in hexadecimal
+  const normalized = new URL(`http://[${ip.split("%")[0]}]`).hostname.slice(1, -1);
   if (normalized === "::" || normalized === "::1") return true;
   if (normalized.startsWith("::ffff:")) {
-    const mapped = normalized.slice(7);
-    if (net.isIPv4(mapped)) return isBlockedIpv4(mapped);
-    return true;
+    const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(normalized);
+    if (!mapped) return true;
+    const [high, low] = [Number.parseInt(mapped[1], 16), Number.parseInt(mapped[2], 16)];
+    return isBlockedIpv4([high >> 8, high & 255, low >> 8, low & 255].join("."));
   }
   if (/^fe[89ab][0-9a-f]:/.test(normalized) || /^fe[89ab][0-9a-f]$/.test(normalized)) return true; // fe80::/10 link-local
   if (/^f[cd][0-9a-f]{2}:/.test(normalized) || /^f[cd][0-9a-f]{2}$/.test(normalized)) return true; // fc00::/7 ULA
