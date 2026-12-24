@@ -227,6 +227,30 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     });
   };
 
+  /**
+   * Only root admins may ban or unban a root admin account. Returns the refusal message, or null when
+   * the caller may proceed. Fails closed when the panel cannot confirm the target's status.
+   */
+  const getRootTargetBanDenial = async (
+    req: Request,
+    targetSkyportId: number | null,
+  ): Promise<string | null> => {
+    if (!targetSkyportId || (await authz.getAdminStatus(req as unknown as AuthzRequest))) {
+      return null;
+    }
+
+    try {
+      const targetUser = await skyport.application.users.get(targetSkyportId);
+      return targetUser.attributes.is_admin === true
+        ? "Only root admins may ban or unban root admin accounts"
+        : null;
+    } catch (error: unknown) {
+      return extractSkyportError(error).status === 404
+        ? null
+        : "Unable to verify target user admin status";
+    }
+  };
+
   const serializeAntiVpnAllowlistEntry = (entry: AllowlistEntryRow) => ({
     id: entry.id,
     ipAddress: entry.ipAddress,
@@ -1928,6 +1952,12 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
           ipAddress: body.ipAddress,
           actor,
           actorIp,
+          authorizeTarget: async (user) => {
+            const banDenial = await getRootTargetBanDenial(req, user.skyportId);
+            if (banDenial) {
+              throw new AltResolutionError(403, banDenial);
+            }
+          },
         });
 
         if (result.bannedUser.skyportId) {
@@ -2036,6 +2066,11 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
           return res.status(400).json({ error: "You cannot ban your own account" });
         }
 
+        const banDenial = await getRootTargetBanDenial(req, user.skyportId);
+        if (banDenial) {
+          return res.status(403).json({ error: banDenial });
+        }
+
         const body = req.body as { reason: string };
         const updatedUser = await db.user.update({
           where: { id: user.id },
@@ -2100,6 +2135,11 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         const user = await resolveLocalUser(String(req.params.id));
         if (!user) {
           return res.status(404).json({ error: "User not found" });
+        }
+
+        const banDenial = await getRootTargetBanDenial(req, user.skyportId);
+        if (banDenial) {
+          return res.status(403).json({ error: banDenial });
         }
 
         const updatedUser = await db.user.update({

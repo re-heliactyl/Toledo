@@ -77,6 +77,8 @@ export interface ResolveAltConflictInput {
     username?: string | null;
   } | null;
   actorIp?: string | null;
+  /** Called for both resolved accounts before anything is written; throw to refuse the resolution. */
+  authorizeTarget?: (user: AltUserRecord) => Promise<void>;
 }
 
 export interface ResolveAltConflictResult {
@@ -414,6 +416,9 @@ export async function resolveAltConflict(
   if (input.actor?.id && banUser.id === input.actor.id) {
     throw new AltResolutionError(400, "You cannot ban your own account");
   }
+
+  await input.authorizeTarget?.(banUser);
+  await input.authorizeTarget?.(keepUser);
 
   const parsedKeep = parseAutoBanReason(keepUser.banReason);
   const parsedBan = parseAutoBanReason(banUser.banReason);
