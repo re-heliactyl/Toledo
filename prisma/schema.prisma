@@ -30,6 +30,7 @@ model User {
   email         String  @unique
   username      String  @unique
   password      String
+  emailVerified Boolean @default(true) // false only between registration and proof of mailbox control
   skyportId     Int?    @unique
   discordId     String? @unique
   panelUsername String?

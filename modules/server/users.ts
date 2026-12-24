@@ -10,6 +10,7 @@ import {
   isServerOwner,
   requireServerPermission,
   invalidateServerAccessCache,
+  hasUnverifiedEmail,
 } from "./core.ts";
 import { validate, schemas } from "../../handlers/validate.ts";
 import createAuthz from "../../handlers/authz.ts";
@@ -98,7 +99,7 @@ export async function updateSubuserInfo(
       const attrs = subuser.attributes;
       const user = await resolveLocalUserForSubuser(attrs);
 
-      if (user) {
+      if (user && user.emailVerified !== false) {
         activeUserIds.push(user.id);
         await db.subuserServer.upsert({
           where: {
@@ -193,6 +194,11 @@ export async function load(app: Application, _db: PrismaClient): Promise<void> {
         if (!panelUser) {
           return res.status(400).json({
             error: "No Skyport account exists with this email. The user must register first.",
+          });
+        }
+        if (await hasUnverifiedEmail(panelUser.attributes.id)) {
+          return res.status(400).json({
+            error: "This user has not confirmed their email address and cannot be invited yet.",
           });
         }
 

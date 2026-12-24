@@ -884,6 +884,13 @@ export const schemas = {
       .regex(/[^A-Za-z0-9]/, "Password must contain at least one special character"),
   }),
 
+  authVerifyEmail: z.object({
+    token: z.string({ error: "Token is required" }).trim().min(1),
+    password: z
+      .string({ error: "Password is required" })
+      .min(1, "Password is required"),
+  }),
+
   authMagicLink: z.object({
     email: z
       .string({ error: "Email is required" })

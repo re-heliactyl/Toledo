@@ -22,6 +22,7 @@ async function createTempDb() {
       "username" TEXT NOT NULL,
       "email" TEXT NOT NULL,
       "password" TEXT NOT NULL,
+      "emailVerified" BOOLEAN NOT NULL DEFAULT 1,
       "coins" INTEGER NOT NULL DEFAULT 0,
       "discordId" TEXT
     );

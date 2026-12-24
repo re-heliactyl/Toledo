@@ -27,6 +27,8 @@ import {
 import { removeServerRenewal } from "./server/renewals.ts";
 import { clearServerSuspension } from "../handlers/suspensions.ts";
 import { validate, schemas } from "../handlers/validate.ts";
+import { isResendConfigured, sendResendEmail } from "../handlers/mailer.ts";
+import { setSftpPassword } from "../handlers/sftpCredentials.ts";
 import { getErrorMessage } from "../handlers/errors.ts";
 import {
   skyport,
@@ -53,6 +55,9 @@ const settings = loadConfig("./config.toml") as ToledoSettings & {
     };
   };
 };
+
+const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
+const EMAIL_VERIFICATION_RESEND_MS = 10 * 60 * 1000;
 
 const RESEND_API_KEY = settings.api?.client?.resend?.api_key || "";
 
@@ -110,6 +115,11 @@ interface EmailBody {
   email: string;
 }
 
+interface VerifyEmailBody {
+  token: string;
+  password: string;
+}
+
 interface ResetPasswordBody {
   token: string;
   password: string;
@@ -146,6 +156,55 @@ function renderMagicLoginPage(
     includeDetails: true,
     includeActions: true,
     includeSecondaryButton: true,
+  });
+}
+
+// The page only collects the password; the token stays in the URL and is posted by the script.
+function renderVerifyEmailPage(): string {
+  return renderAuthHandoffPage({
+    siteName: settings.website?.name,
+    siteLogo: settings.website?.logo,
+    title: "Confirm your email",
+    bodyHtml: `<h1>Confirm your email</h1>
+      <p>Enter the password you chose when registering. If you did not create this account, close this page.</p>
+      <form id="verify-form">
+        <input id="password-input" type="password" placeholder="Password" autocomplete="current-password" autofocus required />
+        <div class="actions">
+          <button id="verify-btn" class="btn-primary" type="submit">Confirm email</button>
+        </div>
+      </form>
+      <div id="status" class="status"></div>`,
+    scriptHtml: `<script>
+      const form = document.getElementById('verify-form');
+      const button = document.getElementById('verify-btn');
+      const statusEl = document.getElementById('status');
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        button.disabled = true;
+        statusEl.className = 'status';
+        statusEl.textContent = '';
+        try {
+          const res = await fetch('/auth/verify-email', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              token: new URLSearchParams(window.location.search).get('token') || '',
+              password: document.getElementById('password-input').value,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || 'Verification failed.');
+          statusEl.textContent = 'Email confirmed. You can now sign in.';
+        } catch (err) {
+          statusEl.className = 'status error';
+          statusEl.textContent = (err && err.message) || 'Verification failed.';
+          button.disabled = false;
+        }
+      });
+    </script>`,
+    includeInput: true,
+    includeActions: true,
+    includeStatus: true,
   });
 }
 
@@ -268,6 +327,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         id: true,
         username: true,
         email: true,
+        emailVerified: true,
         discordId: true,
         skyportId: true,
         twoFactorEnabled: true,
@@ -287,6 +347,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         id: true,
         username: true,
         email: true,
+        emailVerified: true,
         password: true,
         discordId: true,
         skyportId: true,
@@ -322,6 +383,89 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     }
   };
 
+  const sendVerificationEmail = async (user: { id: string; email: string }): Promise<void> => {
+    try {
+      const recent = await db.authToken.findFirst({
+        where: {
+          userId: user.id,
+          type: "verify",
+          usedAt: null,
+          createdAt: { gt: new Date(Date.now() - EMAIL_VERIFICATION_RESEND_MS) },
+        },
+        select: { id: true },
+      });
+      if (recent) return;
+
+      const { id, token } = await db.authToken.create({
+        data: {
+          userId: user.id,
+          token: crypto.randomBytes(32).toString("hex"),
+          type: "verify",
+          expiresAt: new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS),
+        },
+      });
+      const link = `${settings.website?.domain || ""}/auth/verify-email?token=${token}`;
+      const appName = settings.api?.client?.resend?.app_name || "Heliactyl";
+
+      try {
+        await sendResendEmail(
+          {
+            to: user.email,
+            subject: `Confirm your ${appName} email`,
+            html: `<h1>Confirm your email</h1><p>Click the link below and enter your password to confirm your address:</p><a href="${link}">${link}</a><p>This link will expire in 24 hours. If you did not create this account, ignore this email.</p>`,
+          },
+          settings,
+        );
+      } catch (error) {
+        // Do not let an undelivered email throttle the next attempt
+        await db.authToken.delete({ where: { id } });
+        throw error;
+      }
+    } catch (error) {
+      console.error("Failed to send verification email:", getErrorMessage(error));
+    }
+  };
+
+  /**
+   * Confirms an address through a link that proves mailbox control but not knowledge of the
+   * password. Whoever registered may be someone else, so every earlier credential is replaced.
+   * Accounts with 2FA stay unconfirmed: the mailbox alone does not prove who owns them.
+   */
+  const claimUnverifiedAccount = async (
+    req: Request,
+    user: { id: string; skyportId: number | null; emailVerified: boolean; twoFactorEnabled: boolean },
+    passwordHash?: string
+  ): Promise<void> => {
+    if (user.emailVerified !== false || user.twoFactorEnabled) return;
+
+    try {
+      if (user.skyportId) {
+        try {
+          await setSftpPassword(
+            db,
+            { id: user.skyportId },
+            user.id,
+            generateStrongPassword(settings.api?.client?.passwordgenerator?.length || 24)
+          );
+        } catch (error: unknown) {
+          if (extractSkyportError(error).status !== 404) throw error;
+        }
+      }
+
+      const password = passwordHash ?? (await bcrypt.hash(generateStrongPassword(32), 12));
+      await db.$transaction([
+        db.passkey.deleteMany({ where: { userId: user.id } }),
+        db.user.update({
+          where: { id: user.id },
+          data: { emailVerified: true, password, passkeysEnabled: false },
+        }),
+      ]);
+      await revokeUserSessions(req, app, db as unknown as SessionPrismaLike, user.id);
+    } catch (error) {
+      console.error("Account left unverified after mailbox proof:", getErrorMessage(error));
+    }
+  };
+
   // Registration route
   app.post(
     "/auth/register",
@@ -348,8 +492,20 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
           username,
           email,
           password: hashedPassword,
+          emailVerified: false,
         },
       });
+
+      // The panel account, which is what invitations look up, is created at the first login
+      // after confirmation. Without a mail provider nobody could confirm, so provision now and
+      // rely on the invitation checks in modules/server.
+      if (isResendConfigured(settings)) {
+        await sendVerificationEmail(createdUser);
+        log("auth_register", `**${username}** (${email}) registered a new account`);
+        return res.status(201).json({
+          message: "Your account has been created. Please confirm your email address before logging in.",
+        });
+      }
 
       try {
         const account = await createSkyportAccount(username, email);
@@ -373,6 +529,46 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     }
   );
 
+  // Email confirmation page
+  app.get("/auth/verify-email", validate(schemas.magicTokenQuery, "query"), (_req: Request, res: Response) => {
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    return res.send(renderVerifyEmailPage());
+  });
+
+  // Email confirmation: the token proves the mailbox, the password proves the registrant.
+  // Requiring both stops a victim from activating an account someone else created for them.
+  app.post(
+    "/auth/verify-email",
+    loginRateLimit,
+    validate(schemas.authVerifyEmail),
+    async (req: Request, res: Response) => {
+      const { token, password } = req.body as VerifyEmailBody;
+
+      const verifyInfo = await db.authToken.findUnique({ where: { token }, include: { user: true } });
+      if (
+        !verifyInfo ||
+        verifyInfo.type !== "verify" ||
+        verifyInfo.usedAt ||
+        verifyInfo.expiresAt < new Date()
+      ) {
+        return res.status(400).json({ error: "Invalid or expired token" });
+      }
+
+      if (!(await bcrypt.compare(password, verifyInfo.user.password))) {
+        return res.status(401).json({ error: "Invalid password" });
+      }
+
+      await db.$transaction([
+        db.authToken.update({ where: { token }, data: { usedAt: new Date() } }),
+        db.user.update({ where: { id: verifyInfo.userId }, data: { emailVerified: true } }),
+      ]);
+
+      return res.json({ message: "Email confirmed. You can now log in." });
+    }
+  );
+
   app.post("/auth/login", loginRateLimit, validate(schemas.authLogin), async (req: Request, res: Response) => {
     const { email, password } = req.body as LoginBody;
     const clientIp = getClientIp(req);
@@ -386,6 +582,17 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     const passwordMatch = await bcrypt.compare(password, user.password);
     if (!passwordMatch) {
       return res.status(401).json({ error: "Invalid email or password" });
+    }
+
+    if (user.emailVerified === false && isResendConfigured(settings)) {
+      await sendVerificationEmail(user);
+      // Accounts provisioned before mail was configured keep working while they confirm
+      if (!user.skyportId) {
+        return res.status(403).json({
+          error: "Please confirm your email address before logging in. Check your inbox for the link.",
+          code: "EMAIL_NOT_VERIFIED",
+        });
+      }
     }
 
     if (clientIp && user.discordId && !authz.isUserBanned(user as unknown as AuthzUserRecord)) {
@@ -548,6 +755,7 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         where: { id: resetInfo.userId },
         data: { password: hashedPassword },
       });
+      await claimUnverifiedAccount(req, user, hashedPassword);
 
       await revokeUserSessions(req, app, db as unknown as SessionPrismaLike, resetInfo.userId);
 
@@ -685,6 +893,8 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
           return authz.denyBannedRequest(req, res, bannedUser as unknown as AuthzUserRecord | null);
         }
       }
+
+      await claimUnverifiedAccount(req, user);
 
       await authz.regenerateSession(authReq, ["desktopAuth"]);
 

@@ -71,6 +71,9 @@ accountSwitcher = true
   # Resend API Key
   #
   # This is required, but no worries as Resend is free.
+  # With a real key, new email registrations must confirm their address before their
+  # panel account is created. Without one they can sign in immediately, but cannot be
+  # invited to other users' servers.
   # ---------------------------------
   api_key = "re_xxxxxxxx_xxxxxxxxxxxxxxxxxxxxxxxx"
   from = "noreply@example.com"

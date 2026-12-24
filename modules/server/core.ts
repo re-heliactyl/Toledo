@@ -232,6 +232,20 @@ export async function fetchServerSubusers(serverId: string | number): Promise<Se
   }
 }
 
+// True when the panel account belongs to a local user who never proved control of their email.
+// Invitations are keyed by email, so such an account must not receive any.
+export async function hasUnverifiedEmail(
+  panelUserId: string | number | null | undefined,
+): Promise<boolean> {
+  const skyportId = Number(panelUserId);
+  if (!Number.isInteger(skyportId) || skyportId <= 0) return false;
+  const user = await (db || dbClient).user.findUnique({
+    where: { skyportId },
+    select: { emailVerified: true },
+  });
+  return user?.emailVerified === false;
+}
+
 // Match subuser against Skyport server users (email-keyed) and return permissions
 export async function fetchSubuserPermissions(
   panelUser: PanelUserLike | null | undefined,
@@ -246,7 +260,7 @@ export async function fetchSubuserPermissions(
     return Boolean(panelEmail && attrEmail && attrEmail === panelEmail);
   });
 
-  if (matched) {
+  if (matched && !(await hasUnverifiedEmail(panelUser?.id))) {
     return {
       isSubuser: true,
       fetchOk: Boolean(subusers.fetchOk),

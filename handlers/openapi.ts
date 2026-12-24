@@ -104,6 +104,8 @@
    // --- Authentication & 2FA ---
    { method: 'post', path: '/auth/login', tag: 'Auth', summary: 'Authenticate user with credentials', body: schemas.authLogin },
    { method: 'post', path: '/auth/register', tag: 'Auth', summary: 'Register a new user account', body: schemas.authRegister },
+   { method: 'get', path: '/auth/verify-email', tag: 'Auth', summary: 'Render the email confirmation page', query: schemas.magicTokenQuery, successContentType: 'text/html' },
+   { method: 'post', path: '/auth/verify-email', tag: 'Auth', summary: 'Confirm an email address with the emailed token and the account password', body: schemas.authVerifyEmail },
    { method: 'post', path: '/auth/reset-password-request', tag: 'Auth', summary: 'Request password reset token', body: schemas.authResetRequest },
    { method: 'post', path: '/auth/reset-password', tag: 'Auth', summary: 'Reset password with token', body: schemas.authResetPassword },
    { method: 'post', path: '/auth/magic-link', tag: 'Auth', summary: 'Send a magic login link via email', body: schemas.authResetRequest },
