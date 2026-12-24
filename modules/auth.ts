@@ -30,7 +30,8 @@ import { clearServerSuspension } from "../handlers/suspensions.ts";
 import { validate, schemas } from "../handlers/validate.ts";
 import { isResendConfigured, sendResendEmail } from "../handlers/mailer.ts";
 import { setSftpPassword } from "../handlers/sftpCredentials.ts";
-import { getErrorMessage } from "../handlers/errors.ts";
+import { getErrorCode, getErrorMessage } from "../handlers/errors.ts";
+import { getStripe } from "../handlers/stripe.ts";
 import {
   skyport,
   adaptUser,
@@ -305,12 +306,37 @@ async function deleteOwnedServers(
   };
 }
 
+/**
+ * Cancels every Stripe subscription linked to the user's packs, whatever the local pack
+ * status: a pack that expired here can still be retried by Stripe.
+ * Throws if Stripe fails; subscriptions that no longer exist count as cancelled.
+ */
+async function cancelStripeSubscriptions(db: PrismaClient, userId: string): Promise<void> {
+  const packs = await db.userPack.findMany({
+    where: { userId, stripeSubscriptionId: { not: null } },
+    select: { stripeSubscriptionId: true },
+  });
+
+  for (const pack of packs) {
+    const subscriptionId = pack.stripeSubscriptionId?.trim();
+    // God Pack extras use "<subscription>:auto_renew" and "<subscription>:upgraded_pack".
+    if (!subscriptionId || subscriptionId.includes(":")) continue;
+
+    try {
+      await getStripe().subscriptions.cancel(subscriptionId);
+    } catch (error: unknown) {
+      if (getErrorCode(error) !== "resource_missing") throw error;
+    }
+  }
+}
+
 type AccountDeletionResult =
   | { ok: true }
   | { ok: false; status: number; body: { error: string; servers?: string[] } };
 
 /**
- * Deletes a user everywhere: owned servers, panel account, local record and sessions.
+ * Deletes a user everywhere: Stripe subscriptions, owned servers, panel account, local
+ * record and sessions.
  * Set `deletedBy` for administrator deletions, which also remove suspended servers.
  * The current request's session is kept: a caller deleting its own account must destroy it.
  */
@@ -346,6 +372,17 @@ export async function deleteUserAccount(
           (server) => server.attributes.name || server.attributes.identifier
         ),
       },
+    };
+  }
+
+  try {
+    await cancelStripeSubscriptions(db, user.id);
+  } catch (error: unknown) {
+    console.error("Failed to cancel Stripe subscription during account deletion:", getErrorMessage(error));
+    return {
+      ok: false,
+      status: 502,
+      body: { error: "Failed to cancel an active subscription. Please try again or contact support." },
     };
   }
 
