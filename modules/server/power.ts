@@ -16,6 +16,7 @@ import { validate, schemas } from "../../handlers/validate.ts";
 import { recordServerActivity } from "../../handlers/activityLog.ts";
 import { skyport, extractSkyportError } from "../../handlers/skyportRuntime.ts";
 import { isServerSuspended } from "../../handlers/suspensions.ts";
+import { isServerExpired, SERVER_EXPIRED_MESSAGE } from "./renewals.ts";
 
 /* --------------------------------------------- */
 /* Heliactyl Next Module                         */
@@ -92,6 +93,10 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
 
         if ((signal === "start" || signal === "restart") && (await isServerSuspended(db, serverId))) {
           return res.status(403).json({ error: "Server is suspended" });
+        }
+
+        if ((signal === "start" || signal === "restart") && (await isServerExpired(db, serverId))) {
+          return res.status(403).json({ error: SERVER_EXPIRED_MESSAGE });
         }
 
         await skyport.client.servers.power(serverId, signal);

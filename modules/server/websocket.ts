@@ -29,6 +29,7 @@ import {
   invalidateWebSocketCredentials,
 } from "./websocketCredentials.ts";
 import { isServerSuspended } from "../../handlers/suspensions.ts";
+import { isServerExpired, SERVER_EXPIRED_MESSAGE } from "./renewals.ts";
 import { extractSkyportError } from "../../handlers/skyportRuntime.ts";
 
 const relaySignalSchema = z.enum(["start", "stop", "restart", "kill", "reinstall"]);
@@ -429,6 +430,12 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
         message.event === "set state" && (value === "stop" || value === "kill");
       if (!allowedWhileSuspended && (await isServerSuspended(db, serverId))) {
         sendWsEvent(clientWs, "daemon error", ["Server is suspended"]);
+        return;
+      }
+      const startsServer =
+        message.event === "set state" && (value === "start" || value === "restart");
+      if (startsServer && (await isServerExpired(db, serverId))) {
+        sendWsEvent(clientWs, "daemon error", [SERVER_EXPIRED_MESSAGE]);
         return;
       }
       if (!closed) {

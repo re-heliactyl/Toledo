@@ -291,6 +291,33 @@ export async function readRenewalRecord(
   return formatRenewalRecord(row);
 }
 
+export const SERVER_EXPIRED_MESSAGE = "Server has expired. Renew it before starting it again.";
+
+/**
+ * Whether renewal maintenance has stopped this server for expiry and it was not renewed since.
+ * Fails closed, like isServerSuspended.
+ */
+export async function isServerExpired(
+  db: Partial<Pick<PrismaClient, "serverRenewal">> | null | undefined,
+  serverId: string,
+): Promise<boolean> {
+  if (!getRenewalConfig().enabled || !db?.serverRenewal) {
+    return false;
+  }
+
+  try {
+    const row = await db.serverRenewal.findUnique({
+      where: { serverId },
+      select: { isActive: true, expiresAt: true },
+    });
+    return row !== null && !row.isActive && row.expiresAt.getTime() <= Date.now();
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error("[Renewal] Failed to check server expiry (failing closed):", msg);
+    return true;
+  }
+}
+
 async function readAllRenewalRecords(db: PrismaClient): Promise<RenewalRecord[]> {
   const rows = await db.serverRenewal.findMany({
     orderBy: { expiresAt: "asc" },

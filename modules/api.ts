@@ -5,7 +5,11 @@ import type { output } from "zod";
 import { LRUCache } from "lru-cache";
 import { validate, schemas } from "../handlers/validate.ts";
 import { removeServerSubdomains } from "./server/subdomains.ts";
-import { removeServerRenewal } from "./server/renewals.ts";
+import {
+  isServerExpired,
+  removeServerRenewal,
+  SERVER_EXPIRED_MESSAGE,
+} from "./server/renewals.ts";
 import { invalidateOwnershipCache } from "./server/core.ts";
 import { clearServerSuspension, isServerSuspended } from "../handlers/suspensions.ts";
 import loadConfig, { type ToledoSettings } from "../handlers/config.ts";
@@ -1196,6 +1200,10 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         const resolvedIdentifier = String(rawServer.attributes.id);
         if ((action === "start" || action === "restart") && (await isServerSuspended(db, resolvedIdentifier))) {
           return res.status(403).json({ error: "Server is suspended" });
+        }
+
+        if ((action === "start" || action === "restart") && (await isServerExpired(db, resolvedIdentifier))) {
+          return res.status(403).json({ error: SERVER_EXPIRED_MESSAGE });
         }
 
         await skyport.client.servers.power(resolvedIdentifier, action);
