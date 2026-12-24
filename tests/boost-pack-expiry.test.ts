@@ -169,7 +169,6 @@ function setup(t: TestContext) {
     async expirePack() {
       pack.expiresAt = new Date(Date.now() - 1000);
       await bundleManager.checkExpiredPacks();
-      assert.equal(pack.status, "expired");
     },
     async expireBoosts() {
       for (const row of boosts) row.expiresAt = new Date(Date.now() - 1000);
@@ -194,6 +193,7 @@ test("a boost that outlives a pack reverts to the maximum allowed without the pa
   await h.boost("1", "memory");
   await h.boost("3");
   await h.expirePack();
+  assert.equal(h.pack.status, "expired");
 
   // The paid boosts keep running on top of the capped limits.
   assert.deepEqual(h.panel.get("1"), { memory: 5500, cpu: 200, disk: 2500 });
@@ -233,8 +233,13 @@ test("the capped limits are kept when the panel write fails as the pack ends", a
   h.state.panelDown = true;
   await h.expirePack();
   assert.deepEqual(h.panel.get("1"), { memory: 3000, cpu: 200, disk: 3000 });
+  assert.equal(h.pack.status, "expiring");
 
   h.state.panelDown = false;
+  await h.bundleManager.checkExpiredPacks();
+  assert.equal(h.pack.status, "expired");
+  assert.deepEqual(h.panel.get("1"), { memory: 2500, cpu: 200, disk: 2500 });
+  assert.deepEqual(h.panel.get("2"), NORMAL_LIMITS);
   await h.expireBoosts();
   assert.deepEqual(h.panel.get("1"), NORMAL_LIMITS);
 });

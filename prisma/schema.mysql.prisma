@@ -468,7 +468,7 @@ model UserPack {
   id                    String    @id @default(cuid())
   userId                String
   type                  String    // auto_renew, upgraded_pack, god_pack
-  status                String    @default("active") // active, expired, cancelled
+  status                String    @default("active") // active, expiring, cancelling (server downgrade pending), expired, cancelled
   stripeSubscriptionId  String?   @unique
   stripeCustomerId      String?
   startedAt             DateTime  @default(now())

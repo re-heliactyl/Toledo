@@ -1,6 +1,6 @@
 import express from "express";
 import type { Application, NextFunction, Request, Response } from "express";
-import type { PrismaClient, UserPack } from "../generated/sqlite-client/index.js";
+import type { Prisma, PrismaClient, UserPack } from "../generated/sqlite-client/index.js";
 import axios from "axios";
 import type Stripe from "stripe";
 import loadConfig from "../handlers/config.ts";
@@ -147,6 +147,12 @@ function getTypedSettings(): BundlesConfigSettings {
 
 const SUBSCRIPTION_DAYS = Number(getTypedSettings().api?.client?.bundles?.subscription_days) || 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
+const RESOURCE_PACK_TYPES = ["god_pack", "upgraded_pack"];
+/** Packs that ended while the servers still have to be capped, mapped to their final status. */
+const PENDING_DOWNGRADE_STATUSES: ReadonlyMap<string, string> = new Map([
+  ["expiring", "expired"],
+  ["cancelling", "cancelled"],
+]);
 
 function getBundleConfig(): BundleConfig {
   const b = getTypedSettings().api?.client?.bundles || {};
@@ -1053,19 +1059,23 @@ export class BundleManager {
       select: { stripeCustomerId: true },
     });
 
-    await this.db.userPack.updateMany({
-      where: { stripeSubscriptionId, status: "active" },
-      data: { status: "cancelled" },
-    });
-
-    if (isGodPack) {
+    const cancelActivePacks = async (where: Prisma.UserPackWhereInput): Promise<void> => {
       await this.db.userPack.updateMany({
-        where: {
-          ...subscriptionSubsidiaryWhere(userId, stripeSubscriptionId, mainPack?.stripeCustomerId),
-          status: "active",
-        },
+        where: { ...where, status: "active", type: { in: RESOURCE_PACK_TYPES } },
+        data: { status: "cancelling" },
+      });
+      await this.db.userPack.updateMany({
+        where: { ...where, status: "active" },
         data: { status: "cancelled" },
       });
+    };
+
+    await cancelActivePacks({ stripeSubscriptionId });
+
+    if (isGodPack) {
+      await cancelActivePacks(
+        subscriptionSubsidiaryWhere(userId, stripeSubscriptionId, mainPack?.stripeCustomerId),
+      );
       const remainingGod = await this.db.userPack.findFirst({
         where: { userId, type: "god_pack", status: "active", expiresAt: { gt: new Date() } },
       });
@@ -1076,19 +1086,36 @@ export class BundleManager {
       }
     }
 
-    if (hadResourceBoost || isGodPack) {
-      const remainingBoost = await this.db.userPack.findFirst({
-        where: {
-          userId,
-          type: { in: ["god_pack", "upgraded_pack"] },
-          status: "active",
-          expiresAt: { gt: new Date() },
-        },
-      });
-      if (!remainingBoost) {
-        try {
-          await this.downgradeUserServerResources(userId);
-        } catch {}
+    if (hadResourceBoost || isGodPack) await this.finishPendingDowngrades(userId);
+  }
+
+  /**
+   * Caps the servers of users whose resource pack ended, then gives those packs their
+   * final status. On failure they stay pending, and the expiry checker calls this again.
+   */
+  private async finishPendingDowngrades(onlyUserId?: string): Promise<void> {
+    const pending = await this.db.userPack.findMany({
+      where: { userId: onlyUserId, status: { in: [...PENDING_DOWNGRADE_STATUSES.keys()] } },
+    });
+    for (const userId of new Set(pending.map((pack) => pack.userId))) {
+      try {
+        // An active pack keeps its limits, even past its expiry (Stripe grace period);
+        // the servers are capped when that pack ends.
+        const remaining = await this.db.userPack.findFirst({
+          where: { userId, type: { in: RESOURCE_PACK_TYPES }, status: "active" },
+        });
+        if (!remaining) await this.downgradeUserServerResources(userId);
+
+        const ids = pending.filter((pack) => pack.userId === userId).map((pack) => pack.id);
+        for (const [status, finalStatus] of PENDING_DOWNGRADE_STATUSES) {
+          await this.db.userPack.updateMany({
+            where: { id: { in: ids }, status },
+            data: { status: finalStatus },
+          });
+        }
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[BUNDLES] Downgrade for user ${userId} will be retried:`, message);
       }
     }
   }
@@ -1097,88 +1124,90 @@ export class BundleManager {
    * When Upgraded Pack / God Pack expires, cap server resources
    * back to the egg's configured maximum limits. Takes the user's resource
    * lock, which is not re-entrant: never call this while holding it.
+   * Throws if any server could not be capped; calling it again is safe.
    */
   async downgradeUserServerResources(userId: string): Promise<void> {
     return withResourceLock(`user:${userId}`, () => this.downgradeUserServerResourcesUnlocked(userId));
   }
 
   private async downgradeUserServerResourcesUnlocked(userId: string): Promise<void> {
-    try {
-      const user = await this.db.user.findUnique({
-        where: { id: userId },
-        select: { skyportId: true, packageName: true },
+    const user = await this.db.user.findUnique({
+      where: { id: userId },
+      select: { skyportId: true, packageName: true },
+    });
+    if (!user?.skyportId) return;
+
+    const servers = await skyport.application.servers.listByUser(user.skyportId);
+    const failed: number[] = [];
+
+    for (const server of servers) {
+      const attr = server.attributes;
+
+      const eggConfig = await this.db.eggConfig.findFirst({
+        where: { skyportCargoId: attr.cargo_id },
       });
-      if (!user?.skyportId) return;
 
-      const servers = await skyport.application.servers.listByUser(user.skyportId);
+      let maxRam: number | undefined;
+      let maxDisk: number | undefined;
 
-      for (const server of servers) {
-        const attr = server.attributes;
-
-        const eggConfig = await this.db.eggConfig.findFirst({
-          where: { skyportCargoId: attr.cargo_id },
-        });
-
-        let maxRam: number | undefined;
-        let maxDisk: number | undefined;
-
-        if (eggConfig?.maximum) {
-          try {
-            const max = (
-              typeof eggConfig.maximum === "string"
-                ? JSON.parse(eggConfig.maximum)
-                : eggConfig.maximum
-            ) as { ram?: number; disk?: number };
-            maxRam = max.ram;
-            maxDisk = max.disk;
-          } catch {}
-        }
-
-        if (!maxRam && !maxDisk) {
-          const packages = getTypedSettings().api?.client?.packages;
-          const pkg = packages?.list?.[user.packageName || packages?.default || ""];
-          if (pkg) {
-            maxRam = pkg.ram || 0;
-            maxDisk = pkg.disk || 0;
-          }
-        }
-
-        if (!maxRam && !maxDisk) continue;
-
-        // A boost restores its saved base limits when it ends, so cap those instead of the panel limits.
+      if (eggConfig?.maximum) {
         try {
-          const capped = await this.boostManager.capBaseLimits(String(attr.id), { ram: maxRam, disk: maxDisk });
-          if (capped === false) console.error(`[BUNDLES] Failed to cap boosted server #${attr.id}`);
-          if (capped !== null) continue;
-        } catch (err: unknown) {
-          console.error(`[BUNDLES] Failed to cap boosted server #${attr.id}:`, err);
-          continue;
-        }
+          const max = (
+            typeof eggConfig.maximum === "string"
+              ? JSON.parse(eggConfig.maximum)
+              : eggConfig.maximum
+          ) as { ram?: number; disk?: number };
+          maxRam = max.ram;
+          maxDisk = max.disk;
+        } catch {}
+      }
 
-        const newRam = maxRam && attr.memory_mib > maxRam ? maxRam : attr.memory_mib;
-        const newDisk = maxDisk && attr.disk_mib > maxDisk ? maxDisk : attr.disk_mib;
-
-        if (newRam === attr.memory_mib && newDisk === attr.disk_mib) continue;
-
-        try {
-          await skyport.application.servers.updateResources(attr.id, {
-            memory_mib: newRam,
-            disk_mib: newDisk,
-            cpu_limit: attr.cpu_limit,
-          });
-          console.log(
-            `[BUNDLES] Capped server #${attr.id}: RAM ${attr.memory_mib}->${newRam}, Disk ${attr.disk_mib}->${newDisk}`,
-          );
-        } catch (err: unknown) {
-          console.error(
-            `[BUNDLES] Failed to cap server #${attr.id}:`,
-            extractSkyportError(err).message,
-          );
+      if (!maxRam && !maxDisk) {
+        const packages = getTypedSettings().api?.client?.packages;
+        const pkg = packages?.list?.[user.packageName || packages?.default || ""];
+        if (pkg) {
+          maxRam = pkg.ram || 0;
+          maxDisk = pkg.disk || 0;
         }
       }
-    } catch (e: unknown) {
-      console.error("[BUNDLES] Downgrade resources error:", e);
+
+      if (!maxRam && !maxDisk) continue;
+
+      // A boost restores its saved base limits when it ends, so cap those instead of the panel limits.
+      try {
+        const capped = await this.boostManager.capBaseLimits(String(attr.id), { ram: maxRam, disk: maxDisk });
+        if (capped === false) failed.push(attr.id);
+        if (capped !== null) continue;
+      } catch (err: unknown) {
+        failed.push(attr.id);
+        console.error(`[BUNDLES] Failed to cap boosted server #${attr.id}:`, err);
+        continue;
+      }
+
+      const newRam = maxRam && attr.memory_mib > maxRam ? maxRam : attr.memory_mib;
+      const newDisk = maxDisk && attr.disk_mib > maxDisk ? maxDisk : attr.disk_mib;
+
+      if (newRam === attr.memory_mib && newDisk === attr.disk_mib) continue;
+
+      try {
+        await skyport.application.servers.updateResources(attr.id, {
+          memory_mib: newRam,
+          disk_mib: newDisk,
+          cpu_limit: attr.cpu_limit,
+        });
+        console.log(
+          `[BUNDLES] Capped server #${attr.id}: RAM ${attr.memory_mib}->${newRam}, Disk ${attr.disk_mib}->${newDisk}`,
+        );
+      } catch (err: unknown) {
+        failed.push(attr.id);
+        console.error(
+          `[BUNDLES] Failed to cap server #${attr.id}:`,
+          extractSkyportError(err).message,
+        );
+      }
     }
+
+    if (failed.length) throw new Error(`Could not cap servers: ${failed.join(", ")}`);
   }
 
   async checkExpiredPacks(): Promise<void> {
@@ -1271,8 +1300,6 @@ export class BundleManager {
         }
 
         const isGod = freshPack.type === "god_pack";
-        const needsDowngrade =
-          freshPack.type === "upgraded_pack" || freshPack.type === "god_pack";
 
         if (isGod) {
           try {
@@ -1291,23 +1318,13 @@ export class BundleManager {
 
         await this.db.userPack.update({
           where: { id: freshPack.id },
-          data: { status: "expired" },
+          data: { status: RESOURCE_PACK_TYPES.includes(freshPack.type) ? "expiring" : "expired" },
         });
-
-        if (needsDowngrade) {
-          const remainingGod = await this.db.userPack.findFirst({
-            where: { userId: freshPack.userId, type: "god_pack", status: "active" },
-          });
-          if (!remainingGod) {
-            try {
-              await this.downgradeUserServerResources(freshPack.userId);
-            } catch {}
-          }
-        }
       }
     } catch (e: unknown) {
       console.error("[BUNDLES] Expiry check error:", e);
     }
+    await this.finishPendingDowngrades();
   }
 
   /**
