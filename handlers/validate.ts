@@ -1597,6 +1597,10 @@ export const schemas = {
     id: z.string({ error: "ID is required" }).min(1).trim(),
   }),
 
+  sessionIdParam: z.object({
+    sid: z.string({ error: "Session ID is required" }).min(1).trim(),
+  }),
+
   // Allocation alias update
   allocationAlias: z.object({
     alias: z.string().max(255).trim().optional().default(""),

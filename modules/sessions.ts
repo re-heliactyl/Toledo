@@ -289,7 +289,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
   app.delete(
     "/api/user/sessions/:sid",
     authz.requireSession,
-    validate(schemas.stringIdParam, "params"),
+    validate(schemas.sessionIdParam, "params"),
     async (req: Request, res: Response) => {
       try {
         const sessionUser = authz.getSessionUser(req as unknown as AuthzRequest);
@@ -328,6 +328,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           targetSid,
         );
         await revokeHandoffTokens(db as unknown as SessionPrismaLike, userId);
+        await revokePushSubscriptions(db as unknown as SessionPrismaLike, userId, targetSid);
 
         try {
           await db.notification.create({

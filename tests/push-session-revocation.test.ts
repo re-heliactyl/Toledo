@@ -190,3 +190,24 @@ test("registering again moves the subscription to the new session", async () => 
   assert.equal((await request("POST", "/api/user/sessions/revoke-others", current.cookie)).status, 200);
   assert.deepEqual(await remaining(), ["browser"]);
 });
+
+test("disconnecting one session signs it out and removes its subscription", async () => {
+  const target = await loginWithPush("target");
+  await loginWithPush("other-device");
+  await addLegacySubscription("legacy");
+  const current = await loginWithPush("current");
+
+  const res = await request("DELETE", `/api/user/sessions/${target.sid}`, current.cookie);
+  assert.equal(res.status, 200);
+  assert.equal(store.getAllActiveRows().some((row) => row.sid === target.sid), false);
+  assert.deepEqual(await remaining(), ["current", "other-device"]);
+});
+
+test("another account's session cannot be disconnected", async () => {
+  const target = await loginWithPush("bystander", bystander.id);
+  const current = await login();
+  const res = await request("DELETE", `/api/user/sessions/${target.sid}`, current.cookie);
+  assert.equal(res.status, 403);
+  assert.equal(store.getAllActiveRows().some((row) => row.sid === target.sid), true);
+  assert.deepEqual(await remaining(), ["bystander"]);
+});

@@ -308,7 +308,7 @@
    { method: 'delete', path: '/api/v5/push/subscriptions', tag: 'Push', summary: 'Unregister this device from push notifications', body: schemas.pushEndpointBody, security: 'sessionAuth' },
    { method: 'post', path: '/api/v5/push/test', tag: 'Push', summary: 'Send a test notification to this device', body: schemas.pushEndpointBody, security: 'sessionAuth' },
    { method: 'get', path: '/api/user/sessions', tag: 'Sessions', summary: 'List active user sessions with IP and location', security: 'sessionAuth' },
-   { method: 'delete', path: '/api/user/sessions/{sid}', tag: 'Sessions', summary: 'Revoke and disconnect session by SID', params: schemas.stringIdParam, security: 'sessionAuth' },
+   { method: 'delete', path: '/api/user/sessions/{sid}', tag: 'Sessions', summary: 'Revoke and disconnect session by SID', params: schemas.sessionIdParam, security: 'sessionAuth' },
    { method: 'post', path: '/api/user/sessions/revoke-others', tag: 'Sessions', summary: 'Disconnect all other sessions', security: 'sessionAuth' },
  
    // --- Support Tickets ---

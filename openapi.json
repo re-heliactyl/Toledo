@@ -3175,6 +3175,18 @@
           "id"
         ]
       },
+      "sessionIdParam": {
+        "type": "object",
+        "properties": {
+          "sid": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "sid"
+        ]
+      },
       "allocationAlias": {
         "type": "object",
         "properties": {
