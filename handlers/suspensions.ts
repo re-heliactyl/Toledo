@@ -5,6 +5,9 @@
  * without locking a user out of their unrelated servers.
  */
 
+/** Together with a null `suspendedBy`, identifies rows owned by the automatic over-limit check. */
+const OVER_LIMIT_REASON = "Account exceeds resource limits";
+
 export interface MarkServerSuspendedOptions {
   reason?: string | null;
   suspendedBy?: string | null;
@@ -33,13 +36,13 @@ export interface SuspensionDb {
         suspendedAt: Date;
       };
       update: {
-        reason: string | null;
-        suspendedBy: string | null;
-        suspendedAt: Date;
+        reason?: string | null;
+        suspendedBy?: string | null;
+        suspendedAt?: Date;
       };
     }) => Promise<unknown>;
     deleteMany?: (args: {
-      where: { serverId: string };
+      where: { serverId: string; reason?: string; suspendedBy?: null };
     }) => Promise<unknown>;
   } | null;
 }
@@ -162,9 +165,46 @@ export async function clearServerSuspension(
   });
 }
 
+/** Suspends an over-limit server, leaving any existing suspension (manual or automatic) unchanged. */
+export async function markServerOverLimit(
+  db: SuspensionDb | null | undefined,
+  serverId: string | number,
+): Promise<void> {
+  if (!db?.serverSuspension || typeof db.serverSuspension.upsert !== "function") {
+    return;
+  }
+
+  await db.serverSuspension.upsert({
+    where: { serverId: String(serverId) },
+    create: {
+      serverId: String(serverId),
+      reason: OVER_LIMIT_REASON,
+      suspendedBy: null,
+      suspendedAt: new Date(),
+    },
+    update: {},
+  });
+}
+
+/** Lifts a suspension only if the automatic over-limit check created it. */
+export async function clearOverLimitSuspension(
+  db: SuspensionDb | null | undefined,
+  serverId: string | number,
+): Promise<void> {
+  if (!db?.serverSuspension || typeof db.serverSuspension.deleteMany !== "function") {
+    return;
+  }
+
+  await db.serverSuspension.deleteMany({
+    where: { serverId: String(serverId), reason: OVER_LIMIT_REASON, suspendedBy: null },
+  });
+}
+
 export default {
   getSuspendedServerIdSet,
   isServerSuspended,
   markServerSuspended,
   clearServerSuspension,
+  markServerOverLimit,
+  clearOverLimitSuspension,
 };

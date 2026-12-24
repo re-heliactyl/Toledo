@@ -29,7 +29,12 @@ import {
   inspectAltConflict,
   resolveAltConflict,
 } from "../handlers/altResolution.ts";
-import { markServerSuspended, clearServerSuspension } from "../handlers/suspensions.ts";
+import {
+  markServerSuspended,
+  clearServerSuspension,
+  markServerOverLimit,
+  clearOverLimitSuspension,
+} from "../handlers/suspensions.ts";
 import {
   skyport,
   adaptApplicationServersWithContext,
@@ -2560,10 +2565,10 @@ export async function suspendIfNeeded(
     for (const server of servers) {
       const serverId = String(server.attributes.id);
       if (isOverLimit) {
-        await markServerSuspended(db, serverId, { reason: "Account exceeds resource limits" });
+        await markServerOverLimit(db, serverId);
         await skyport.client.servers.power(serverId, "stop").catch(() => {});
       } else {
-        await clearServerSuspension(db, serverId);
+        await clearOverLimitSuspension(db, serverId);
       }
     }
   } catch (error) {
