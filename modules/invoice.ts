@@ -43,8 +43,6 @@ export interface InvoiceTransactionDetails {
   package_amount?: number;
   bundle?: string;
   name?: string;
-  resource?: string;
-  amount?: number;
   payment_method?: string;
   first_name?: string;
   last_name?: string;
@@ -85,7 +83,7 @@ interface ItemInfo {
   description: string;
   quantity: number;
   paidAmount: number;
-  itemType: "coins" | "credit" | "resource" | "bundle";
+  itemType: "coins" | "credit" | "bundle";
   currency: string;
 }
 
@@ -215,8 +213,8 @@ class InvoiceGenerator {
     // The paid amount is the total including VAT (EU B2C norm)
     const vatFactor = 1 + vatRate / 100;
     const total = paidAmount;
-    const subtotal = itemType === "resource" ? 0 : vatFactor > 0 ? total / vatFactor : total;
-    const vatAmount = itemType === "resource" ? 0 : total - subtotal;
+    const subtotal = vatFactor > 0 ? total / vatFactor : total;
+    const vatAmount = total - subtotal;
     const unitPrice = quantity > 0 ? subtotal / quantity : subtotal;
 
     // Payment method
@@ -261,10 +259,10 @@ class InvoiceGenerator {
     transaction: InvoiceTransactionInput,
     details: InvoiceTransactionDetails,
   ): ItemInfo {
-    let description = transaction.description || "Purchase";
+    let description: string;
     let quantity = 1;
-    let paidAmount = 0;
-    let itemType: ItemInfo["itemType"] = "credit";
+    let paidAmount: number;
+    let itemType: ItemInfo["itemType"];
     const currency = (
       details.currency ||
       (details.amount_usd !== undefined || details.price_usd !== undefined ? "USD" : "EUR")
@@ -293,12 +291,6 @@ class InvoiceGenerator {
           ? "Credit Top-up ($" + paidAmount + ")"
           : "Credit Top-up (" + paidAmount + " €)";
       itemType = "credit";
-    } else if (details.resource) {
-      // Store purchase with coins — no real money, no VAT
-      quantity = details.amount || 1;
-      paidAmount = 0;
-      description = `Resource Purchase: ${details.resource} x${quantity}`;
-      itemType = "resource";
     } else if (details.bundle) {
       // Bundle purchase — price_eur is the total paid (incl. VAT)
       quantity = 1;
@@ -311,10 +303,8 @@ class InvoiceGenerator {
       description = `Bundle ${details.name || details.bundle}`;
       itemType = "bundle";
     } else {
-      // Generic: use the transaction amount (in cents) as total paid (incl. VAT)
-      paidAmount = Math.abs(transaction.amount) / 100;
-      quantity = 1;
-      description = transaction.description || "Purchase";
+      // Other rows may hold coin amounts, which must never be billed as money
+      throw new Error(`Transaction ${transaction.id} is not an invoiceable purchase`);
     }
 
     if (details.discount && Number(details.discount.saved_eur) > 0) {
@@ -675,7 +665,7 @@ class InvoiceGenerator {
     </div>
     <div class="payment-info-item">
       <span class="label">Type</span>
-      <span class="value">${itemType === "coins" ? "Coin Purchase" : itemType === "credit" ? "Credit Top-up" : itemType === "bundle" ? "Bundle" : "Purchase"}</span>
+      <span class="value">${itemType === "coins" ? "Coin Purchase" : itemType === "credit" ? "Credit Top-up" : "Bundle"}</span>
     </div>
   </div>
 

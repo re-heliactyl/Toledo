@@ -843,6 +843,10 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           return res.status(403).json({ error: "Unauthorized" });
         }
 
+        if (!isInvoiceTransaction(transaction)) {
+          return res.status(404).json({ error: "Invoice not found" });
+        }
+
         const user = await db.user.findUnique({
           where: { id: userId },
         });
