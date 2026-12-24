@@ -22,6 +22,7 @@ import { adminWriteRateLimit } from "../handlers/rateLimit.ts";
 import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
 import { getErrorCode, getErrorMessage } from "../handlers/errors.ts";
 import { getSftpIpMode, setSftpIpMode } from "../handlers/sftp.ts";
+import { deleteUserAccount } from "./auth.ts";
 import { removeServerSubdomains } from "./server/subdomains.ts";
 import { getClientIp, normalizeIp } from "../handlers/antiVpnAllowlist.ts";
 import {
@@ -1440,7 +1441,38 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         }
       }
 
-      await skyport.application.users.delete(targetUserId);
+      const skyportId = Number(targetUserId);
+      const localUser = Number.isSafeInteger(skyportId)
+        ? await db.user.findUnique({
+            where: { skyportId },
+            select: { id: true, username: true, email: true, skyportId: true },
+          })
+        : null;
+
+      if (!localUser) {
+        await skyport.application.users.delete(targetUserId);
+        return res.status(204).send();
+      }
+
+      const actor = authz.getSessionUser(req as unknown as AuthzRequest);
+      const deletion = await deleteUserAccount(req, app, db, localUser, {
+        deletedBy: actor?.username || "Unknown",
+      });
+      if (!deletion.ok) {
+        return res.status(deletion.status).json(deletion.body);
+      }
+
+      if (actor?.id === localUser.id) {
+        req.session.destroy((sessionError: unknown) => {
+          if (sessionError) {
+            console.error("Session destruction error after account deletion:", sessionError);
+          }
+          res.clearCookie("connect.sid");
+          return res.status(204).send();
+        });
+        return;
+      }
+
       return res.status(204).send();
     } catch (error: unknown) {
       const err = extractSkyportError(error);

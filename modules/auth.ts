@@ -303,6 +303,96 @@ async function deleteOwnedServers(
   };
 }
 
+type AccountDeletionResult =
+  | { ok: true }
+  | { ok: false; status: number; body: { error: string; servers?: string[] } };
+
+/**
+ * Deletes a user everywhere: owned servers, panel account, local record and sessions.
+ * Set `deletedBy` for administrator deletions, which also remove suspended servers.
+ * The current request's session is kept: a caller deleting its own account must destroy it.
+ */
+export async function deleteUserAccount(
+  req: Request,
+  app: Express,
+  db: PrismaClient,
+  user: { id: string; username: string; email: string; skyportId: number | null },
+  options: { deletedBy?: string } = {}
+): Promise<AccountDeletionResult> {
+  let servers: AdaptedApplicationServer[] = [];
+
+  if (user.skyportId) {
+    try {
+      const panelUser = await getPteroUser(user.id, db);
+      servers = panelUser?.attributes?.relationships?.servers?.data || [];
+    } catch (error: unknown) {
+      if (getErrorMessage(error) !== "Skyport account not found!") {
+        console.error("Failed to fetch Skyport account during account deletion:", error);
+        return { ok: false, status: 502, body: { error: "Failed to fetch Skyport account information" } };
+      }
+    }
+  }
+
+  const suspendedServers = servers.filter((server) => server.attributes?.suspended === true);
+  if (!options.deletedBy && suspendedServers.length > 0) {
+    return {
+      ok: false,
+      status: 403,
+      body: {
+        error: "Cannot delete account with suspended servers. Please contact support.",
+        servers: suspendedServers.map(
+          (server) => server.attributes.name || server.attributes.identifier
+        ),
+      },
+    };
+  }
+
+  const { deletedServers, failedServers } = await deleteOwnedServers(
+    user.id,
+    options.deletedBy || user.username,
+    db,
+    servers
+  );
+  if (failedServers.length > 0) {
+    return {
+      ok: false,
+      status: 502,
+      body: {
+        error: "Failed to delete one or more servers. Please try again or contact support.",
+        servers: failedServers,
+      },
+    };
+  }
+
+  if (user.skyportId) {
+    try {
+      await skyport.application.users.delete(user.skyportId);
+    } catch (error: unknown) {
+      const err = extractSkyportError(error);
+      if (err.status !== 404) {
+        console.error("Failed to delete Skyport user during account deletion:", err.message);
+        return { ok: false, status: 502, body: { error: "Failed to delete the linked Skyport account" } };
+      }
+    }
+  }
+
+  log(
+    "user:account_deleted",
+    options.deletedBy
+      ? `Administrator ${options.deletedBy} deleted the account of ${user.username} (${user.email}). Deleted ${deletedServers.length} server(s).`
+      : `User ${user.username} (${user.email}) deleted their account. Deleted ${deletedServers.length} server(s).`
+  );
+
+  await db.user.delete({ where: { id: user.id } });
+  await revokeUserSessions(req, app, db as unknown as SessionPrismaLike, user.id, {
+    excludeSid: req.sessionID,
+  });
+  await cache.del(`ptero:user:${user.id}:servers`);
+  await cache.delPattern(`ptero:user:${user.id}:*`);
+
+  return { ok: true };
+}
+
 export async function load(app: Express, db: PrismaClient): Promise<void> {
   const authz = createAuthz(db as unknown as AuthzDb);
   const ipCheck = createIpCheck(db);
@@ -1049,61 +1139,10 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         return res.status(404).json({ error: "User not found" });
       }
 
-      let servers: AdaptedApplicationServer[] = [];
-
-      if (user.skyportId) {
-        try {
-          const panelUser = await getPteroUser(user.id, db);
-          servers = panelUser?.attributes?.relationships?.servers?.data || [];
-        } catch (error: unknown) {
-          if (getErrorMessage(error) !== "Skyport account not found!") {
-            console.error("Failed to fetch Skyport account during account deletion:", error);
-            return res.status(502).json({ error: "Failed to fetch Skyport account information" });
-          }
-        }
+      const deletion = await deleteUserAccount(req, app, db, user);
+      if (!deletion.ok) {
+        return res.status(deletion.status).json(deletion.body);
       }
-
-      const suspendedServers = servers.filter((server) => server.attributes?.suspended === true);
-      if (suspendedServers.length > 0) {
-        return res.status(403).json({
-          error: "Cannot delete account with suspended servers. Please contact support.",
-          servers: suspendedServers.map(
-            (server) => server.attributes.name || server.attributes.identifier
-          ),
-        });
-      }
-
-      const { deletedServers, failedServers } = await deleteOwnedServers(user.id, user.username, db, servers);
-      if (failedServers.length > 0) {
-        return res.status(502).json({
-          error: "Failed to delete one or more servers. Please try again or contact support.",
-          servers: failedServers,
-        });
-      }
-
-      if (user.skyportId) {
-        try {
-          await skyport.application.users.delete(user.skyportId);
-        } catch (error: unknown) {
-          const err = extractSkyportError(error);
-          if (err.status !== 404) {
-            console.error("Failed to delete Skyport user during account deletion:", err.message);
-            return res.status(502).json({ error: "Failed to delete the linked Skyport account" });
-          }
-        }
-      }
-
-      log(
-        "user:account_deleted",
-        `User ${user.username} (${user.email}) deleted their account. Deleted ${deletedServers.length} server(s).`
-      );
-
-      await db.user.delete({ where: { id: user.id } });
-      await revokeUserSessions(req, app, db as unknown as SessionPrismaLike, user.id, {
-        excludeSid: req.sessionID,
-      });
-      await cache.del(`ptero:user:${user.id}:servers`);
-      await cache.delPattern(`ptero:user:${user.id}:*`);
 
       req.session.destroy((sessionError: unknown) => {
         if (sessionError) {
