@@ -835,34 +835,33 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     );
   }
 
-  // Helper to resolve user
+  // Usernames are user-chosen, so they are only tried once no system identifier matches
   async function resolveUser(target: string | number) {
     if (!target) return null;
     const targetStr = String(target);
     const mentionMatch = targetStr.match(/^<@!?(\d+)>$/);
-    const idToSearch = mentionMatch ? mentionMatch[1] : targetStr;
+    if (mentionMatch) {
+      return db.user.findUnique({ where: { discordId: mentionMatch[1] } });
+    }
 
-    let user = await db.user.findFirst({
-      where: {
-        OR: [
-          { discordId: idToSearch },
-          { username: idToSearch },
-          { email: idToSearch },
-          { id: idToSearch },
-        ],
-      },
-    });
+    const systemMatch =
+      (await db.user.findUnique({ where: { discordId: targetStr } })) ??
+      (await db.user.findUnique({ where: { id: targetStr } }));
+    if (systemMatch) return systemMatch;
 
-    if (!user && /^\d+$/.test(idToSearch)) {
-      const panelUserId = Number.parseInt(idToSearch, 10);
-      if (panelUserId >= 1 && panelUserId <= 2147483647) {
-        user = await db.user.findUnique({
-          where: { skyportId: panelUserId },
-        });
+    // Canonical digits only: "007" can be a username but is never a panel ID
+    if (/^[1-9]\d*$/.test(targetStr)) {
+      const panelUserId = Number(targetStr);
+      if (panelUserId <= 2147483647) {
+        const panelMatch = await db.user.findUnique({ where: { skyportId: panelUserId } });
+        if (panelMatch) return panelMatch;
       }
     }
 
-    return user;
+    return (
+      (await db.user.findUnique({ where: { username: targetStr } })) ??
+      (await db.user.findUnique({ where: { email: targetStr } }))
+    );
   }
 
   // 1. Get User Info
