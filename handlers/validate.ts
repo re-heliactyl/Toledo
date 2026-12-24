@@ -921,6 +921,8 @@ export const schemas = {
 
   pwaAuthConsent: consentNonceBody,
 
+  magicLoginConsent: consentNonceBody,
+
   // Password change (with current password) — satisfies Skyport Password::default()
   passwordChange: z.object({
     currentPassword: z.string({ error: "Current password is required" }).min(1),

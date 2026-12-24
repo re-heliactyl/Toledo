@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import bcrypt from "bcrypt";
 import axios from "axios";
-import type { Express, Request, Response } from "express";
+import { urlencoded, type Express, type Request, type Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import loadConfig, { type ToledoSettings } from "../handlers/config.ts";
 import getPteroUser from "../handlers/getPteroUser.ts";
@@ -17,6 +17,13 @@ import createAuthz, {
 import { revokeUserSessions, type SessionPrismaLike } from "../handlers/sessionStore.ts";
 import createIpCheck from "../handlers/ipCheck.ts";
 import { getClientIp } from "../handlers/antiVpnAllowlist.ts";
+import {
+  escapeHtml,
+  isSameOriginConsentRequest,
+  renderAuthHandoffPage,
+  renderConsentHandoffBody,
+  verifyConsentNonce,
+} from "../handlers/authHandoff.ts";
 import { removeServerRenewal } from "./server/renewals.ts";
 import { clearServerSuspension } from "../handlers/suspensions.ts";
 import { validate, schemas } from "../handlers/validate.ts";
@@ -76,7 +83,13 @@ export const HeliactylModule = {
   license: "MIT",
 };
 
+interface MagicLoginState {
+  token: string;
+  nonce: string;
+}
+
 interface AuthSession extends AuthzSession {
+  magicLogin?: MagicLoginState;
   sessionIp?: string | null;
   userAgent?: string;
   createdAt?: number;
@@ -100,6 +113,40 @@ interface EmailBody {
 interface ResetPasswordBody {
   token: string;
   password: string;
+}
+
+function renderMagicLoginPage(
+  user: { username: string; email: string },
+  currentUser: { username?: string; email?: string } | null,
+  nonce: string
+): string {
+  const siteName = settings.website?.name;
+  const details = [{ label: "Account", value: `${user.username} (${user.email})` }];
+  if (currentUser) {
+    details.push({
+      label: "Currently signed in as",
+      value: currentUser.email || currentUser.username || "Another account",
+    });
+  }
+
+  return renderAuthHandoffPage({
+    siteName,
+    siteLogo: settings.website?.logo,
+    title: "Confirm sign-in",
+    maxWidth: 440,
+    bodyHtml: renderConsentHandoffBody({
+      heading: `Sign in to ${escapeHtml(siteName || "Heliactyl")}`,
+      description: "Continue only if you requested this link and this is your account.",
+      details,
+      action: "/auth/magic-login",
+      nonce,
+      approveLabel: "Sign in to this account",
+      cancelUrl: "/auth",
+    }),
+    includeDetails: true,
+    includeActions: true,
+    includeSecondaryButton: true,
+  });
 }
 
 function setPanelSession(req: Request, adaptedUserAttributes: AdaptedUserAttributes): void {
@@ -551,15 +598,13 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
     }
   );
 
-  // Magic link login verification
+  // Magic link landing page: opening the link must not consume it, record the IP or change the session user
   app.get(
     "/auth/magic-login",
     validate(schemas.magicTokenQuery, "query"),
     magicLoginRateLimit,
     async (req: Request, res: Response) => {
       const { token } = req.query as { token?: string };
-      const clientIp = getClientIp(req);
-      const authReq = req as unknown as AuthzRequest;
 
       if (!token) {
         return res.status(400).json({ error: "Token is required" });
@@ -567,6 +612,50 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
 
       const magicInfo = await db.authToken.findUnique({ where: { token } });
       if (!magicInfo || magicInfo.type !== "magic" || magicInfo.usedAt || magicInfo.expiresAt < new Date()) {
+        return res.status(400).json({ error: "Invalid or expired token" });
+      }
+
+      const user = await getBanAwareUser(magicInfo.userId);
+      if (!user) {
+        return res.status(404).json({ error: "User not found" });
+      }
+
+      const nonce = crypto.randomBytes(24).toString("hex");
+      (req.session as unknown as AuthSession).magicLogin = { token, nonce };
+
+      const currentUser = authz.getSessionUser(req as unknown as AuthzRequest);
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("X-Frame-Options", "DENY");
+      return res.send(renderMagicLoginPage(user, currentUser, nonce));
+    }
+  );
+
+  // Magic link sign-in, after explicit confirmation in the browser that opened the link
+  // Rate limited through the GET: each attempt uses up the pending state that only the GET creates
+  app.post(
+    "/auth/magic-login",
+    urlencoded({ extended: false, limit: "1kb", parameterLimit: 1 }),
+    validate(schemas.magicLoginConsent),
+    async (req: Request, res: Response) => {
+      const { nonce } = req.body as { nonce: string };
+      const clientIp = getClientIp(req);
+      const authReq = req as unknown as AuthzRequest;
+      const pendingSession = req.session as unknown as AuthSession;
+      const pendingLogin = pendingSession.magicLogin;
+      delete pendingSession.magicLogin;
+
+      if (
+        !pendingLogin ||
+        !isSameOriginConsentRequest(req) ||
+        !verifyConsentNonce(pendingLogin.nonce, nonce)
+      ) {
+        return res.status(403).json({ error: "Sign-in could not be confirmed. Please open the link again." });
+      }
+
+      const { token } = pendingLogin;
+      const magicInfo = await db.authToken.findUnique({ where: { token } });
+      if (!magicInfo) {
         return res.status(400).json({ error: "Invalid or expired token" });
       }
 

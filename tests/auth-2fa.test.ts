@@ -3,6 +3,7 @@ import bcrypt from "bcrypt";
 import * as authModule from "../modules/auth.ts";
 
 interface MockSession {
+  magicLogin?: { token: string; nonce: string };
   twoFactorPending?: boolean;
   twoFactorUserId?: string;
   userinfo?: unknown;
@@ -162,13 +163,13 @@ console.log("PASS: Manifest validation passed");
   assert.deepStrictEqual(jsonRes1, { requires2FA: true, twoFactorPending: true }, "Must return requires2FA response");
   console.log("PASS: POST /auth/login halts and sets twoFactorPending when user has 2FA enabled");
 
-  // Test 2: GET /auth/magic-login with 2FA enabled
-  const magicHandler = routes["GET /auth/magic-login"];
-  assert.ok(magicHandler, "GET /auth/magic-login handler must exist");
+  // Test 2: POST /auth/magic-login (confirmed sign-in) with 2FA enabled
+  const magicHandler = routes["POST /auth/magic-login"];
+  assert.ok(magicHandler, "POST /auth/magic-login handler must exist");
 
   const req2: MockRequest = {
-    query: { token: "valid-magic-2fa" },
-    session: {},
+    body: { nonce: "magic-nonce" },
+    session: { magicLogin: { token: "valid-magic-2fa", nonce: "magic-nonce" } },
     headers: { "user-agent": "test-agent" },
     path: "/auth/magic-login",
   };
@@ -192,7 +193,7 @@ console.log("PASS: Manifest validation passed");
   assert.strictEqual(req2.session.twoFactorUserId, "user-2fa-1", "twoFactorUserId must match user.id for magic login");
   assert.strictEqual(req2.session.userinfo, undefined, "userinfo must NOT be set for magic login when 2FA pending");
   assert.strictEqual(redirectUrl2, "/auth/2fa", "Must redirect to /auth/2fa");
-  console.log("PASS: GET /auth/magic-login halts and redirects to /auth/2fa when user has 2FA enabled");
+  console.log("PASS: POST /auth/magic-login halts and redirects to /auth/2fa when user has 2FA enabled");
 
   console.log("ALL TESTS PASSED SUCCESSFULLY");
 })().catch((err: unknown) => {

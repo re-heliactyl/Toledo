@@ -1412,6 +1412,18 @@
           "nonce"
         ]
       },
+      "magicLoginConsent": {
+        "type": "object",
+        "properties": {
+          "nonce": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "nonce"
+        ]
+      },
       "passwordChange": {
         "type": "object",
         "properties": {
@@ -5681,7 +5693,7 @@
     },
     "/auth/magic-login": {
       "get": {
-        "summary": "Authenticate with magic link token",
+        "summary": "Render magic link sign-in confirmation page",
         "tags": [
           "Auth"
         ],
@@ -5699,18 +5711,71 @@
           "200": {
             "description": "Successful operation",
             "content": {
-              "application/json": {
+              "text/html": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean"
-                    }
-                  },
-                  "additionalProperties": {}
+                  "type": "string"
                 }
               }
             }
+          },
+          "400": {
+            "description": "Validation failed or bad request"
+          },
+          "401": {
+            "description": "Unauthorized - invalid session or missing API token"
+          },
+          "403": {
+            "description": "Forbidden - insufficient permissions"
+          },
+          "404": {
+            "description": "Resource not found"
+          },
+          "500": {
+            "description": "Internal server error"
+          }
+        }
+      },
+      "post": {
+        "summary": "Confirm magic link sign-in and redirect to the dashboard",
+        "tags": [
+          "Auth"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "nonce": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "nonce"
+                ]
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "nonce": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "nonce"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "302": {
+            "description": "Redirect"
           },
           "400": {
             "description": "Validation failed or bad request"
