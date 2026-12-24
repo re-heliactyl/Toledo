@@ -613,9 +613,17 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
 
     const freshUser = await db.user.findUnique({
       where: { id: sessionUser.id },
-      select: { isBanned: true },
+      select: { isBanned: true, discordId: true },
     });
     if (freshUser?.isBanned) return res.json({ error: "Your account is banned" });
+
+    // The anti-alt IP check only covers Discord-linked accounts, so rewarding any other
+    // account would let one person farm coins and milestones with throwaway sign-ups.
+    if (!freshUser?.discordId) {
+      return res.json({
+        error: "Referral codes can only be claimed by accounts created with Discord",
+      });
+    }
 
     const body = (req.body as ReferralCodePayload | undefined) || {};
     const query = req.query as ReferralCodePayload | undefined;
