@@ -30,6 +30,7 @@ export interface AuthzSessionFields {
   adminStatusCache?: AdminStatusCache;
   twoFactorPending?: unknown;
   twoFactorUserId?: unknown;
+  twoFactorIpCheckExempt?: boolean;
   twoFactorSetup?: unknown;
   tempUserInfo?: unknown;
   passkeyRegistrationChallenge?: unknown;
@@ -504,6 +505,7 @@ export function createAuthz(db: AuthzDb) {
       delete current.pterodactyl;
       delete current.twoFactorPending;
       delete current.twoFactorUserId;
+      delete current.twoFactorIpCheckExempt;
       delete current.twoFactorSetup;
       delete current.tempUserInfo;
       delete current.passkeyRegistrationChallenge;

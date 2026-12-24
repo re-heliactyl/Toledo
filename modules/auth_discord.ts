@@ -636,34 +636,30 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
           return res.redirect("/auth/pwa/complete");
         }
 
-        if (clientIp && !vpnAllowedByPack && !user.isBanned) {
-          const bypassIds = (settings.api?.client?.discord?.vpn_bypass_ids || []).map(String);
-          const isBypassed = bypassIds.includes(userData.id) && user.twoFactorEnabled === true;
-
-          if (!isBypassed) {
-            const ipCheckResult = await ipCheck.checkAndRecordIp(clientIp, userData.id, user.id);
-            if (!ipCheckResult.allowed) {
-              if (activePwaAuth) {
-                return sendPwaErrorPage(res, "user_banned", 403);
-              }
-              const bannedUser = await db.user.findUnique({
-                where: { id: user.id },
-                select: {
-                  id: true,
-                  username: true,
-                  email: true,
-                  isBanned: true,
-                  banReason: true,
-                  bannedAt: true,
-                  bannedByUserId: true,
-                  bannedByUsername: true,
-                  twoFactorEnabled: true,
-                  skyportId: true,
-                },
-              });
-
-              return authz.denyBannedRequest(req, res, bannedUser as Parameters<typeof authz.denyBannedRequest>[2]);
+        // With 2FA, /auth/2fa/verify checks the IP once the second factor is accepted
+        if (clientIp && !vpnAllowedByPack && !user.twoFactorEnabled && !user.isBanned) {
+          const ipCheckResult = await ipCheck.checkAndRecordIp(clientIp, userData.id, user.id);
+          if (!ipCheckResult.allowed) {
+            if (activePwaAuth) {
+              return sendPwaErrorPage(res, "user_banned", 403);
             }
+            const bannedUser = await db.user.findUnique({
+              where: { id: user.id },
+              select: {
+                id: true,
+                username: true,
+                email: true,
+                isBanned: true,
+                banReason: true,
+                bannedAt: true,
+                bannedByUserId: true,
+                bannedByUsername: true,
+                twoFactorEnabled: true,
+                skyportId: true,
+              },
+            });
+
+            return authz.denyBannedRequest(req, res, bannedUser as Parameters<typeof authz.denyBannedRequest>[2]);
           }
         }
 
@@ -676,6 +672,8 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         if (user.twoFactorEnabled) {
           currentSession.twoFactorPending = true;
           currentSession.twoFactorUserId = user.id;
+          const bypassIds = (settings.api?.client?.discord?.vpn_bypass_ids || []).map(String);
+          currentSession.twoFactorIpCheckExempt = vpnAllowedByPack || bypassIds.includes(userData.id);
           currentSession.tempUserInfo = {
             id: user.id,
             username: user.username,

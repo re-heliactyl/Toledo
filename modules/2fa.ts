@@ -5,6 +5,7 @@ import qrcode from "qrcode";
 import type { Application, Request, Response } from "express";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
 import { getClientIp } from "../handlers/antiVpnAllowlist.ts";
+import createIpCheck from "../handlers/ipCheck.ts";
 import { validate, schemas } from "../handlers/validate.ts";
 import { loginRateLimit } from "../handlers/rateLimit.ts";
 import createAuthz, { type AuthzDb, type AuthzRequest } from "../handlers/authz.ts";
@@ -64,6 +65,7 @@ interface TwoFactorSessionFields {
   pterodactyl?: unknown;
   twoFactorPending?: boolean;
   twoFactorUserId?: string;
+  twoFactorIpCheckExempt?: boolean;
   twoFactorSetup?: TwoFactorSetupState;
 }
 
@@ -114,7 +116,20 @@ async function attachSkyportSession(
 
 export async function load(app: Application, db: PrismaClient): Promise<void> {
   const authz = createAuthz(db as unknown as AuthzDb);
+  const ipCheck = createIpCheck(db);
   const isAuthenticated = authz.requireSession;
+
+  /**
+   * Runs the anti-alt IP check that the login handlers defer for 2FA accounts. Call it only after
+   * the second factor is accepted; a conflict bans the account, which the ban check then refuses.
+   */
+  async function enforceDeferredIpCheck(
+    req: TwoFactorRequest,
+    user: { id: string; discordId: string | null; isBanned: boolean },
+  ): Promise<void> {
+    if (user.isBanned || req.session.twoFactorIpCheckExempt) return;
+    await ipCheck.checkAndRecordIp(getClientIp(req), user.discordId, user.id);
+  }
 
   app.get(
     "/api/2fa/status",
@@ -432,6 +447,8 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
             twoFactorEnabled: true,
             twoFactorSecret: true,
             backupCodes: true,
+            discordId: true,
+            isBanned: true,
             skyportId: true,
           },
         });
@@ -459,6 +476,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
             },
           });
 
+          await enforceDeferredIpCheck(typedReq, user);
           await authz.regenerateSession(
             req as unknown as AuthzRequest,
             PRESERVED_AUTH_FLOW_SESSION_KEYS,
@@ -501,6 +519,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
           return res.status(400).json({ error: "Invalid verification code" });
         }
 
+        await enforceDeferredIpCheck(typedReq, user);
         await authz.regenerateSession(
           req as unknown as AuthzRequest,
           PRESERVED_AUTH_FLOW_SESSION_KEYS,

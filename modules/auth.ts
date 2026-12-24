@@ -595,7 +595,13 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
       }
     }
 
-    if (clientIp && user.discordId && !authz.isUserBanned(user as unknown as AuthzUserRecord)) {
+    // With 2FA, /auth/2fa/verify checks the IP once the second factor is accepted
+    if (
+      clientIp &&
+      user.discordId &&
+      !user.twoFactorEnabled &&
+      !authz.isUserBanned(user as unknown as AuthzUserRecord)
+    ) {
       const ipCheckResult = await ipCheck.checkAndRecordIp(clientIp, user.discordId, user.id);
       if (!ipCheckResult.allowed) {
         const bannedUser = await getBanAwareUser(user.id);
@@ -886,7 +892,13 @@ export async function load(app: Express, db: PrismaClient): Promise<void> {
         return res.status(404).json({ error: "User not found" });
       }
 
-      if (clientIp && user.discordId && !authz.isUserBanned(user as unknown as AuthzUserRecord)) {
+      // With 2FA, /auth/2fa/verify checks the IP once the second factor is accepted
+      if (
+        clientIp &&
+        user.discordId &&
+        !user.twoFactorEnabled &&
+        !authz.isUserBanned(user as unknown as AuthzUserRecord)
+      ) {
         const ipCheckResult = await ipCheck.checkAndRecordIp(clientIp, user.discordId, user.id);
         if (!ipCheckResult.allowed) {
           const bannedUser = await getBanAwareUser(user.id);
