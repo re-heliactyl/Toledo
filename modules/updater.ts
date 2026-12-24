@@ -821,6 +821,61 @@ export class UpdateManager {
     return crypto.createHash("sha256").update(data).digest("hex").toLowerCase();
   }
 
+  /**
+   * Throws unless tagRef is an annotated tag with a valid signature that names tagName and
+   * points directly at commit. The name check stops an older signed tag object from being
+   * republished under a newer tag name.
+   */
+  private async verifySignedTag(
+    repoDir: string,
+    tagRef: string,
+    tagName: string,
+    commit: string,
+  ): Promise<void> {
+    await execFileAsync("git", ["-C", repoDir, "verify-tag", tagRef], { timeout: 30_000 });
+    const { stdout } = await execFileAsync("git", ["-C", repoDir, "cat-file", "tag", tagRef], {
+      timeout: 10_000,
+    });
+    const header = stdout.split("\n\n", 1)[0].split("\n");
+    if (
+      !header.includes(`object ${commit}`) ||
+      !header.includes("type commit") ||
+      !header.includes(`tag ${tagName}`)
+    ) {
+      throw new Error(`Signed tag ${tagName} does not match commit ${commit}`);
+    }
+  }
+
+  /**
+   * Find a tag on origin that points at commit and has a valid signature. Tags are fetched by
+   * name because fetching a branch does not bring its tags along.
+   */
+  private async verifyCommitHasSignedTag(gitRoot: string, commit: string): Promise<string> {
+    const { stdout } = await execFileAsync(
+      "git",
+      ["-C", gitRoot, "ls-remote", "--tags", "origin"],
+      { timeout: 60_000, maxBuffer: 10 * 1024 * 1024 },
+    );
+    let lastError = "no annotated tag points at this commit";
+    for (const line of stdout.split(/\r?\n/)) {
+      const match = /^([a-f0-9]+)\trefs\/tags\/(.+)\^\{\}$/.exec(line);
+      if (!match || match[1] !== commit) continue;
+      try {
+        const tag = sanitizeGitTag(match[2]);
+        await execFileAsync(
+          "git",
+          ["-C", gitRoot, "fetch", "--no-tags", "origin", `refs/tags/${tag}`],
+          { timeout: 60_000 },
+        );
+        await this.verifySignedTag(gitRoot, "FETCH_HEAD", tag, commit);
+        return tag;
+      } catch (error: unknown) {
+        lastError = getErrorMessage(error);
+      }
+    }
+    throw new Error(`Signed tag required: refusing commit ${commit}: ${lastError}`);
+  }
+
   async verifyTarballEntries(archivePath: string): Promise<void> {
     const { stdout } = await execFileAsync("tar", ["-tzf", archivePath], {
       timeout: 30_000,
@@ -1812,6 +1867,9 @@ export class UpdateManager {
     const backupDir = path.join(this.serverDir, backupId);
     let backupCreated = false;
     let prebuiltFrontendApplied = false;
+    const requireSignedTag = Boolean(
+      config.requireSignedTag || process.env.UPDATER_REQUIRE_SIGNED_TAG === "true",
+    );
 
     try {
       // Step 1: Backup
@@ -1861,8 +1919,19 @@ export class UpdateManager {
           await execFileAsync("git", ["-C", gitRoot, "fetch", "origin", branch], {
             timeout: 60_000,
           });
-          this.appendLog(run, "fetch", "info", `Pulling origin/${branch} (fast-forward only)...`);
-          await execFileAsync("git", ["-C", gitRoot, "pull", "--ff-only", "origin", branch], {
+          // SECURITY: Merge the exact commit that was fetched and verified, never a second fetch
+          const { stdout: fetchedSha } = await execFileAsync(
+            "git",
+            ["-C", gitRoot, "rev-parse", "--verify", "FETCH_HEAD^{commit}"],
+            { timeout: 10_000 },
+          );
+          const commit = fetchedSha.trim();
+          if (requireSignedTag) {
+            const tag = await this.verifyCommitHasSignedTag(gitRoot, commit);
+            this.appendLog(run, "fetch", "info", `Verified signed tag ${tag} on ${commit}`);
+          }
+          this.appendLog(run, "fetch", "info", `Fast-forwarding to origin/${branch}...`);
+          await execFileAsync("git", ["-C", gitRoot, "merge", "--ff-only", commit], {
             timeout: 120_000,
           });
           const hasSubmodules = await fs
@@ -1905,12 +1974,14 @@ export class UpdateManager {
           const requireDigest = Boolean(
             config.requireDigest || process.env.UPDATER_REQUIRE_DIGEST === "true",
           );
-          const requireSignedTag = Boolean(
-            config.requireSignedTag || process.env.UPDATER_REQUIRE_SIGNED_TAG === "true",
-          );
+          const gitAvailable = await this.hasCommand("git");
+          if (requireSignedTag && !gitAvailable) {
+            throw new Error("Signed tag required: git is not available to verify the release tag");
+          }
 
           const cloneUrl = `https://github.com/${this.repo}.git`;
-          if (!expectedSha256 && !requireDigest && (await this.hasCommand("git"))) {
+          // SECURITY: Release archives carry no tag signature, so signed releases must be cloned
+          if (requireSignedTag || (!expectedSha256 && !requireDigest && gitAvailable)) {
             await execFileAsync(
               "git",
               [
@@ -1927,7 +1998,13 @@ export class UpdateManager {
               { timeout: 180_000 },
             );
             if (requireSignedTag) {
-              await execFileAsync("git", ["-C", tempDir, "tag", "-v", tag], { timeout: 30_000 });
+              const { stdout: clonedSha } = await execFileAsync(
+                "git",
+                ["-C", tempDir, "rev-parse", "HEAD"],
+                { timeout: 10_000 },
+              );
+              await this.verifySignedTag(tempDir, `refs/tags/${tag}`, tag, clonedSha.trim());
+              this.appendLog(run, "fetch", "info", `Verified signature of tag ${tag}`);
             }
             if (
               typeof release?.target_commitish === "string" &&
@@ -1951,7 +2028,9 @@ export class UpdateManager {
           const clonedServerDir = await this.resolveServerDir(tempDir);
           this.appendLog(run, "fetch", "info", "Applying server files...");
           await this.applyUpdate(clonedServerDir, this.serverDir, SERVER_EXCLUDE);
-          prebuiltFrontendApplied = await this.applyPrebuiltFrontendDist(release, config, run);
+          // SECURITY: The prebuilt frontend asset is not covered by the tag signature
+          prebuiltFrontendApplied =
+            !requireSignedTag && (await this.applyPrebuiltFrontendDist(release, config, run));
           if (!prebuiltFrontendApplied) {
             this.appendLog(run, "fetch", "info", "Applying frontend files...");
             await this.applyUpdate(
