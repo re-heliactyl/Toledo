@@ -818,7 +818,15 @@ export class BundleManager {
         const pack = await this.db.userPack.findFirst({
           where: { stripeSubscriptionId: subId },
         });
-        if (!pack) break;
+        if (!pack) {
+          // First invoices normally arrive before the checkout event creates the pack.
+          if (invoice.billing_reason !== "subscription_create" && invoice.amount_paid > 0) {
+            console.warn(
+              `[BUNDLES] Invoice ${invoice.id} was paid for unknown subscription ${subId}: no account owns it. Cancel and refund it in Stripe.`,
+            );
+          }
+          break;
+        }
 
         const c = getBundleConfig();
         const prices = this.getPrices();

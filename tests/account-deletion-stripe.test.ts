@@ -16,6 +16,7 @@ import { SkyportApiError, skyport } from "../handlers/skyportRuntime.ts";
 import { getStripe } from "../handlers/stripe.ts";
 import { load as loadAdmin } from "../modules/admin.ts";
 import { load as loadAuth } from "../modules/auth.ts";
+import { BundleManager } from "../modules/bundles.ts";
 
 const rootDir = path.resolve(import.meta.dirname, "..");
 const dir = await mkdtemp(path.join(tmpdir(), "account-deletion-stripe-"));
@@ -223,4 +224,22 @@ test("a refused self-deletion leaves the subscription running", async () => {
   } finally {
     await db.serverSuspension.deleteMany();
   }
+});
+
+test("a paid renewal for a subscription without an account is reported", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const manager = new BundleManager(db);
+  const pay = (billing_reason: string, amount_paid: number) =>
+    manager.handleWebhookEvent({
+      type: "invoice.payment_succeeded",
+      data: { object: { id: "in_1", subscription: "sub_orphan", billing_reason, amount_paid } },
+    } as unknown as Stripe.Event);
+
+  await pay("subscription_create", 299);
+  await pay("subscription_cycle", 0);
+  assert.equal(warn.mock.callCount(), 0, "new checkouts and free invoices are not reported");
+
+  await pay("subscription_cycle", 299);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(String(warn.mock.calls[0]?.arguments[0]), /in_1.*sub_orphan/);
 });
