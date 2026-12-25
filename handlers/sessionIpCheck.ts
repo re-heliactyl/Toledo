@@ -35,6 +35,10 @@ function isAllowedRequest(req: Request): boolean {
   if (reqPath.startsWith("/assets/")) return true;
   if (reqPath.startsWith("/auth/")) return true;
   if (reqPath.startsWith("/api/v5/app")) return true;
+  // WebSocket routes authenticate independently (signed ticket / session checks)
+  // and must never have session.destroy() or HTTP redirects sent over an upgraded socket.
+  // Dual-stack clients also commonly switch between IPv4 and IPv6 on HTTP/1.1 WS upgrades.
+  if (reqPath === "/ws" || reqPath.startsWith("/ws/")) return true;
 
   return false;
 }

@@ -13,6 +13,7 @@ import {
   markServerSuspended,
   clearServerSuspension,
 } from "../handlers/suspensions.ts";
+import { createSessionIpCheck } from "../handlers/sessionIpCheck.ts";
 import * as rolesModule from "../modules/roles.ts";
 import * as serverCore from "../modules/server/core.ts";
 import * as websocketModule from "../modules/server/websocket.ts";
@@ -232,19 +233,32 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
 
   // 3. Toledo Express + express-ws app
   const mockDb = createMockDb();
+  let sessionDestroyed = false;
   const app = express();
+  app.set("trust proxy", 1);
   const wsInstance = expressWs(app);
   app.use((req: Request, _res: Response, next: NextFunction) => {
     if (req.headers["x-no-session"] === "1") {
       next();
       return;
     }
+    const sessionIpHeader = req.headers["x-session-ip"];
+    const sessionIp =
+      typeof sessionIpHeader === "string" && sessionIpHeader.length > 0
+        ? sessionIpHeader
+        : "127.0.0.1";
     (req as unknown as { session: Record<string, unknown> }).session = {
       userinfo: { id: "user-1", username: "juno", email: "juno@example.test" },
       skyport: { id: 690, username: "juno", email: "juno@example.test" },
+      sessionIp,
+      destroy(cb: (err?: unknown) => void) {
+        sessionDestroyed = true;
+        cb();
+      },
     };
     next();
   });
+  app.use(createSessionIpCheck());
 
   await rolesModule.load(app, mockDb as unknown as PrismaClient);
   await serverCore.load(app, mockDb as unknown as PrismaClient);
@@ -359,6 +373,51 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
       ticketWs.once("error", () => resolve(false));
     });
     assert.strictEqual(ticketOnlyOk, true);
+
+    // Dual-stack WS upgrade: IPv6 session opening /ws/server/:id over IPv4 must NOT destroy session
+    sessionDestroyed = false;
+    const dualStackWsOk = await new Promise<boolean>((resolve) => {
+      const dsWs = new WebSocket(relayUrl, {
+        headers: {
+          "x-session-ip": "2601:204:cd89:84f0:682b:24a5:b64a:5516",
+          "X-Forwarded-For": "76.125.44.76",
+        },
+      });
+      const timer = setTimeout(() => {
+        dsWs.terminate();
+        resolve(false);
+      }, 5000);
+      dsWs.once("open", () => {
+        dsWs.send(JSON.stringify({ event: "auth", args: [credsRes2.data.data.token] }));
+      });
+      dsWs.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as { event?: string };
+        if (msg.event === "auth success") {
+          clearTimeout(timer);
+          dsWs.close();
+          resolve(true);
+        }
+      });
+      dsWs.once("error", () => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+    });
+    assert.strictEqual(dualStackWsOk, true);
+    assert.strictEqual(sessionDestroyed, false);
+
+    // Non-WS HTTP API request with mismatched IP family must still trigger SESSION_IP_CHANGED
+    const mismatchRes = await axios.get(`${baseUrl}/api/server/42/websocket`, {
+      headers: {
+        "x-session-ip": "2601:204:cd89:84f0:682b:24a5:b64a:5516",
+        "X-Forwarded-For": "76.125.44.76",
+      },
+      validateStatus: () => true,
+    });
+    assert.strictEqual(mismatchRes.status, 401);
+    assert.strictEqual(mismatchRes.data?.code, "SESSION_IP_CHANGED");
+    assert.strictEqual(sessionDestroyed, true);
+    sessionDestroyed = false;
 
     // Suspended server rejects relay WS connection with 4003
     await markServerSuspended(mockDb as unknown as Parameters<typeof markServerSuspended>[0], "42", {
