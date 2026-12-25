@@ -2,7 +2,6 @@
 /* websocket                                     */
 /* --------------------------------------------- */
 
-import crypto from "node:crypto";
 import express from "express";
 import type { Application, Request, Response } from "express";
 import WebSocket, { type RawData } from "ws";
@@ -10,6 +9,13 @@ import type { PrismaClient } from "../../generated/sqlite-client/index.js";
 import { validate, schemas } from "../../handlers/validate.ts";
 import createAuthz, { type AuthzRequest } from "../../handlers/authz.ts";
 import loadConfig from "../../handlers/config.ts";
+import {
+  WS_TICKET_TTL_MS,
+  consumeWsTicket,
+  extractWsQueryTicket,
+  getWsTicketSigningSecret,
+  signWsTicket,
+} from "../../handlers/wsTicket.ts";
 import {
   isAuthenticated,
   requireServerPermission,
@@ -22,33 +28,13 @@ import {
 import { isServerSuspended } from "../../handlers/suspensions.ts";
 import { extractSkyportError } from "../../handlers/skyportRuntime.ts";
 
-interface WsTicketPayload {
-  serverId: string;
-  userId: string;
-  exp: number;
-}
-
 type WsCapableApplication = Application & {
   ws?: (path: string, handler: (ws: WebSocket, req: Request) => void | Promise<void>) => unknown;
 };
 
-const WS_TICKET_TTL_MS = 2 * 60 * 1000;
 const MAX_PENDING_CLIENT_MESSAGES = 64;
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
 const DEV_LOCAL_ORIGIN_PATTERN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
-const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString("hex");
-
-function getSigningSecret(): string {
-  try {
-    const cfg = loadConfig("./config.toml") as { website?: { secret?: string } };
-    if (typeof cfg?.website?.secret === "string" && cfg.website.secret.length > 0) {
-      return cfg.website.secret;
-    }
-  } catch {
-    // Fall back to ephemeral secret in tests without config.toml
-  }
-  return EPHEMERAL_FALLBACK_SECRET;
-}
 
 function getConfiguredOrigin(): string | null {
   try {
@@ -89,60 +75,6 @@ function isAllowedWsOrigin(req: Request): boolean {
   return process.env.NODE_ENV !== "production" && DEV_LOCAL_ORIGIN_PATTERN.test(origin);
 }
 
-function signWsTicket(payload: WsTicketPayload, secret: string): string {
-  const encodedPayload = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
-  const signature = crypto
-    .createHmac("sha256", secret)
-    .update(encodedPayload)
-    .digest("base64url");
-  return `${encodedPayload}.${signature}`;
-}
-
-function verifyWsTicket(token: string, secret: string): WsTicketPayload | null {
-  const dotIdx = token.indexOf(".");
-  if (dotIdx <= 0 || dotIdx === token.length - 1) {
-    return null;
-  }
-
-  const encodedPayload = token.slice(0, dotIdx);
-  const providedSig = token.slice(dotIdx + 1);
-  const expectedSig = crypto
-    .createHmac("sha256", secret)
-    .update(encodedPayload)
-    .digest("base64url");
-
-  const providedBuf = Buffer.from(providedSig, "utf8");
-  const expectedBuf = Buffer.from(expectedSig, "utf8");
-  if (
-    providedBuf.length !== expectedBuf.length ||
-    !crypto.timingSafeEqual(providedBuf, expectedBuf)
-  ) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(
-      Buffer.from(encodedPayload, "base64url").toString("utf8"),
-    ) as Partial<WsTicketPayload>;
-    if (
-      typeof parsed.serverId !== "string" ||
-      typeof parsed.userId !== "string" ||
-      typeof parsed.exp !== "number" ||
-      !Number.isFinite(parsed.exp) ||
-      parsed.exp <= Date.now()
-    ) {
-      return null;
-    }
-    return {
-      serverId: parsed.serverId,
-      userId: parsed.userId,
-      exp: parsed.exp,
-    };
-  } catch {
-    return null;
-  }
-}
-
 function sanitizeWsCloseCode(code: number | undefined): number {
   if (typeof code !== "number" || !Number.isInteger(code)) {
     return 1000;
@@ -178,44 +110,51 @@ async function authorizeWsProxySession(
   rawServerId: string,
 ): Promise<{ authorized: boolean; canonicalServerId: string; statusCode: number; reason: string }> {
   const authz = db ? createAuthz(db) : null;
-  const rawTicket = typeof req.query?.ticket === "string" ? req.query.ticket : "";
+  const rawTicket = extractWsQueryTicket(req);
 
   if (rawTicket) {
-    const ticket = verifyWsTicket(rawTicket, getSigningSecret());
-    if (ticket && ticket.serverId === rawServerId) {
-      if (db?.user && typeof db.user.findUnique === "function") {
-        const user = await db.user
-          .findUnique({
-            where: { id: ticket.userId },
-            select: { id: true, isBanned: true },
-          })
-          .catch(() => null);
-        if (!user || user.isBanned) {
-          return {
-            authorized: false,
-            canonicalServerId: rawServerId,
-            statusCode: 4003,
-            reason: "Account access denied",
-          };
-        }
-      }
+    const ticket = consumeWsTicket(rawTicket, rawServerId, getWsTicketSigningSecret());
+    if (!ticket) {
+      return {
+        authorized: false,
+        canonicalServerId: rawServerId,
+        statusCode: 4001,
+        reason: "Invalid or expired WebSocket ticket",
+      };
+    }
 
-      if (db && (await isServerSuspended(db, rawServerId))) {
+    if (db?.user && typeof db.user.findUnique === "function") {
+      const user = await db.user
+        .findUnique({
+          where: { id: ticket.userId },
+          select: { id: true, isBanned: true },
+        })
+        .catch(() => null);
+      if (!user || user.isBanned) {
         return {
           authorized: false,
           canonicalServerId: rawServerId,
           statusCode: 4003,
-          reason: "Server is suspended",
+          reason: "Account access denied",
         };
       }
+    }
 
+    if (db && (await isServerSuspended(db, rawServerId))) {
       return {
-        authorized: true,
+        authorized: false,
         canonicalServerId: rawServerId,
-        statusCode: 1000,
-        reason: "",
+        statusCode: 4003,
+        reason: "Server is suspended",
       };
     }
+
+    return {
+      authorized: true,
+      canonicalServerId: rawServerId,
+      statusCode: 1000,
+      reason: "",
+    };
   }
 
   if (!authz || !authz.hasUserSession(req) || !authz.hasPanelSession(req)) {
@@ -345,13 +284,6 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       return;
     }
 
-    const authResult = await authorizeWsProxySession(req, db, rawServerId);
-    if (!authResult.authorized) {
-      safeCloseWs(clientWs, authResult.statusCode, authResult.reason);
-      return;
-    }
-
-    const serverId = authResult.canonicalServerId;
     const pendingClientMessages: Array<{ data: RawData; isBinary: boolean }> = [];
     let upstreamWs: WebSocket | null = null;
     let closed = false;
@@ -367,6 +299,8 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       pendingClientMessages.length = 0;
     };
 
+    // Attach client socket listeners BEFORE any await so immediate client frames
+    // (such as { event: "auth" }) are buffered instead of dropped while DB auth runs.
     clientWs.on("message", (data: RawData, isBinary: boolean) => {
       if (closed) return;
       if (upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
@@ -387,6 +321,19 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
       cleanup();
       safeCloseWs(upstreamWs, 1011, "Client socket error");
     });
+
+    const authResult = await authorizeWsProxySession(req, db, rawServerId);
+    if (closed || clientWs.readyState !== WebSocket.OPEN) {
+      cleanup();
+      return;
+    }
+    if (!authResult.authorized) {
+      cleanup();
+      safeCloseWs(clientWs, authResult.statusCode, authResult.reason);
+      return;
+    }
+
+    const serverId = authResult.canonicalServerId;
 
     try {
       const creds = await fetchWebSocketCredentials({ serverId });
@@ -499,7 +446,7 @@ export async function load(app: Application, db: PrismaClient): Promise<void> {
               userId,
               exp: Date.now() + WS_TICKET_TTL_MS,
             },
-            getSigningSecret(),
+            getWsTicketSigningSecret(),
           );
           const relaySocket = `${wsProto}://${host}/ws/server/${encodeURIComponent(serverId)}?ticket=${encodeURIComponent(ticket)}`;
           const proxiedCredentials = {

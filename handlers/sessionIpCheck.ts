@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import { getClientIp, areIpsEquivalent } from "./antiVpnAllowlist.ts";
+import { isAllowedServerWsTicketRequest } from "./wsTicket.ts";
 import loadConfig from "./config.ts";
 import db from "../db.ts";
 
@@ -13,6 +14,28 @@ interface SessionWithIp {
   lastActivity?: number;
   vpnBypassed?: boolean;
   destroy: (cb: (err?: unknown) => void) => void;
+}
+
+interface WsSocketLike {
+  readyState?: number;
+  close: (code?: number, reason?: string) => void;
+}
+
+interface RequestWithWs extends Request {
+  ws?: WsSocketLike;
+}
+
+function closeWsIfPresent(req: Request, code: number, reason: string): boolean {
+  const ws = (req as RequestWithWs).ws;
+  if (!ws || typeof ws.close !== "function") {
+    return false;
+  }
+  try {
+    ws.close(code, reason.slice(0, 120));
+  } catch {
+    // Ignore already closed socket
+  }
+  return true;
 }
 
 // Safe endpoints that must stay reachable while a session is being
@@ -35,10 +58,11 @@ function isAllowedRequest(req: Request): boolean {
   if (reqPath.startsWith("/assets/")) return true;
   if (reqPath.startsWith("/auth/")) return true;
   if (reqPath.startsWith("/api/v5/app")) return true;
-  // WebSocket routes authenticate independently (signed ticket / session checks)
-  // and must never have session.destroy() or HTTP redirects sent over an upgraded socket.
-  // Dual-stack clients also commonly switch between IPv4 and IPv6 on HTTP/1.1 WS upgrades.
-  if (reqPath === "/ws" || reqPath.startsWith("/ws/")) return true;
+  // Allow only /ws/server/:id upgrades carrying an unused, validly signed HMAC
+  // ticket minted by GET /api/server/:id/websocket (which remains behind IP binding).
+  // All cookie-authenticated WebSockets (/ws, /ws/app/afk, ticketless /ws/server/:id)
+  // stay strictly enforced to prevent session sharing / bot bypasses.
+  if (isAllowedServerWsTicketRequest(req)) return true;
 
   return false;
 }
@@ -64,9 +88,11 @@ export function createSessionIpCheck() {
     if (!session.sessionIp) {
       session.destroy((err?: unknown) => {
         if (err) {
+          if (closeWsIfPresent(req, 4001, "Session expired")) return;
           next();
           return;
         }
+        if (closeWsIfPresent(req, 4001, "Session expired")) return;
         const isApiRequest = req.path.startsWith("/api/");
         if (isApiRequest) {
           res.status(401).json({
@@ -126,9 +152,11 @@ export function createSessionIpCheck() {
 
       session.destroy((err?: unknown) => {
         if (err) {
+          if (closeWsIfPresent(req, 4003, "Session IP changed")) return;
           next();
           return;
         }
+        if (closeWsIfPresent(req, 4003, "Session IP changed")) return;
 
         const isApiRequest = req.path.startsWith("/api/");
         if (isApiRequest) {

@@ -14,6 +14,7 @@ import {
   clearServerSuspension,
 } from "../handlers/suspensions.ts";
 import { createSessionIpCheck } from "../handlers/sessionIpCheck.ts";
+import { signWsTicket } from "../handlers/wsTicket.ts";
 import * as rolesModule from "../modules/roles.ts";
 import * as serverCore from "../modules/server/core.ts";
 import * as websocketModule from "../modules/server/websocket.ts";
@@ -265,6 +266,16 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
   await websocketModule.load(app, mockDb as unknown as PrismaClient);
   await filesReadModule.load(app, mockDb as unknown as PrismaClient);
 
+  let afkHandlerReached = false;
+  (app as unknown as { ws: (p: string, h: (ws: WebSocket) => void) => void }).ws("/ws", (ws) => {
+    afkHandlerReached = true;
+    ws.close(1000, "ok");
+  });
+  (app as unknown as { ws: (p: string, h: (ws: WebSocket) => void) => void }).ws("/ws/app/afk", (ws) => {
+    afkHandlerReached = true;
+    ws.close(1000, "ok");
+  });
+
   const appServer = app.listen(0, "127.0.0.1");
   await new Promise<void>((resolve) => appServer.once("listening", resolve));
   const appAddr = appServer.address() as { port: number };
@@ -336,28 +347,37 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
     const credsRes2 = await axios.get(`${baseUrl}/api/server/42/websocket`);
     assert.strictEqual(credsRes2.data.data.token, "token_2");
 
-    // Foreign browser Origin should be rejected with 4003
+    // Foreign browser Origin should be rejected with 4003 (and must NOT consume a fresh ticket)
+    const credsForOriginTest = await axios.get(`${baseUrl}/api/server/42/websocket`);
+    const originTestUrl = String(credsForOriginTest.data.data.socket);
     const foreignCloseCode = await new Promise<number>((resolve) => {
-      const foreignWs = new WebSocket(relayUrl, {
+      const foreignWs = new WebSocket(originTestUrl, {
         headers: { Origin: "https://evil.example.com" },
       });
       foreignWs.once("close", (code) => resolve(code));
     });
     assert.strictEqual(foreignCloseCode, 4003);
 
-    // Tampered ticket should be rejected with 4001 when no session is attached
+    // Replaying an already-consumed ticket must fail closed with 4001 even with a valid session cookie
+    const replayCloseCode = await new Promise<number>((resolve) => {
+      const replayWs = new WebSocket(relayUrl);
+      replayWs.once("close", (code) => resolve(code));
+    });
+    assert.strictEqual(replayCloseCode, 4001);
+
+    // Tampered ticket should be rejected with 4001 even when a valid session is attached
     const badTicketCloseCode = await new Promise<number>((resolve) => {
       const badWs = new WebSocket(
         `ws://127.0.0.1:${appAddr.port}/ws/server/42?ticket=invalid.sig`,
-        { headers: { "x-no-session": "1" } },
       );
       badWs.once("close", (code) => resolve(code));
     });
     assert.strictEqual(badTicketCloseCode, 4001);
 
     // Valid ticket works even without a session cookie (e.g. native/desktop clients)
+    // Also proves the ticket from the rejected Origin test was not consumed.
     const ticketOnlyOk = await new Promise<boolean>((resolve) => {
-      const ticketWs = new WebSocket(relayUrl, {
+      const ticketWs = new WebSocket(originTestUrl, {
         headers: { "x-no-session": "1" },
       });
       ticketWs.once("open", () => {
@@ -374,10 +394,18 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
     });
     assert.strictEqual(ticketOnlyOk, true);
 
-    // Dual-stack WS upgrade: IPv6 session opening /ws/server/:id over IPv4 must NOT destroy session
+    // Dual-stack WS upgrade: IPv6 session opening /ws/server/:id over IPv4 with a fresh valid ticket
+    // must NOT destroy the session and must buffer early auth frames while DB auth runs.
+    const dualStackCreds = await axios.get(`${baseUrl}/api/server/42/websocket`);
+    const dualStackUrl = String(dualStackCreds.data.data.socket);
     sessionDestroyed = false;
+    const origFindUnique = mockDb.user.findUnique;
+    mockDb.user.findUnique = async (args) => {
+      await new Promise((r) => setTimeout(r, 40));
+      return origFindUnique(args);
+    };
     const dualStackWsOk = await new Promise<boolean>((resolve) => {
-      const dsWs = new WebSocket(relayUrl, {
+      const dsWs = new WebSocket(dualStackUrl, {
         headers: {
           "x-session-ip": "2601:204:cd89:84f0:682b:24a5:b64a:5516",
           "X-Forwarded-For": "76.125.44.76",
@@ -388,7 +416,7 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
         resolve(false);
       }, 5000);
       dsWs.once("open", () => {
-        dsWs.send(JSON.stringify({ event: "auth", args: [credsRes2.data.data.token] }));
+        dsWs.send(JSON.stringify({ event: "auth", args: [dualStackCreds.data.data.token] }));
       });
       dsWs.on("message", (raw) => {
         const msg = JSON.parse(raw.toString()) as { event?: string };
@@ -403,10 +431,76 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
         resolve(false);
       });
     });
+    mockDb.user.findUnique = origFindUnique;
     assert.strictEqual(dualStackWsOk, true);
     assert.strictEqual(sessionDestroyed, false);
 
+    // Replaying the consumed dual-stack ticket from a mismatched IP must be blocked with 4003 & destroy session
+    sessionDestroyed = false;
+    const replayMismatchCode = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(dualStackUrl, {
+        headers: {
+          "x-session-ip": "2601:204:cd89:84f0:682b:24a5:b64a:5516",
+          "X-Forwarded-For": "76.125.44.76",
+        },
+      });
+      ws.once("close", (code) => resolve(code));
+    });
+    assert.strictEqual(replayMismatchCode, 4003);
+    assert.strictEqual(sessionDestroyed, true);
+
+    // Ticketless /ws/server/:id from mismatched IP must be blocked with 4003 & destroy session
+    sessionDestroyed = false;
+    const ticketlessMismatchCode = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${appAddr.port}/ws/server/42`, {
+        headers: {
+          "x-session-ip": "2601:204:cd89:84f0:682b:24a5:b64a:5516",
+          "X-Forwarded-For": "76.125.44.76",
+        },
+      });
+      ws.once("close", (code) => resolve(code));
+    });
+    assert.strictEqual(ticketlessMismatchCode, 4003);
+    assert.strictEqual(sessionDestroyed, true);
+
+    // Valid ticket for a DIFFERENT server must NOT bypass IP check on /ws/server/42
+    const wrongServerTicket = signWsTicket({ serverId: "999", userId: "user-1" });
+    sessionDestroyed = false;
+    const wrongServerMismatchCode = await new Promise<number>((resolve) => {
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${appAddr.port}/ws/server/42?ticket=${encodeURIComponent(wrongServerTicket)}`,
+        {
+          headers: {
+            "x-session-ip": "2601:204:cd89:84f0:682b:24a5:b64a:5516",
+            "X-Forwarded-For": "76.125.44.76",
+          },
+        },
+      );
+      ws.once("close", (code) => resolve(code));
+    });
+    assert.strictEqual(wrongServerMismatchCode, 4003);
+    assert.strictEqual(sessionDestroyed, true);
+
+    // Cookie-authenticated AFK WebSockets (/ws and /ws/app/afk) must stay strictly IP-bound
+    for (const afkPath of ["/ws", "/ws/app/afk"]) {
+      afkHandlerReached = false;
+      sessionDestroyed = false;
+      const afkMismatchCode = await new Promise<number>((resolve) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${appAddr.port}${afkPath}`, {
+          headers: {
+            "x-session-ip": "2601:204:cd89:84f0:682b:24a5:b64a:5516",
+            "X-Forwarded-For": "76.125.44.76",
+          },
+        });
+        ws.once("close", (code) => resolve(code));
+      });
+      assert.strictEqual(afkMismatchCode, 4003, `${afkPath} should close with 4003 on IP mismatch`);
+      assert.strictEqual(sessionDestroyed, true, `${afkPath} should destroy session on IP mismatch`);
+      assert.strictEqual(afkHandlerReached, false, `${afkPath} handler must not run on IP mismatch`);
+    }
+
     // Non-WS HTTP API request with mismatched IP family must still trigger SESSION_IP_CHANGED
+    sessionDestroyed = false;
     const mismatchRes = await axios.get(`${baseUrl}/api/server/42/websocket`, {
       headers: {
         "x-session-ip": "2601:204:cd89:84f0:682b:24a5:b64a:5516",
@@ -420,11 +514,12 @@ test("WebSocket relay bypasses skyportd Origin rejection and handles token refre
     sessionDestroyed = false;
 
     // Suspended server rejects relay WS connection with 4003
+    const suspCreds = await axios.get(`${baseUrl}/api/server/42/websocket`);
     await markServerSuspended(mockDb as unknown as Parameters<typeof markServerSuspended>[0], "42", {
       reason: "Test",
     });
     const suspendedCode = await new Promise<number>((resolve) => {
-      const suspWs = new WebSocket(relayUrl);
+      const suspWs = new WebSocket(String(suspCreds.data.data.socket));
       suspWs.once("close", (code) => resolve(code));
     });
     assert.strictEqual(suspendedCode, 4003);
