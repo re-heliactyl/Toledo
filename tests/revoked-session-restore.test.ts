@@ -10,6 +10,7 @@ import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
 import express from "express";
 import session from "express-session";
 import { PrismaClient } from "../generated/sqlite-client/index.js";
+import { getClientIp } from "../handlers/antiVpnAllowlist.ts";
 import { closeConfigWatchers } from "../handlers/config.ts";
 import {
   BetterSqlite3SessionStore,
@@ -81,7 +82,7 @@ before(async () => {
   });
   app.post("/test/login", (req, res) => {
     const { flow, challenge } = req.body as { flow?: Flow; challenge?: string };
-    Object.assign(req.session, { userinfo: user });
+    Object.assign(req.session, { userinfo: user, sessionIp: getClientIp(req) });
     const auth = { codeChallenge: challenge, consentNonce: nonce, createdAt: Date.now() };
     if (flow === "desktop") {
       Object.assign(req.session, {

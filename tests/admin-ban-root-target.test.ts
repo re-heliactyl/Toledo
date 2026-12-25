@@ -8,6 +8,7 @@ import test from "node:test";
 import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
 import express from "express";
 import { PrismaClient } from "../generated/sqlite-client/index.js";
+import { closeConfigWatchers } from "../handlers/config.ts";
 
 const ROOT_ID = 100;
 const OTHER_ROOT_ID = 101;
@@ -20,7 +21,7 @@ const UNREADABLE_ID = 500;
 const DDL = [
   `CREATE TABLE "User" (
     "id" TEXT NOT NULL PRIMARY KEY, "email" TEXT NOT NULL UNIQUE, "username" TEXT NOT NULL UNIQUE,
-    "password" TEXT NOT NULL, "skyportId" INTEGER UNIQUE, "discordId" TEXT UNIQUE, "panelUsername" TEXT,
+    "password" TEXT NOT NULL, "emailVerified" BOOLEAN NOT NULL DEFAULT 1, "skyportId" INTEGER UNIQUE, "discordId" TEXT UNIQUE, "panelUsername" TEXT,
     "discordAccessToken" TEXT, "discordRefreshToken" TEXT, "passkeysEnabled" BOOLEAN NOT NULL DEFAULT 0,
     "uiTheme" TEXT, "isBanned" BOOLEAN NOT NULL DEFAULT 0, "banReason" TEXT, "bannedAt" DATETIME,
     "bannedByUserId" TEXT, "bannedByUsername" TEXT, "coins" INTEGER NOT NULL DEFAULT 0,
@@ -142,6 +143,7 @@ test("only root admins can ban or unban root admin accounts", async (t) => {
     db.user.update({ where: { id }, data: { isBanned: banned } });
 
   t.after(async () => {
+    await closeConfigWatchers();
     setSkyportConfigOverride(null);
     for (const { server } of [toledo, panel]) {
       server.closeAllConnections();

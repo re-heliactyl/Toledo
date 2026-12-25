@@ -130,6 +130,7 @@ async function runTests(): Promise<void> {
       count: async () => rows.length,
       findMany: async () => rows,
     },
+    user: { findUnique: async () => ({ emailVerified: true }) },
     subuserServer: { findFirst: async () => null, deleteMany: async () => ({ count: 0 }) },
     serverSuspension: { findUnique: async () => null, findFirst: async () => null, findMany: async () => [] },
   };

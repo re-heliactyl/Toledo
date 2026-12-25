@@ -23,6 +23,7 @@ async function createTempDb() {
       "email" TEXT NOT NULL UNIQUE,
       "username" TEXT NOT NULL UNIQUE,
       "password" TEXT NOT NULL,
+      "emailVerified" BOOLEAN NOT NULL DEFAULT 1,
       "skyportId" INTEGER UNIQUE,
       "discordId" TEXT UNIQUE,
       "panelUsername" TEXT,

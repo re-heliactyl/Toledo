@@ -133,6 +133,7 @@ async function call(method: string, url: string, session: string, body?: unknown
     redirect: "manual",
     headers: {
       "Content-Type": "application/json",
+      "sec-fetch-site": "same-origin",
       "x-session": session,
       "x-forwarded-for": `10.0.${Math.floor(requestCount / 250)}.${(requestCount % 250) + 1}`,
     },
@@ -234,7 +235,10 @@ test("a magic link claims the address and drops the earlier registrant's credent
   setMailKey(REAL_KEY);
   assert.equal(await call("POST", "/auth/magic-link", "anonymous", { email: before.email }), 200);
   const token = lastMailToken("magic-login");
-  assert.equal(await call("GET", `/auth/magic-login?token=${token}`, "real-owner"), 302);
+  assert.equal(await call("GET", `/auth/magic-login?token=${token}`, "real-owner"), 200);
+  assert.equal((await getUser("claimed")).emailVerified, false, "opening the link alone must not claim the account");
+  const { nonce } = sessions.get("real-owner")?.magicLogin as { nonce: string };
+  assert.equal(await call("POST", "/auth/magic-login", "real-owner", { nonce }), 302);
 
   const after = await getUser("claimed");
   assert.equal(after.emailVerified, true);

@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import test, { mock } from "node:test";
 import axios from "axios";
 import express, { type NextFunction, type Request, type Response } from "express";
+import session, { type SessionData } from "express-session";
 import expressWs from "express-ws";
 import WebSocket, { WebSocketServer } from "ws";
 import type { PrismaClient } from "../generated/sqlite-client/index.js";
@@ -33,10 +34,10 @@ const listen = async (server: http.Server): Promise<number> => {
 test("An expired server can only be started again by renewing it", async (t) => {
   const settings = loadConfig("./config.toml") as {
     renewal: { enabled: boolean };
-    api: { client: { api: { code: string } } };
+    api: { client: { api: { enabled: boolean; code: string } } };
   };
   settings.renewal.enabled = true;
-  settings.api.client.api = { ...settings.api.client.api, code: API_CODE };
+  settings.api.client.api = { ...settings.api.client.api, enabled: true, code: API_CODE };
 
   // Signals that got through, whether by the panel API or straight to the daemon.
   const signals: string[] = [];
@@ -112,11 +113,17 @@ test("An expired server can only be started again by renewing it", async (t) => 
   const app = express();
   const wsInstance = expressWs(app);
   app.use(express.json());
+  const ownerSession = {
+    cookie: { originalMaxAge: null },
+    userinfo: { id: "owner", username: "owner", email: "owner@example.test" },
+    skyport: { id: 1, username: "owner", email: "owner@example.test" },
+  };
+  // The relay reads the session back from the store before every event.
+  const sessionStore = new session.MemoryStore();
+  sessionStore.set("sid-owner", ownerSession as unknown as SessionData);
+  app.set("sessionStore", sessionStore);
   app.use((req: Request, _res: Response, next: NextFunction) => {
-    (req as unknown as { session: Record<string, unknown> }).session = {
-      userinfo: { id: "owner", username: "owner", email: "owner@example.test" },
-      skyport: { id: 1, username: "owner", email: "owner@example.test" },
-    };
+    Object.assign(req, { session: ownerSession, sessionID: "sid-owner" });
     next();
   });
   for (const module of ["server/core.ts", "server/power.ts", "server/renewals.ts", "server/websocket.ts", "api.ts"]) {
