@@ -1351,7 +1351,6 @@ export const schemas = {
       .min(1, "Name cannot be empty")
       .max(100, "Name cannot exceed 100 characters")
       .trim(),
-    currentPassword: z.string().min(1).optional(),
     totpCode: z
       .string()
       .length(6, "Code must be exactly 6 digits")
