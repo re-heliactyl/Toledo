@@ -146,10 +146,12 @@ async function runTests(): Promise<void> {
     const previous = manager.sessions.get(user)?.ws;
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { "x-test-user": user } });
     const closed = new Promise<number>((resolve) => ws.on("close", (code) => resolve(code)));
+    const opened = new Promise<void>((resolve) => ws.once("open", () => resolve()));
     await waitFor(() => {
       const current = manager.sessions.get(user)?.ws;
       return current !== undefined && current !== previous;
     }, `${user} session`);
+    await opened;
     return { ws, closed };
   }
 
@@ -225,9 +227,11 @@ async function runTests(): Promise<void> {
       const before = db.calls.user;
       db.gates.user = gate.promise;
       const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { "x-test-user": "early" } });
+      const opened = new Promise<void>((resolve) => ws.once("open", () => resolve()));
       await waitFor(() => db.calls.user > before, "pending setup");
       db.gates.user = null;
       const closed = new Promise<void>((resolve) => ws.on("close", () => resolve()));
+      await opened;
       ws.close();
       await closed;
       await wait(50);
