@@ -8,8 +8,8 @@
 # Heliactyl Release Information
 # ---------------------------------
 platform_codename = "Toledo"
-platform_level = 459 # channel: stable - 19-12-2026 (Toledo)
-version = "11.1.1"
+platform_level = 460 # channel: stable - 25-12-2026 (Toledo)
+version = "11.1.2"
 
 # ---------------------------------
 # Additional Settings

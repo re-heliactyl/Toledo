@@ -28,7 +28,7 @@ async function invalidateFolderSizeCache(serverId: string): Promise<void> {
 /* --------------------------------------------- */
 export const HeliactylModule = {
   name: "Server -> Files Write",
-  version: "1.1.0",
+  version: "1.1.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Server file write, create, rename, move, and permissions endpoints via Skyport",

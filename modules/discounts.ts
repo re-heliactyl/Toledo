@@ -41,7 +41,7 @@ import type { BundleManager } from "./bundles.ts";
 
 export const HeliactylModule = {
   name: "Discounts",
-  version: "1.0.0",
+  version: "1.0.1",
   api_level: 4,
   target_platform: "10.0.0",
   description: "Admin billing overview (revenue, invoices, subscribers) and discount / promo code management",

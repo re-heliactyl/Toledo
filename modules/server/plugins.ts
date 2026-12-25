@@ -24,7 +24,7 @@ import {
 /* --------------------------------------------- */
 export const HeliactylModule = {
   name: "Server -> Plugins",
-  version: "1.1.1",
+  version: "1.1.2",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Spigot and Modrinth plugin discovery, scan, and direct installation via Skyport",

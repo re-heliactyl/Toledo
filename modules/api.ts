@@ -300,7 +300,7 @@ async function getPublicSettings(db: PrismaClient): Promise<PublicSettingsPayloa
 
 export const HeliactylModule = {
   name: "API v5",
-  version: "1.6.1",
+  version: "1.6.2",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Core API v5 module integrated with Skyport Panel v1",

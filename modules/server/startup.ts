@@ -22,7 +22,7 @@ import {
 /* --------------------------------------------- */
 export const HeliactylModule = {
   name: "Server -> Startup",
-  version: "1.1.0",
+  version: "1.1.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Owner-only startup environment configuration via Skyport Application API",

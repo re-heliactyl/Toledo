@@ -23,7 +23,7 @@ import { isServerExpired, SERVER_EXPIRED_MESSAGE } from "./renewals.ts";
 /* --------------------------------------------- */
 export const HeliactylModule = {
   name: "Server -> Power",
-  version: "1.1.0",
+  version: "1.1.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Server power control and console command dispatch via Skyport",

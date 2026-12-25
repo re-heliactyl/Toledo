@@ -53,7 +53,7 @@ const settings = loadConfig("./config.toml") as ToledoSettings & {
 
 export const HeliactylModule = {
   name: "Discord OAuth2",
-  version: "1.4.0",
+  version: "1.4.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Discord OAuth2 authentication integrated with Skyport Panel v1",

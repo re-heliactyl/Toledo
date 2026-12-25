@@ -73,7 +73,7 @@ const settings = loadConfig("./config.toml") as RenewalSettingsConfig;
 
 export const HeliactylModule = {
   name: "Server -> Renewals",
-  version: "1.2.0",
+  version: "1.2.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Configurable server renewal and expiration management via Skyport",

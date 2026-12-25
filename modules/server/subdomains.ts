@@ -64,7 +64,7 @@ function serializeByServer(handler: (req: Request, res: Response) => Promise<unk
 
 export const HeliactylModule = {
   name: "Server -> Subdomains",
-  version: "1.1.0",
+  version: "1.1.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Cloudflare DNS subdomain management for Skyport game servers",

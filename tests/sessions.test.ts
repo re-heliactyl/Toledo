@@ -49,7 +49,7 @@ interface RegisteredRoute {
 
 // 1. Manifest validation
 assert.strictEqual(sessionsModule.HeliactylModule.name, "Sessions");
-assert.strictEqual(sessionsModule.HeliactylModule.version, "1.1.1");
+assert.strictEqual(sessionsModule.HeliactylModule.version, "1.1.2");
 assert.strictEqual(sessionsModule.HeliactylModule.api_level, 4);
 assert.strictEqual(sessionsModule.HeliactylModule.author.name, "aachul123");
 assert.ok(sessionsModule.HeliactylModule.dependencies.includes("geoip-lite"));

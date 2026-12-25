@@ -30,7 +30,7 @@ type RouteHandler = (req: MockRequest, res: MockResponse) => Promise<unknown> | 
 
 // 1. Manifest validation
 assert.strictEqual(authModule.HeliactylModule.name, "Authentication");
-assert.strictEqual(authModule.HeliactylModule.version, "1.2.0");
+assert.strictEqual(authModule.HeliactylModule.version, "1.3.0");
 console.log("PASS: Manifest validation passed");
 
 (async () => {

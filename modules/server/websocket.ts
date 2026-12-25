@@ -251,7 +251,7 @@ async function resolveRelayAccess(
 /* --------------------------------------------- */
 export const HeliactylModule = {
   name: "Server -> WebSocket",
-  version: "1.3.0",
+  version: "1.3.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Skyport daemon WebSocket credentials and same-origin console relay",

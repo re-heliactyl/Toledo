@@ -21,7 +21,7 @@ import {
 
 export const HeliactylModule = {
   name: "Server -> Settings",
-  version: "1.2.0",
+  version: "1.2.1",
   api_level: 4,
   target_platform: "11.0.0",
   description:

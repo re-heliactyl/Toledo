@@ -31,7 +31,7 @@ function checkAdminStatus(
 
 export const HeliactylModule = {
   name: "Updater",
-  version: "2.0.0",
+  version: "2.0.1",
   api_level: 4,
   target_platform: "11.1.1",
   description:

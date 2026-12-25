@@ -44,7 +44,7 @@ export {
 
 export const HeliactylModule = {
   name: "LootLabs",
-  version: "1.0.0",
+  version: "1.0.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Server-verified LootLabs reward links for coins and server renewal extensions",

@@ -59,7 +59,7 @@ function visibleLogDetails(req: Request, action: string, rawDetails: string | nu
 /* --------------------------------------------- */
 export const HeliactylModule = {
   name: "Server -> Logs",
-  version: "1.0.1",
+  version: "1.0.2",
   api_level: 4,
   target_platform: "10.0.0",
   description: "Core module",

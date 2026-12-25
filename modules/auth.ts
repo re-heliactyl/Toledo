@@ -66,7 +66,7 @@ const RESEND_API_KEY = settings.api?.client?.resend?.api_key || "";
 
 export const HeliactylModule = {
   name: "Authentication",
-  version: "1.2.0",
+  version: "1.3.0",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Core authentication module integrated with Skyport Panel v1",

@@ -9,7 +9,7 @@ const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Invoice Generator",
-  version: "1.1.1",
+  version: "1.1.2",
   api_level: 4,
   target_platform: "11.0.0",
   description: "PDF invoice generation for billing module",

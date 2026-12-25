@@ -15,7 +15,7 @@ const pushTestRateLimit = createAuthRateLimit({ windowMs: 15 * 60 * 1000, limit:
 
 export const HeliactylModule = {
   name: "Push",
-  version: "1.0.1",
+  version: "1.0.2",
   api_level: 4,
   target_platform: "11.0.0",
   description:

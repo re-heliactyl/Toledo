@@ -153,7 +153,7 @@ let syncLocationsAndNodes: ((db: PrismaClient) => Promise<unknown>) | null = nul
 /* --------------------------------------------- */
 export const HeliactylModule = {
   name: "Servers",
-  version: "1.2.0",
+  version: "1.2.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Server lifecycle, resource quota, and Skyport v1 provisioning module",

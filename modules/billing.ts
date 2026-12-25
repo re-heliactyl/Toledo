@@ -27,7 +27,7 @@ const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Billing",
-  version: "1.1.3",
+  version: "1.1.4",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Core module",

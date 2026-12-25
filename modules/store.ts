@@ -22,7 +22,7 @@ const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Store",
-  version: "1.4.0",
+  version: "1.4.1",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Core module",

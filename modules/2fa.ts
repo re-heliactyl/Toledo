@@ -15,7 +15,7 @@ import { skyport, adaptUser, adaptApplicationServer } from "../handlers/skyportR
 
 export const HeliactylModule = {
   name: "Two-factor authentication",
-  version: "1.2.1",
+  version: "1.2.2",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Two-factor authentication module for Heliactyl Next",

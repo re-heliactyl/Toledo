@@ -76,7 +76,7 @@ const settings = loadConfig("./config.toml") as AdminSettings;
 
 export const HeliactylModule = {
   name: "Admin",
-  version: "1.2.2",
+  version: "1.2.3",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Administrative API module integrated with Skyport Panel v1",

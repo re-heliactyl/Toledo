@@ -16,7 +16,7 @@ const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Boosts",
-  version: "1.1.2",
+  version: "1.1.3",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Server resource boosts integrated with Skyport Panel v1",

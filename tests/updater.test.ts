@@ -117,7 +117,7 @@ async function runTests(): Promise<void> {
   // 1. Verify Manifest & Exclusion Invariants
   assert.ok(updater.HeliactylModule, "Manifest exists");
   assert.strictEqual(updater.HeliactylModule.name, "Updater");
-  assert.strictEqual(updater.HeliactylModule.version, "2.0.0");
+  assert.strictEqual(updater.HeliactylModule.version, "2.0.1");
   assert.strictEqual(updater.HeliactylModule.api_level, 4);
   assert.strictEqual(updater.HeliactylModule.target_platform, "11.1.1");
   assert.strictEqual(updater.HeliactylModule.author.name, "aachul123");

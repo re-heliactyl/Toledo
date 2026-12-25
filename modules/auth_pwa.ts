@@ -38,7 +38,7 @@ import {
 
 export const HeliactylModule = {
   name: "PWA Authentication",
-  version: "1.0.1",
+  version: "1.1.0",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Standalone PWA PKCE OAuth2 handoff, consent confirmation, and session exchange",

@@ -43,7 +43,7 @@ declare global {
   var server: ReturnType<Express["listen"]> | undefined;
 }
 
-const VERSION = "11.1.1";
+const VERSION = "11.1.2";
 const PLATFORM_CODENAME = "Toledo";
 const API_LEVEL = 4;
 

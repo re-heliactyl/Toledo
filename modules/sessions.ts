@@ -17,7 +17,7 @@ import {
 
 export const HeliactylModule = {
   name: "Sessions",
-  version: "1.1.1",
+  version: "1.1.2",
   api_level: 4,
   target_platform: "10.0.0",
   description: "Active session management",

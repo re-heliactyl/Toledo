@@ -35,7 +35,7 @@ const settings = loadConfig("./config.toml");
 
 export const HeliactylModule = {
   name: "Bundles",
-  version: "1.3.1",
+  version: "1.3.2",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Bundle subscriptions (Auto Renew, Upgraded Pack, God Pack)",

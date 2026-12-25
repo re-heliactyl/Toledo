@@ -59,7 +59,7 @@ function respondWithUpstreamError(
 /* --------------------------------------------- */
 export const HeliactylModule = {
   name: "Server -> Variables",
-  version: "1.1.1",
+  version: "1.1.2",
   api_level: 4,
   target_platform: "11.0.0",
   description: "Cargo environment variable inspection and updates via Skyport",
